@@ -7,6 +7,7 @@ import { useRouter } from 'next/navigation';
 import { ArrowRight, ArrowUpRight, Menu, X } from 'lucide-react';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { signOutAction } from '@/app/auth/actions';
+import { clearUserLocalData } from '@/lib/storage/clear-user-data';
 
 interface MarketingNavProps {
   user?: { id: string; email?: string; name?: string } | null;
@@ -64,6 +65,7 @@ export default function MarketingNav({ user: initialUser }: MarketingNavProps) {
   }, [initialUser]);
 
   async function handleSignOut() {
+    clearUserLocalData();
     try {
       const supabase = createSupabaseBrowserClient();
       if (supabase) {
