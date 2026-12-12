@@ -1,8 +1,9 @@
 // KeepCoding - Workspace Files Hook
 // Manages challenge file state, tracking modifications and providing reset operations
 
-import { useState, useCallback, useMemo } from 'react';
+import { useState, useCallback, useMemo, useEffect } from 'react';
 import { ChallengeFile } from '@/lib/types/challenge';
+import { clearDraft, saveDraft } from '@/lib/storage/drafts';
 
 export interface UseWorkspaceFilesReturn {
   files: ChallengeFile[];
@@ -16,7 +17,7 @@ export interface UseWorkspaceFilesReturn {
   resetAllFiles: () => void;
 }
 
-export function useWorkspaceFiles(initialFiles: ChallengeFile[]): UseWorkspaceFilesReturn {
+export function useWorkspaceFiles(initialFiles: ChallengeFile[], draftKey: string | null = null): UseWorkspaceFilesReturn {
   const [prevInitialFiles, setPrevInitialFiles] = useState(initialFiles);
   const [files, setFiles] = useState<ChallengeFile[]>(() =>
     (initialFiles || []).map((f) => ({
@@ -72,6 +73,28 @@ export function useWorkspaceFiles(initialFiles: ChallengeFile[]): UseWorkspaceFi
   const isDirty = useMemo(() => {
     return files.some((f) => f.content !== f.startContent);
   }, [files]);
+
+  // Autosave: debounce edits into a local draft so a refresh or tab close does not lose work
+  useEffect(() => {
+    if (!draftKey) return;
+    const timer = window.setTimeout(() => {
+      if (isDirty) saveDraft(draftKey, files);
+      else clearDraft(draftKey);
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [draftKey, files, isDirty]);
+
+  // Flush pending edits on unload; warn only when they could not be written to the draft
+  useEffect(() => {
+    if (!isDirty) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (draftKey && saveDraft(draftKey, files)) return;
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [draftKey, files, isDirty]);
 
   const resetFile = useCallback((path: string) => {
     setFiles((prev) =>
