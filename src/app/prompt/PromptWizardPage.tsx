@@ -44,6 +44,8 @@ export function PromptWizardPage() {
   const handleStartChallenge = (challenge: Challenge) => {
     if (typeof window !== 'undefined') {
       sessionStorage.setItem('pending_challenge', JSON.stringify(challenge));
+      // A pasted challenge has no library id; drop any stale one so the judge never uses another challenge's reference
+      sessionStorage.removeItem('pending_challenge_id');
     }
     router.push('/studio');
   };
@@ -292,15 +294,13 @@ export function PromptWizardPage() {
           </div>
         )}
 
-        {activeStep === 3 && (
-          <div className="space-y-4">
-            <PasteChallengeBox
-              promptOptions={promptOptions}
-              onStartChallenge={handleStartChallenge}
-              onGoToPrompt={() => setActiveStep(1)}
-            />
-          </div>
-        )}
+        {/* Kept mounted so pasted text survives going back a step */}
+        <div className="space-y-4" hidden={activeStep !== 3}>
+          <PasteChallengeBox
+            onStartChallenge={handleStartChallenge}
+            onGoToPrompt={() => setActiveStep(1)}
+          />
+        </div>
       </main>
 
       {/* Modals */}
