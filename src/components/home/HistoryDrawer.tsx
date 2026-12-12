@@ -1,8 +1,14 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { History, Trash2, X } from 'lucide-react';
-import { getHistory, clearHistory, HistoryRecord } from '@/lib/storage/history';
+import { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { ArrowRight, History, Trash2, X } from 'lucide-react';
+import {
+  clearAllHistory,
+  fetchAccountHistory,
+  getHistory,
+  type HistoryRecord,
+} from '@/lib/storage/history';
 
 interface HistoryDrawerProps {
   isOpen: boolean;
@@ -14,6 +20,20 @@ export function HistoryDrawer({ isOpen, onClose, onHistoryChange }: HistoryDrawe
   const [history, setHistory] = useState<HistoryRecord[]>(() => {
     return typeof window !== 'undefined' ? getHistory() : [];
   });
+  const [source, setSource] = useState<'account' | 'local'>('local');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    fetchAccountHistory({ limit: 50 }).then((res) => {
+      if (!active) return;
+      setHistory(res.records);
+      setSource(res.source);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isOpen]);
 
   // Handle escape key
   useEffect(() => {
@@ -28,9 +48,9 @@ export function HistoryDrawer({ isOpen, onClose, onHistoryChange }: HistoryDrawe
 
   if (!isOpen) return null;
 
-  const handleClear = () => {
+  const handleClear = async () => {
     if (confirm('Clear all practice history? This action cannot be undone.')) {
-      clearHistory();
+      await clearAllHistory();
       setHistory([]);
       onHistoryChange?.();
     }
@@ -38,7 +58,7 @@ export function HistoryDrawer({ isOpen, onClose, onHistoryChange }: HistoryDrawe
 
   const passedCount = history.filter((h) => h.verdict === 'PASS').length;
   const passRate = history.length > 0 ? Math.round((passedCount / history.length) * 100) : 0;
-  const uniqueTracks = Array.from(new Set(history.map((h) => h.track))).sort();
+  const uniqueTracks = Array.from(new Set(history.map((h) => h.track))).sort((a, b) => a - b);
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
@@ -50,9 +70,9 @@ export function HistoryDrawer({ isOpen, onClose, onHistoryChange }: HistoryDrawe
       />
 
       {/* Slide-over panel */}
-      <div 
-        role="dialog" 
-        aria-modal="true" 
+      <div
+        role="dialog"
+        aria-modal="true"
         aria-label="Practice history panel"
         className="relative w-full max-w-md bg-[#090A0F] border-l border-white/8 p-6 flex flex-col shadow-2xl z-10 overflow-hidden"
       >
@@ -65,7 +85,7 @@ export function HistoryDrawer({ isOpen, onClose, onHistoryChange }: HistoryDrawe
             <div>
               <h2 className="text-sm font-semibold text-zinc-100">Practice History</h2>
               <p className="text-[11px] text-zinc-400 font-mono">
-                {history.length} completed {history.length === 1 ? 'session' : 'sessions'}
+                {history.length} {history.length === 1 ? 'session' : 'sessions'} ({source})
               </p>
             </div>
           </div>
@@ -74,7 +94,7 @@ export function HistoryDrawer({ isOpen, onClose, onHistoryChange }: HistoryDrawe
             {history.length > 0 && (
               <button
                 type="button"
-                onClick={handleClear}
+                onClick={() => void handleClear()}
                 className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs text-zinc-400 hover:text-rose-400 hover:bg-[#11131A] border border-transparent hover:border-white/10 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
                 title="Clear all records"
               >
@@ -139,10 +159,10 @@ export function HistoryDrawer({ isOpen, onClose, onHistoryChange }: HistoryDrawe
                       <span
                         className={`text-[10px] font-mono px-2 py-0.5 rounded-full font-semibold border ${
                           isPass
-                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                            ? 'bg-zinc-950 border-emerald-500/30 text-emerald-400'
                             : isPartial
-                            ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
-                            : 'bg-rose-500/10 border-rose-500/30 text-rose-400'
+                            ? 'bg-zinc-950 border-amber-500/30 text-amber-400'
+                            : 'bg-zinc-950 border-rose-500/30 text-rose-400'
                         }`}
                       >
                         {record.verdict}
@@ -165,6 +185,17 @@ export function HistoryDrawer({ isOpen, onClose, onHistoryChange }: HistoryDrawe
               );
             })
           )}
+        </div>
+
+        <div className="pt-3 mt-3 border-t border-white/8">
+          <Link
+            href="/history"
+            onClick={onClose}
+            className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-semibold text-zinc-200 hover:bg-zinc-800"
+          >
+            <span>View full history</span>
+            <ArrowRight size={13} aria-hidden="true" />
+          </Link>
         </div>
       </div>
     </div>
