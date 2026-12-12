@@ -26,7 +26,21 @@ export function evaluateSubmissionLocally(
     };
   }
 
-  // Case 2: Analyze primary editable file against reference and test expectations
+  // Case 2: Without a reference there is nothing to compare against, so never claim a PASS
+  if (!challenge.reference.trim()) {
+    return {
+      verdict: 'PARTIAL',
+      mistakeType: 'NONE',
+      summary: 'This challenge has no reference solution, so local grading is limited and cannot confirm a pass.',
+      breakdown:
+        '- Edits were detected in the editable files.\n- No reference solution is available to compare your code against.\n- Check your code against the task and the listed tests yourself.',
+      whatToLearn: `Topic: ${challenge.task}\nSearch: "${challenge.metadata.editableLanguage} ${challenge.task}"`,
+      model: modelTag,
+      advice: 'Save the challenge with a reference solution, or configure the AI judge, to get a full verdict.',
+    };
+  }
+
+  // Case 3: Analyze primary editable file against reference and test expectations
   const primaryFile = editableFiles[0];
   const userContent = primaryFile ? primaryFile.content : '';
   const userClean = userContent.replace(/\s+/g, ' ').trim();
