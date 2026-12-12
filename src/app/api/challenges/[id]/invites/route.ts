@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { createSupabaseServerClient, isSupabaseConfigured } from '@/lib/supabase/server';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { apiErrorPayload } from '@/lib/errors';
+import { revokeInviteSchema, uuidSchema } from '@/lib/challenges/schemas';
 
 function generateInviteToken(): string {
   // 18 bytes base64url yields 24 url-safe alphanumeric characters
@@ -74,11 +75,10 @@ export async function POST(
       return NextResponse.json({ error: 'Sign in to generate invite links.' }, { status: 401 });
     }
 
-    // Fetch challenge to verify permissions
-    const adminSupabase = createSupabaseAdminClient();
-    const { data: challenge, error: challengeError } = await adminSupabase
+    // Fetch challenge to verify permissions with the user's own client, before any service-role call
+    const { data: challenge, error: challengeError } = await supabase
       .from('challenges')
-      .select('id, owner_id, title, visibility')
+      .select('id, owner_id')
       .eq('id', id)
       .maybeSingle();
 
@@ -91,15 +91,22 @@ export async function POST(
       return NextResponse.json({ error: 'Challenge not found.' }, { status: 404 });
     }
 
-    const isPublic = challenge.visibility === 'public';
-    const isOwner = challenge.owner_id === user.id;
-
-    // Private and temporary challenges require the challenge author
-    if (!isPublic && !isOwner) {
-      return NextResponse.json({ error: 'Only the challenge author can generate invite links for private challenges.' }, { status: 403 });
+    // Only the challenge author can generate invite links, for every visibility
+    if (challenge.owner_id !== user.id) {
+      return NextResponse.json({ error: 'Only the challenge author can generate invite links.' }, { status: 403 });
     }
 
-    const body = await request.json().catch(() => ({}));
+    let body: Record<string, unknown>;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON request payload.' }, { status: 400 });
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return NextResponse.json({ error: 'Invalid request payload: expected a JSON object.' }, { status: 400 });
+    }
+
+    const adminSupabase = createSupabaseAdminClient();
     const rawDays = Number(body.expiresInDays);
     const expiresInDays = Number.isFinite(rawDays) && rawDays > 0 ? Math.min(365, Math.floor(rawDays)) : 0;
     const rawMaxUses = Number(body.maxUses);
@@ -161,6 +168,82 @@ export async function POST(
     return NextResponse.json({ invite: newInvite, created: true }, { status: 201 });
   } catch (err) {
     const { body, status } = apiErrorPayload(err, 'Could not create invite.');
+    return NextResponse.json(body, { status });
+  }
+}
+
+// DELETE /api/challenges/[id]/invites - Revoke an invite link (author only)
+export async function DELETE(
+  request: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json({ error: 'Storage not configured' }, { status: 503 });
+  }
+
+  try {
+    const { id } = await context.params;
+    if (!uuidSchema.safeParse(id).success) {
+      return NextResponse.json({ error: 'Invalid challenge ID.' }, { status: 400 });
+    }
+
+    const supabase = await createSupabaseServerClient();
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) {
+      return NextResponse.json({ error: 'Sign in required' }, { status: 401 });
+    }
+
+    const queryInviteId = new URL(request.url).searchParams.get('inviteId');
+    let rawPayload: unknown = queryInviteId ? { inviteId: queryInviteId } : null;
+    if (!rawPayload) {
+      try {
+        rawPayload = await request.json();
+      } catch {
+        return NextResponse.json({ error: 'Invalid JSON request payload.' }, { status: 400 });
+      }
+    }
+
+    const parsed = revokeInviteSchema.safeParse(rawPayload);
+    if (!parsed.success) {
+      return NextResponse.json({ error: 'Provide a valid inviteId to revoke.' }, { status: 400 });
+    }
+
+    const { data: challenge, error: challengeError } = await supabase
+      .from('challenges')
+      .select('id, owner_id')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (challengeError) {
+      const { body, status } = apiErrorPayload(challengeError, 'Could not load challenge.', 503);
+      return NextResponse.json(body, { status });
+    }
+    if (!challenge) {
+      return NextResponse.json({ error: 'Challenge not found.' }, { status: 404 });
+    }
+    if (challenge.owner_id !== user.id) {
+      return NextResponse.json({ error: 'Only the challenge author can revoke invite links.' }, { status: 403 });
+    }
+
+    const { data: updated, error: revokeError } = await supabase
+      .from('challenge_invites')
+      .update({ is_revoked: true })
+      .eq('id', parsed.data.inviteId)
+      .eq('challenge_id', id)
+      .select('id, is_revoked')
+      .maybeSingle();
+
+    if (revokeError) {
+      const { body, status } = apiErrorPayload(revokeError, 'Could not revoke invite link.', 503);
+      return NextResponse.json(body, { status });
+    }
+    if (!updated) {
+      return NextResponse.json({ error: 'Invite link not found.' }, { status: 404 });
+    }
+
+    return NextResponse.json({ revoked: true, inviteId: updated.id });
+  } catch (err) {
+    const { body, status } = apiErrorPayload(err, 'Could not revoke invite link.');
     return NextResponse.json(body, { status });
   }
 }
