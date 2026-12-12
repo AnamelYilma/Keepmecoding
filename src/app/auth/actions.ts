@@ -4,17 +4,13 @@ import { redirect } from 'next/navigation';
 import { createSupabaseServerClient, isSupabaseConfigured } from '@/lib/supabase/server';
 import { formatAuthError, SERVICE_UNAVAILABLE_MESSAGE } from '@/lib/errors';
 import { safeDestination } from '@/lib/utils';
+import { getSiteUrl } from '@/lib/env';
 
 export type AuthActionResult = { error?: string; success?: string };
 
 const roles = ['Web development', 'Mobile development', 'Backend development', 'Blockchain', 'Data & AI', 'DevOps', 'Other'];
 const levels = ['Beginner', 'Junior', 'Intermediate', 'Senior'];
 const genders = ['Female', 'Male', 'Prefer not to say'];
-
-async function getSiteUrl() {
-  const configured = process.env.NEXT_PUBLIC_SITE_URL;
-  return (configured ?? 'http://localhost:3002').replace(/\/$/, '');
-}
 
 function getText(data: FormData, key: string) {
   const value = data.get(key);
@@ -73,7 +69,7 @@ export async function signUpAction(_previousState: AuthActionResult, formData: F
   let shouldRedirect = false;
   try {
     const supabase = await createSupabaseServerClient();
-    const siteUrl = await getSiteUrl();
+    const siteUrl = getSiteUrl();
     const { data, error } = await supabase.auth.signUp({
       email,
       password,
@@ -116,7 +112,7 @@ export async function requestPasswordResetAction(_previousState: AuthActionResul
 
   try {
     const supabase = await createSupabaseServerClient();
-    const siteUrl = await getSiteUrl();
+    const siteUrl = getSiteUrl();
     const { error } = await supabase.auth.resetPasswordForEmail(email, {
       redirectTo: `${siteUrl}/auth/callback?next=/reset-password`,
     });
