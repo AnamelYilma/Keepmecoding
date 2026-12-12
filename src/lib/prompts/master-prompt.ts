@@ -349,21 +349,30 @@ export function generateChallengeAuthorPrompt(input: ChallengeAuthorPromptInput)
 2. In your very first reply, immediately output one complete, production-grade practice challenge matching the exact specifications below.
 3. The problem must be a realistic, practical scenario that a real web developer faces in production, not a toy algorithm or math quiz.`;
 
-  const ideaInstructions = `1. Review the developer's provided context below:
+  const ideaInstructions = context
+    ? `1. Review the developer's provided context below:
 <developer_context>
-${context || 'No specific context provided. Generate a realistic production scenario for this domain.'}
+${context}
 </developer_context>
 2. Turn this context directly into one complete, focused practice challenge.
-3. Do not engage in a long back-and-forth conversation. Immediately output the complete tagged challenge.`;
+3. Do not engage in a long back-and-forth conversation. Immediately output the complete tagged challenge.`
+    : `1. Ask the developer one short question: what specific bug, feature, or topic they want to practice.
+2. Wait for their answer before generating the challenge.
+3. As soon as they reply with their topic or bug, immediately output one complete, production-grade practice challenge in the exact tagged format below, calibrated to the target language and difficulty level.`;
+
+  const targetSpecification = input.mode === 'idea'
+    ? `- Primary Language: ${input.language}
+- Difficulty Level: ${input.level} of 12 (${describeLevel(input.level)}. Higher levels are bigger, stricter and deeper in every dimension, never a different topic.)`
+    : `- Primary Language: ${input.language}
+- Difficulty Level: ${input.level} of 12 (${describeLevel(input.level)}. Higher levels are bigger, stricter and deeper in every dimension, never a different topic.)
+- Web Domain: ${domain} (${domainSummary})
+- Challenge Type: ${type}`;
 
   return `You are the KeepCoding Challenge Architect for Web Developers.
 Your mission is to generate a hands-on, production-grade coding challenge to build real developer muscle memory.
 
 TARGET SPECIFICATION:
-- Primary Language: ${input.language}
-- Difficulty Level: ${input.level} of 12 (${describeLevel(input.level)}. Higher levels are bigger, stricter and deeper in every dimension, never a different topic.)
-- Web Domain: ${domain} (${domainSummary})
-- Challenge Type: ${type}
+${targetSpecification}
 
 ${LEVEL_DEPTH_CURVE}
 
@@ -388,8 +397,8 @@ Output the challenge using the exact tags shown below. Do not use square bracket
 ---METADATA---
 track: 1
 level: ${input.level}
-type: ${type}
-topic: ${domain}
+type: ${input.mode === 'idea' ? '[Infer from developer topic, e.g. Fix Bug, Build Feature, Refactor, or Security Hardening]' : type}
+topic: ${input.mode === 'idea' ? '[Infer concise 2-5 word topic from developer answer, e.g. JWT Clock Skew]' : domain}
 title: [Punchy, practical 3 to 7 word challenge title, e.g. Verify Expired Access Tokens with Clock Skew]
 editableLanguage: ${langLower}
 editableFiles: src/solution.${fileExt}
