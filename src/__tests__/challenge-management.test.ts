@@ -1,0 +1,320 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  patchChallengeSchema,
+  removeMemberSchema,
+  revokeInviteSchema,
+  uuidSchema,
+} from '../lib/challenges/schemas';
+import {
+  computeCombinedPagination,
+  filterBuiltInItems,
+  getBuiltInCatalogItems,
+  parseLibraryQueryParams,
+  sanitizePostgrestSearch,
+} from '../lib/challenges/libraryQuery';
+import { historyQuerySchema, postHistoryBodySchema } from '../lib/history/schemas';
+import {
+  changePasswordSchema,
+  deleteAccountSchema,
+  patchAccountSchema,
+  updateProfileSchema,
+} from '../lib/account/schemas';
+
+const projectRoot = path.resolve(__dirname, '../..');
+const read = (rel: string) => fs.readFileSync(path.join(projectRoot, rel), 'utf8');
+
+function run() {
+  console.log('--- Starting Challenge Management Tests (M4) ---');
+
+  // 1. UUID validation
+  assert.equal(uuidSchema.safeParse('550e8400-e29b-41d4-a716-446655440000').success, true);
+  assert.equal(uuidSchema.safeParse('not-a-uuid').success, false);
+
+  // 2. PATCH allowlist validation
+  const validPatch = patchChallengeSchema.safeParse({
+    title: 'Updated Challenge Title',
+    visibility: 'private',
+  });
+  assert.equal(validPatch.success, true, 'Allows valid title and visibility update');
+
+  // Rejects mass assignment fields
+  const massAssignment = patchChallengeSchema.safeParse({
+    title: 'Valid Title',
+    owner_id: '00000000-0000-0000-0000-000000000001',
+  });
+  assert.equal(massAssignment.success, false, 'Rejects owner_id mass assignment');
+
+  const idAssignment = patchChallengeSchema.safeParse({
+    id: '00000000-0000-0000-0000-000000000001',
+  });
+  assert.equal(idAssignment.success, false, 'Rejects id mass assignment');
+
+  // Rejects temporary visibility via PATCH
+  const tempVis = patchChallengeSchema.safeParse({ visibility: 'temporary' });
+  assert.equal(tempVis.success, false, 'Rejects temporary visibility in PATCH');
+
+  // Rejects empty PATCH payload
+  const emptyPatch = patchChallengeSchema.safeParse({});
+  assert.equal(emptyPatch.success, false, 'Rejects empty PATCH payload');
+
+  // Rejects short title or summary
+  assert.equal(patchChallengeSchema.safeParse({ title: 'ab' }).success, false, 'Rejects title < 3 chars');
+  assert.equal(patchChallengeSchema.safeParse({ summary: 'too short' }).success, false, 'Rejects summary < 10 chars');
+
+  // Rejects invalid source URL protocol
+  assert.equal(
+    patchChallengeSchema.safeParse({
+      sources: [{ label: 'Bad', url: 'not-a-url' }],
+    }).success,
+    false
+  );
+
+  // 3. Route security & revalidation checks
+  const routeSrc = read('src/app/api/challenges/[id]/route.ts');
+  assert.ok(routeSrc.includes('export async function PATCH'), 'PATCH handler exists');
+  assert.ok(routeSrc.includes('export async function DELETE'), 'DELETE handler exists');
+  assert.ok(routeSrc.includes("existing.owner_id !== user.id"), 'Ownership check enforced in PATCH/DELETE');
+  assert.ok(routeSrc.includes("revalidatePath('/challenges')"), 'Revalidates /challenges cache');
+  assert.ok(routeSrc.includes('patchChallengeSchema.safeParse'), 'Validates PATCH body with strict schema');
+
+  // 4. UI anti-AI-slop & confirmation check
+  for (const file of [
+    'src/components/ui/ConfirmDialog.tsx',
+    'src/components/challenges/ChallengeEditModal.tsx',
+    'src/app/challenges/[id]/ChallengeDetailsPage.tsx',
+    'src/app/challenges/ChallengeLibraryPage.tsx',
+  ]) {
+    const src = read(file);
+    assert.ok(!src.includes('\u2014'), `No em dashes in ${file}`);
+    assert.ok(!src.includes('Sparkles') && !src.includes('Wand2') && !src.includes('Zap'), `No banned icons in ${file}`);
+  }
+
+  console.log('--- Challenge Management Tests (M4): All checks passed! ---');
+
+  console.log('--- Starting Invite Revoke & Member Removal Tests (M5) ---');
+
+  assert.equal(
+    revokeInviteSchema.safeParse({ inviteId: '550e8400-e29b-41d4-a716-446655440000' }).success,
+    true
+  );
+  assert.equal(revokeInviteSchema.safeParse({ inviteId: 'bad-id' }).success, false);
+  assert.equal(
+    revokeInviteSchema.safeParse({ inviteId: '550e8400-e29b-41d4-a716-446655440000', extra: 1 }).success,
+    false
+  );
+
+  assert.equal(
+    removeMemberSchema.safeParse({ userId: '550e8400-e29b-41d4-a716-446655440000' }).success,
+    true
+  );
+  assert.equal(removeMemberSchema.safeParse({ userId: 'bad-id' }).success, false);
+
+  const invitesRoute = read('src/app/api/challenges/[id]/invites/route.ts');
+  assert.ok(invitesRoute.includes('export async function DELETE'), 'Invites DELETE handler exists');
+  assert.ok(invitesRoute.includes('is_revoked: true'), 'Invites DELETE marks invite revoked');
+  assert.ok(invitesRoute.includes('challenge.owner_id !== user.id'), 'Invites DELETE checks ownership');
+
+  const membersRoute = read('src/app/api/challenges/[id]/members/route.ts');
+  assert.ok(membersRoute.includes('export async function GET'), 'Members GET handler exists');
+  assert.ok(membersRoute.includes('export async function DELETE'), 'Members DELETE handler exists');
+  assert.ok(membersRoute.includes('challenge.owner_id !== user.id'), 'Members routes check ownership');
+  assert.ok(membersRoute.includes('get_challenge_members'), 'Members GET uses get_challenge_members RPC');
+
+  const migrationSql = read('supabase/migrations/202612120002_invite_revoke_and_member_removal.sql');
+  assert.ok(migrationSql.includes('for delete to authenticated'), 'Migration adds delete RLS policy on challenge_access');
+  assert.ok(migrationSql.includes('is_challenge_owner'), 'Migration scopes delete/list to challenge owner');
+  assert.ok(!migrationSql.includes('u.email'), 'get_challenge_members never exposes user emails');
+
+  const inviteModalSrc = read('src/components/challenges/InviteModal.tsx');
+  assert.ok(!inviteModalSrc.includes('\u2014'), 'No em dashes in InviteModal');
+  assert.ok(inviteModalSrc.includes('handleRevokeInvite') && inviteModalSrc.includes('handleRemoveMember'), 'InviteModal exposes revoke and remove handlers');
+
+  console.log('--- Invite Revoke & Member Removal Tests (M5): All checks passed! ---');
+
+  console.log('--- Starting Library Pagination & Search Tests (M8) ---');
+
+  const parsedParams = parseLibraryQueryParams(
+    new URLSearchParams('tab=mine&q=rate+limit&language=Go&level=4&page=2&limit=15')
+  );
+  assert.equal(parsedParams.tab, 'mine');
+  assert.equal(parsedParams.q, 'rate limit');
+  assert.equal(parsedParams.language, 'Go');
+  assert.equal(parsedParams.level, 4);
+  assert.equal(parsedParams.page, 2);
+  assert.equal(parsedParams.limit, 15);
+
+  const clampedParams = parseLibraryQueryParams(new URLSearchParams('page=-3&limit=999&level=99'));
+  assert.equal(clampedParams.page, 1, 'Clamps invalid page to 1');
+  assert.equal(clampedParams.limit, 20, 'Falls back invalid limit > 50 to 20');
+  assert.equal(clampedParams.level, undefined, 'Ignores out-of-range level');
+
+  const sanitized = sanitizePostgrestSearch('auth,visibility.eq.private,(id)%_*');
+  assert.ok(!sanitized.includes(',') && !sanitized.includes('(') && !sanitized.includes('%'), 'Sanitizes PostgREST operators');
+
+  const builtIns = getBuiltInCatalogItems();
+  assert.equal(builtIns.length, 60, 'Loads all 60 built-in catalog items');
+  const rustBuiltIns = filterBuiltInItems(builtIns, {
+    q: '',
+    topic: '',
+    language: 'Rust',
+    type: '',
+    visibility: 'all',
+  });
+  assert.equal(rustBuiltIns.length, 12, 'Filters 12 built-in Rust challenges');
+
+  const pubOnlyBuiltIns = filterBuiltInItems(builtIns, {
+    q: '',
+    topic: '',
+    language: '',
+    type: '',
+    visibility: 'public',
+  });
+  assert.equal(pubOnlyBuiltIns.length, 0, 'Excludes built-ins when visibility=public');
+
+  const page1 = computeCombinedPagination(60, 15, 1, 20);
+  assert.equal(page1.totalCount, 75);
+  assert.equal(page1.totalPages, 4);
+  assert.equal(page1.builtInStart, 0);
+  assert.equal(page1.builtInEnd, 20);
+  assert.equal(page1.dbNeeded, 0);
+
+  const page4 = computeCombinedPagination(60, 15, 4, 20);
+  assert.equal(page4.builtInStart, 60);
+  assert.equal(page4.builtInEnd, 60);
+  assert.equal(page4.dbOffset, 0);
+  assert.equal(page4.dbNeeded, 20);
+
+  const libraryRoute = read('src/app/api/challenges/route.ts');
+  assert.ok(!libraryRoute.includes('.limit(200)'), 'Removed hardcoded limit(200) in /api/challenges');
+  assert.ok(libraryRoute.includes('.range('), 'Uses server-side .range() pagination');
+
+  const libraryPage = read('src/app/challenges/ChallengeLibraryPage.tsx');
+  assert.ok(libraryPage.includes('updateSearchParams'), 'ChallengeLibraryPage syncs filters/pagination to URL');
+  assert.ok(!libraryPage.includes('\u2014'), 'No em dashes in ChallengeLibraryPage');
+
+  console.log('--- Library Pagination & Search Tests (M8): All checks passed! ---');
+
+  console.log('--- Starting Account History Tests (M7) ---');
+
+  assert.equal(
+    postHistoryBodySchema.safeParse({
+      track: 1,
+      level: 3,
+      type: 'Fix Bug',
+      taskTitle: 'Token expiry check',
+      verdict: 'PASS',
+      language: 'TypeScript',
+      clientRecordId: 'hist_123',
+    }).success,
+    true
+  );
+
+  assert.equal(
+    postHistoryBodySchema.safeParse({
+      records: [
+        {
+          track: 2,
+          level: 4,
+          type: 'Build',
+          taskTitle: 'Rate limiter',
+          verdict: 'PARTIAL',
+          language: 'Go',
+        },
+      ],
+    }).success,
+    true
+  );
+
+  assert.equal(
+    postHistoryBodySchema.safeParse({
+      track: 15,
+      level: 1,
+      type: 'Fix',
+      taskTitle: 'Bad track',
+      verdict: 'PASS',
+      language: 'Go',
+    }).success,
+    false,
+    'Rejects out-of-range track'
+  );
+
+  assert.equal(
+    postHistoryBodySchema.safeParse({
+      track: 1,
+      level: 1,
+      type: 'Fix',
+      taskTitle: 'Bad verdict',
+      verdict: 'SKIP',
+      language: 'Go',
+    }).success,
+    false,
+    'Rejects invalid verdict'
+  );
+
+  assert.equal(historyQuerySchema.safeParse({ page: '2', limit: '25', verdict: 'PASS' }).success, true);
+
+  const historyMigration = read('supabase/migrations/202612120003_practice_history.sql');
+  assert.ok(historyMigration.includes('enable row level security'), 'practice_history enables RLS');
+  assert.ok(historyMigration.includes('user_id = (select auth.uid())'), 'practice_history scopes RLS to auth.uid()');
+  assert.ok(historyMigration.includes('revoke all on public.practice_history from anon'), 'Revokes anon access');
+
+  const historyRoute = read('src/app/api/history/route.ts');
+  assert.ok(historyRoute.includes("onConflict: 'user_id,client_record_id'"), 'History POST deduplicates migrated records');
+  assert.ok(historyRoute.includes(".eq('user_id', user.id)"), 'History DELETE/GET scopes to user.id');
+
+  const historyPage = read('src/app/history/HistoryPage.tsx');
+  assert.ok(!historyPage.includes('\u2014'), 'No em dashes in HistoryPage');
+
+  console.log('--- Account History Tests (M7): All checks passed! ---');
+
+  console.log('--- Starting Account Settings Tests (M6) ---');
+
+  assert.equal(updateProfileSchema.safeParse({ action: 'update_profile', fullName: 'Ada Lovelace' }).success, true);
+  assert.equal(updateProfileSchema.safeParse({ action: 'update_profile', fullName: 'A' }).success, false);
+  assert.equal(
+    patchAccountSchema.safeParse({
+      action: 'change_password',
+      currentPassword: 'oldPassword1',
+      newPassword: 'newPassword1',
+      confirmPassword: 'newPassword1',
+    }).success,
+    true
+  );
+  assert.equal(
+    changePasswordSchema.safeParse({
+      action: 'change_password',
+      currentPassword: 'oldPassword1',
+      newPassword: 'newPassword1',
+      confirmPassword: 'differentPassword',
+    }).success,
+    false,
+    'Rejects mismatched password confirmation'
+  );
+  assert.equal(
+    changePasswordSchema.safeParse({
+      action: 'change_password',
+      currentPassword: 'samePassword1',
+      newPassword: 'samePassword1',
+      confirmPassword: 'samePassword1',
+    }).success,
+    false,
+    'Rejects reusing current password'
+  );
+  assert.equal(deleteAccountSchema.safeParse({ confirmation: 'DELETE' }).success, true);
+  assert.equal(deleteAccountSchema.safeParse({ confirmation: 'delete' }).success, false);
+
+  const accountRoute = read('src/app/api/account/route.ts');
+  assert.ok(accountRoute.includes('signInWithPassword'), 'Verifies current password before changing password');
+  assert.ok(accountRoute.includes('admin.auth.admin.deleteUser'), 'Uses admin deleteUser on server');
+  assert.ok(accountRoute.includes('auth.signOut'), 'Signs out after account deletion');
+
+  const accountPage = read('src/app/settings/account/AccountSettingsPage.tsx');
+  assert.ok(accountPage.includes('confirmKeyword="DELETE"'), 'Requires typing DELETE to confirm account deletion');
+  assert.ok(!accountPage.includes('\u2014'), 'No em dashes in AccountSettingsPage');
+
+  console.log('--- Account Settings Tests (M6): All checks passed! ---');
+}
+
+run();
