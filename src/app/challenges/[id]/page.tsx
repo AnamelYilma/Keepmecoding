@@ -10,14 +10,23 @@ export const metadata: Metadata = {
 
 async function ChallengeDetailsContent({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  let initialUser: { id: string; email?: string; name: string } | null = null;
   if (isSupabaseConfigured()) {
     const currentUser = await getServerUser();
     if (!currentUser) {
       redirect(`/login?next=${encodeURIComponent(`/challenges/${id}`)}`);
     }
+    initialUser = {
+      id: currentUser.id,
+      email: currentUser.email,
+      name:
+        (currentUser.user_metadata?.full_name as string) ||
+        currentUser.email?.split('@')[0] ||
+        'KeepCoding developer',
+    };
   }
 
-  return <ChallengeDetailsPage id={id} />;
+  return <ChallengeDetailsPage id={id} initialUser={initialUser} />;
 }
 
 export default function ChallengeDetailsRoute({ params }: { params: Promise<{ id: string }> }) {
