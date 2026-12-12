@@ -37,6 +37,12 @@ export function ResultModal({
 
   const isPass = result.verdict === 'PASS';
   const isPartial = result.verdict === 'PARTIAL';
+  // Model tags set by api/judge/route.ts when it grades with the local word-match evaluator instead of the AI judge
+  const approximateReason = result.model.startsWith('local-evaluator')
+    ? 'The AI judge is not set up on this server.'
+    : result.model.startsWith('deterministic-engine')
+    ? 'The AI judge did not respond in time.'
+    : null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
@@ -87,6 +93,18 @@ export function ResultModal({
 
         {/* Scrollable details */}
         <div className="flex-1 overflow-y-auto p-6 space-y-5 text-xs leading-relaxed">
+          {approximateReason && (
+            <div role="note" className="p-3.5 rounded-xl border border-amber-500/30 bg-[#090A0F] flex items-start gap-3">
+              <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="space-y-1">
+                <p className="font-semibold text-amber-400">Approximate result</p>
+                <p className="text-zinc-300 leading-relaxed">
+                  {approximateReason} This verdict comes from a simple local check that compares words in your code with the reference solution. It can miss a correct solution or accept a wrong one. Submit again later for a full review.
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Mistake Root Cause Diagnostic */}
           {result.mistakeType && result.mistakeType !== 'NONE' && (
             <div className={`p-3 rounded-xl border flex items-start gap-3 ${
