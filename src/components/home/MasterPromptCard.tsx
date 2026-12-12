@@ -10,6 +10,8 @@ import {
   LEVEL_DEPTHS,
 } from '@/lib/prompts/master-prompt';
 import { getHistory } from '@/lib/storage/history';
+import { copyText } from '@/lib/clipboard';
+import { ManualCopyFallback } from '@/components/common/ManualCopyFallback';
 
 interface MasterPromptCardProps {
   onGoToWorkspace?: () => void;
@@ -70,6 +72,7 @@ export function MasterPromptCard({
   const effectiveType = isCustomType ? customType.trim() : type;
   const [language, setLanguage] = useState<string>(selectedLanguage ?? 'TypeScript');
   const [copied, setCopied] = useState<boolean>(false);
+  const [manualCopyText, setManualCopyText] = useState<string | null>(null);
   const [showPreview, setShowPreview] = useState<boolean>(false);
 
   // Sync with prop changes if provided
@@ -157,47 +160,17 @@ export function MasterPromptCard({
       history,
     });
 
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(promptText);
-      } else {
-        const textarea = document.createElement('textarea');
-        textarea.value = promptText;
-        textarea.style.position = 'fixed';
-        textarea.style.opacity = '0';
-        document.body.appendChild(textarea);
-        textarea.select();
-        document.execCommand('copy');
-        document.body.removeChild(textarea);
-      }
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-      if (onGoToWorkspace) {
-        setTimeout(() => {
-          onGoToWorkspace();
-        }, 600);
-      }
-    } catch (err) {
-      console.warn('Clipboard writeText failed, trying fallback:', err);
-      try {
-        const textarea = document.createElement('textarea');
-        textarea.value = promptText;
-        textarea.style.position = 'fixed';
-        textarea.style.opacity = '0';
-        document.body.appendChild(textarea);
-        textarea.select();
-        document.execCommand('copy');
-        document.body.removeChild(textarea);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
-        if (onGoToWorkspace) {
-          setTimeout(() => {
-            onGoToWorkspace();
-          }, 600);
-        }
-      } catch (fallbackErr) {
-        console.error('Failed to copy master prompt:', fallbackErr);
-      }
+    if (!(await copyText(promptText))) {
+      setManualCopyText(promptText);
+      return;
+    }
+    setManualCopyText(null);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+    if (onGoToWorkspace) {
+      setTimeout(() => {
+        onGoToWorkspace();
+      }, 600);
     }
   };
 
@@ -245,6 +218,11 @@ export function MasterPromptCard({
             )}
           </div>
         </div>
+        {manualCopyText && (
+          <div className="mt-4">
+            <ManualCopyFallback label="Master prompt" text={manualCopyText} onClose={() => setManualCopyText(null)} />
+          </div>
+        )}
       </div>
 
       {/* 2. Structured Settings Sections */}
