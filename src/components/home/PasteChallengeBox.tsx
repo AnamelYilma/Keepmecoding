@@ -10,36 +10,25 @@ import {
   ChevronLeft,
   ChevronDown,
   Check,
-  Copy,
 } from 'lucide-react';
 import { validateRawChallenge } from '@/lib/parser/challenge-validator';
 import { ValidationFeedback } from './ValidationFeedback';
 import { SAMPLE_CHALLENGES } from '@/lib/sample-challenges';
 import { Challenge } from '@/lib/types/challenge';
-import { generateMasterPrompt } from '@/lib/prompts/master-prompt';
-import { getHistory } from '@/lib/storage/history';
 
 interface PasteChallengeBoxProps {
   onStartChallenge: (challenge: Challenge) => void;
   onGoToPrompt?: () => void;
-  promptOptions?: {
-    track: number;
-    level: number;
-    type: string;
-    language: string;
-  };
 }
 
 export function PasteChallengeBox({
   onStartChallenge,
   onGoToPrompt,
-  promptOptions,
 }: PasteChallengeBoxProps) {
   const [rawText, setRawText] = useState<string>('');
   const [selectedSampleId, setSelectedSampleId] = useState<string>('');
   const [isSampleDropdownOpen, setIsSampleDropdownOpen] = useState<boolean>(false);
   const [inputWarning, setInputWarning] = useState<string | null>(null);
-  const [copiedPrompt, setCopiedPrompt] = useState<boolean>(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const gutterRef = useRef<HTMLDivElement>(null);
@@ -52,41 +41,6 @@ export function PasteChallengeBox({
     { id: 'ts-l6-rbac-route-guard', label: '5. TS - Multi-File RBAC (L6)' },
     { id: 'rust-l10-distributed-sliding-window-limiter', label: '6. Rust - Sliding Window (L10)' },
   ];
-
-  const handleCopyPromptFromSelection = async () => {
-    const history = getHistory();
-    const currentTrack = promptOptions?.track ?? 1;
-    const currentLevel = promptOptions?.level ?? 2;
-    const currentType = promptOptions?.type ?? 'Fix Bug';
-    const currentLanguage = promptOptions?.language ?? 'TypeScript';
-
-    const promptText = generateMasterPrompt({
-      track: currentTrack,
-      level: currentLevel,
-      type: currentType,
-      language: currentLanguage,
-      history,
-    });
-
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(promptText);
-      } else {
-        const textarea = document.createElement('textarea');
-        textarea.value = promptText;
-        textarea.style.position = 'fixed';
-        textarea.style.opacity = '0';
-        document.body.appendChild(textarea);
-        textarea.select();
-        document.execCommand('copy');
-        document.body.removeChild(textarea);
-      }
-      setCopiedPrompt(true);
-      setTimeout(() => setCopiedPrompt(false), 2000);
-    } catch (err) {
-      console.error('Failed to copy prompt in paste box:', err);
-    }
-  };
 
   // Close dropdown on click outside or escape key
   useEffect(() => {
