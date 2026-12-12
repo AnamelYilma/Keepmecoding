@@ -7,6 +7,7 @@ interface WorkspaceHeaderProps {
   metadata: ChallengeMetadata;
   isDirty: boolean;
   isJudging: boolean;
+  backLabel: string;
   onBack: () => void;
   onResetAll: () => void;
   onSubmit: () => void;
@@ -17,6 +18,7 @@ export function WorkspaceHeader({
   metadata,
   isDirty,
   isJudging,
+  backLabel,
   onBack,
   onResetAll,
   onSubmit,
@@ -33,15 +35,16 @@ export function WorkspaceHeader({
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 sm:px-3.5 rounded-full bg-[#11131A] hover:bg-[#171a24] text-zinc-300 hover:text-white border border-white/10 text-xs font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] shrink-0"
+          aria-label={backLabel}
+          className="inline-flex items-center justify-center gap-1.5 min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 sm:px-3.5 sm:py-1.5 rounded-full bg-[#11131A] hover:bg-[#171a24] text-zinc-300 hover:text-white border border-white/10 text-xs font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] shrink-0"
         >
           <ArrowLeft className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
-          <span>Back to Library</span>
+          <span className="hidden sm:inline">{backLabel}</span>
         </button>
 
         <div className="h-4 w-[1px] bg-white/10 shrink-0" />
 
-        <div className="flex items-center gap-1.5 text-xs font-mono text-zinc-400 overflow-hidden">
+        <div className="flex items-center gap-1.5 text-xs font-mono text-zinc-400 overflow-hidden whitespace-nowrap">
           <span className="text-zinc-200 font-semibold">Track {metadata.track}</span>
           <span className="text-zinc-600">/</span>
           <span className="text-[#88BDA4] font-semibold">Level {metadata.level}</span>
@@ -62,11 +65,12 @@ export function WorkspaceHeader({
           <button
             type="button"
             onClick={onShare}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 sm:px-3.5 rounded-full text-xs font-semibold text-zinc-300 hover:text-white bg-[#11131A] hover:bg-[#171a24] border border-white/10 hover:border-zinc-500 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+            aria-label="Share this challenge"
+            className="inline-flex items-center justify-center gap-1.5 min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 sm:px-3.5 sm:py-1.5 rounded-full text-xs font-semibold text-zinc-300 hover:text-white bg-[#11131A] hover:bg-[#171a24] border border-white/10 hover:border-zinc-500 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
             title="Share this challenge"
           >
             <Share2 className="w-3.5 h-3.5 text-[#88BDA4]" aria-hidden="true" />
-            <span className="hidden xs:inline sm:inline">Share</span>
+            <span className="hidden sm:inline">Share</span>
           </button>
         )}
 
@@ -75,10 +79,12 @@ export function WorkspaceHeader({
             type="button"
             onClick={onResetAll}
             disabled={isJudging}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3.5 rounded-full text-xs font-medium text-zinc-400 hover:text-zinc-100 bg-[#11131A] hover:bg-[#171a24] border border-white/10 transition-all cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+            aria-label="Reset all files"
+            title="Reset all files to the starter code"
+            className="inline-flex items-center justify-center gap-1.5 min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 sm:px-3.5 sm:py-1.5 rounded-full text-xs font-medium text-zinc-400 hover:text-zinc-100 bg-[#11131A] hover:bg-[#171a24] border border-white/10 transition-all cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
           >
             <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden xs:inline sm:inline">Reset All</span>
+            <span className="hidden sm:inline">Reset All</span>
           </button>
         )}
 
@@ -86,7 +92,7 @@ export function WorkspaceHeader({
           type="button"
           onClick={onSubmit}
           disabled={isJudging}
-          className="inline-flex items-center gap-2 px-3.5 py-1.5 sm:px-5 sm:py-2 rounded-full bg-[#88BDA4] hover:bg-[#9cd1b8] text-[#090A0F] font-semibold text-xs tracking-wide shadow-md shadow-[#88BDA4]/20 disabled:opacity-40 disabled:pointer-events-none active:scale-[0.98] transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+          className="inline-flex items-center gap-2 px-3.5 min-h-11 sm:min-h-0 sm:px-5 sm:py-2 rounded-full bg-[#88BDA4] hover:bg-[#9cd1b8] text-[#090A0F] font-semibold text-xs tracking-wide shadow-md shadow-[#88BDA4]/20 disabled:opacity-40 disabled:pointer-events-none active:scale-[0.98] transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
           title="Submit solution for AI judge dry-run evaluation"
         >
           {isJudging ? (
@@ -97,7 +103,8 @@ export function WorkspaceHeader({
           ) : (
             <>
               <ShieldCheck className="w-3.5 h-3.5 text-[#090A0F]" aria-hidden="true" />
-              <span>Submit to Judge</span>
+              <span className="sm:hidden">Submit</span>
+              <span className="hidden sm:inline">Submit to Judge</span>
             </>
           )}
         </button>
