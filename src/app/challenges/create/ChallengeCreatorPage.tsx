@@ -72,7 +72,6 @@ const VISIBILITY_OPTIONS: SelectOption<'temporary' | 'private' | 'public'>[] = [
 export default function ChallengeCreatorPage() {
   const router = useRouter();
   const [mode, setMode] = useState<'idea' | 'suggest'>('suggest');
-  const [context, setContext] = useState('');
   const [domain, setDomain] = useState('Auth, JWT & Sessions');
   const [customDomain, setCustomDomain] = useState('');
   const effectiveDomain = domain === 'Other' ? customDomain.trim() : domain;
@@ -98,8 +97,11 @@ export default function ChallengeCreatorPage() {
 
   const validation = useMemo(() => rawText.trim() ? validateRawChallenge(rawText) : null, [rawText]);
   const prompt = useMemo(
-    () => generateChallengeAuthorPrompt({ mode, language, level, domain: effectiveDomain, challengeType: effectiveType, context }),
-    [mode, language, level, effectiveDomain, effectiveType, context]
+    () =>
+      mode === 'idea'
+        ? generateChallengeAuthorPrompt({ mode, language, level })
+        : generateChallengeAuthorPrompt({ mode, language, level, domain: effectiveDomain, challengeType: effectiveType }),
+    [mode, language, level, effectiveDomain, effectiveType]
   );
 
   // Auto-prefill Title, Topic & Summary from pasted valid challenge
@@ -120,7 +122,7 @@ export default function ChallengeCreatorPage() {
         }
       }
       if (!topic) {
-        const extractedTopic = meta.topic || effectiveDomain || (meta.editableLanguage && meta.type ? `${meta.editableLanguage} ${meta.type}` : '');
+        const extractedTopic = meta.topic || (mode === 'suggest' ? effectiveDomain : '') || (meta.editableLanguage && meta.type ? `${meta.editableLanguage} ${meta.type}` : '');
         if (extractedTopic) {
           setTopic(extractedTopic.slice(0, 80));
         }
@@ -132,7 +134,7 @@ export default function ChallengeCreatorPage() {
         }
       }
     }
-  }, [validation, title, topic, summary, effectiveDomain, language]);
+  }, [validation, title, topic, summary, mode, effectiveDomain, language]);
 
   async function copyPrompt() {
     try {
@@ -180,7 +182,7 @@ export default function ChallengeCreatorPage() {
         .replace(/^[A-Z_]+:\s*/, '')
         .trim();
       const finalTitle = title.trim() || validation.challenge.metadata.title || taskFirstLine || `${validation.challenge.metadata.editableLanguage} Practice Challenge`;
-      const finalTopic = topic.trim() || validation.challenge.metadata.topic || effectiveDomain || 'Web Engineering';
+      const finalTopic = topic.trim() || validation.challenge.metadata.topic || (mode === 'suggest' ? effectiveDomain : '') || 'Web Engineering';
       const finalSummary = summary.trim() || validation.challenge.metadata.summary || `Practice ${finalTopic} in ${validation.challenge.metadata.editableLanguage}.`;
 
       const response = await fetch('/api/challenges', {
@@ -267,60 +269,51 @@ export default function ChallengeCreatorPage() {
                 </div>
               </div>
 
-              {/* Specific Idea Input */}
-              {mode === 'idea' && (
-                <div>
-                  <span className={labelClass}>What happened or what concept do you want to practice?</span>
-                  <input
-                    className={fieldClass}
-                    value={context}
-                    onChange={(event) => setContext(event.target.value)}
-                    placeholder="e.g. JWT token expiry verification with 5-minute clock skew tolerance"
-                  />
-                </div>
-              )}
-
               {/* Grid of Custom Select Dropdowns */}
               <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <span className={labelClass}>Web development domain</span>
-                  <CustomSelect
-                    value={domain}
-                    onChange={setDomain}
-                    options={DOMAIN_OPTIONS}
-                    aria-label="Web development domain"
-                  />
-                  {domain === 'Other' && (
-                    <input
-                      value={customDomain}
-                      onChange={(event) => setCustomDomain(event.target.value)}
-                      maxLength={40}
-                      aria-label="Your domain"
-                      placeholder="e.g. Payments & Billing"
-                      className="mt-2 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-700 focus:outline-none"
-                    />
-                  )}
-                </div>
+                {mode === 'suggest' && (
+                  <>
+                    <div>
+                      <span className={labelClass}>Web development domain</span>
+                      <CustomSelect
+                        value={domain}
+                        onChange={setDomain}
+                        options={DOMAIN_OPTIONS}
+                        aria-label="Web development domain"
+                      />
+                      {domain === 'Other' && (
+                        <input
+                          value={customDomain}
+                          onChange={(event) => setCustomDomain(event.target.value)}
+                          maxLength={40}
+                          aria-label="Your domain"
+                          placeholder="e.g. Payments & Billing"
+                          className="mt-2 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-700 focus:outline-none"
+                        />
+                      )}
+                    </div>
 
-                <div>
-                  <span className={labelClass}>Challenge type</span>
-                  <CustomSelect
-                    value={challengeType}
-                    onChange={setChallengeType}
-                    options={CHALLENGE_TYPE_OPTIONS}
-                    aria-label="Challenge type"
-                  />
-                  {challengeType === 'Other' && (
-                    <input
-                      value={customType}
-                      onChange={(event) => setCustomType(event.target.value)}
-                      maxLength={40}
-                      aria-label="Your challenge type"
-                      placeholder="e.g. Performance tuning"
-                      className="mt-2 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-700 focus:outline-none"
-                    />
-                  )}
-                </div>
+                    <div>
+                      <span className={labelClass}>Challenge type</span>
+                      <CustomSelect
+                        value={challengeType}
+                        onChange={setChallengeType}
+                        options={CHALLENGE_TYPE_OPTIONS}
+                        aria-label="Challenge type"
+                      />
+                      {challengeType === 'Other' && (
+                        <input
+                          value={customType}
+                          onChange={(event) => setCustomType(event.target.value)}
+                          maxLength={40}
+                          aria-label="Your challenge type"
+                          placeholder="e.g. Performance tuning"
+                          className="mt-2 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-700 focus:outline-none"
+                        />
+                      )}
+                    </div>
+                  </>
+                )}
 
                 <div>
                   <span className={labelClass}>Target language</span>
@@ -346,7 +339,7 @@ export default function ChallengeCreatorPage() {
               <div className="pt-2">
                 <button
                   type="button"
-                  disabled={!effectiveType || !effectiveDomain}
+                  disabled={mode === 'suggest' && (!effectiveType || !effectiveDomain)}
                   onClick={() => void copyPrompt()}
                   className="inline-flex items-center gap-2 rounded-lg bg-[#88BDA4] px-4 py-2.5 text-sm font-semibold text-zinc-950 hover:bg-[#9cd1b8] transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-300"
                 >
