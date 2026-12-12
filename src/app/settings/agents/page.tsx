@@ -3,6 +3,7 @@ import { Suspense } from 'react';
 import { redirect } from 'next/navigation';
 import AgentKeysPage from './AgentKeysPage';
 import { getServerUser, isSupabaseConfigured } from '@/lib/supabase/server';
+import { getSiteUrl } from '@/lib/env';
 
 export const metadata: Metadata = {
   title: 'AI agents | KeepCoding',
@@ -17,7 +18,7 @@ async function AgentKeysContent() {
     }
   }
 
-  const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? 'http://localhost:3002').replace(/\/$/, '');
+  const siteUrl = getSiteUrl();
   return <AgentKeysPage endpoint={`${siteUrl}/api/mcp`} />;
 }
 
