@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { prepareChallenge } from '@/lib/challenges/prepare';
 import { isAgentKeyFormat } from '@/lib/agent-keys';
+import { getSiteUrl } from '@/lib/env';
 import { CHALLENGE_TYPES, SUPPORTED_LANGUAGES, TRACK_DEFINITIONS, generateMasterPrompt } from '@/lib/prompts/master-prompt';
 
 // Remote MCP server: an AI agent holding a user's personal key creates private challenges for that user.
@@ -17,10 +18,6 @@ function getSupabase() {
   const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   if (!url || !key) throw new Error('Challenge storage is not configured.');
   return createClient(url, key, { auth: { autoRefreshToken: false, persistSession: false } });
-}
-
-function getSiteUrl() {
-  return (process.env.NEXT_PUBLIC_SITE_URL ?? 'http://localhost:3002').replace(/\/$/, '');
 }
 
 function text(value: string, isError = false) {
