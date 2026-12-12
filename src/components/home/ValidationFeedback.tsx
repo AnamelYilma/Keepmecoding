@@ -2,6 +2,8 @@
 
 import { useState } from 'react';
 import { AlertCircle, Copy, Check } from 'lucide-react';
+import { copyText } from '@/lib/clipboard';
+import { ManualCopyFallback } from '@/components/common/ManualCopyFallback';
 
 interface ValidationFeedbackProps {
   errors: string[];
@@ -10,18 +12,19 @@ interface ValidationFeedbackProps {
 
 export function ValidationFeedback({ errors, fixPrompt }: ValidationFeedbackProps) {
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
 
   if (!errors || errors.length === 0) return null;
 
   const handleCopy = async () => {
     if (!fixPrompt) return;
-    try {
-      await navigator.clipboard.writeText(fixPrompt);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch (err) {
-      console.error('Failed to copy fix prompt:', err);
+    if (!(await copyText(fixPrompt))) {
+      setCopyFailed(true);
+      return;
     }
+    setCopyFailed(false);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
   };
 
   return (
@@ -50,6 +53,10 @@ export function ValidationFeedback({ errors, fixPrompt }: ValidationFeedbackProp
           </li>
         ))}
       </ul>
+
+      {fixPrompt && copyFailed && (
+        <ManualCopyFallback label="Fix prompt" text={fixPrompt} onClose={() => setCopyFailed(false)} />
+      )}
 
       {fixPrompt && (
         <p className="text-[11px] text-zinc-400">
