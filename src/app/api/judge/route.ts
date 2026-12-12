@@ -65,7 +65,20 @@ export async function POST(req: NextRequest) {
           const { body: errBody, status } = apiErrorPayload(attemptError, 'Could not verify challenge attempt.', 503);
           return NextResponse.json(errBody, { status });
         }
-        if (!attempt) return NextResponse.json({ error: 'Start this challenge before submitting it.' }, { status: 403 });
+        if (!attempt) {
+          // Shared /studio?id= links never hit the start endpoint, so start the attempt here.
+          // Idempotent: (challenge_id, solver_id) is the primary key, and RLS still decides who may start.
+          const { error: startError } = await supabase
+            .from('challenge_attempts')
+            .insert({ challenge_id: challengeId, solver_id: user.id });
+          if (startError?.code === '42501') {
+            return NextResponse.json({ error: 'Start this challenge before submitting it.' }, { status: 403 });
+          }
+          if (startError && startError.code !== '23505') {
+            const { body: errBody, status } = apiErrorPayload(startError, 'Could not start this challenge attempt.', 503);
+            return NextResponse.json(errBody, { status });
+          }
+        }
 
         const admin = createSupabaseAdminClient();
         const { data: solution, error: solutionError } = await admin
