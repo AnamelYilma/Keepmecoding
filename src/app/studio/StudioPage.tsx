@@ -1,14 +1,15 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Loader2 } from 'lucide-react';
+import { AlertCircle, Loader2, RotateCcw } from 'lucide-react';
 import AppNav from '@/components/navigation/AppNav';
 import { WorkspaceLayout } from '@/components/workspace/WorkspaceLayout';
 import { ResultModal } from '@/components/result/ResultModal';
 import { InviteModal } from '@/components/challenges/InviteModal';
 import { useWorkspaceFiles } from '@/hooks/useWorkspaceFiles';
-import { saveHistoryRecord } from '@/lib/storage/history';
+import { recordPracticeAttempt } from '@/lib/storage/history';
+import { applyDraft, clearDraft, draftStorageKey, getDraftUserId, loadDraft, localChallengeKey } from '@/lib/storage/drafts';
 import { SAMPLE_CHALLENGES } from '@/lib/sample-challenges';
 import { validateRawChallenge } from '@/lib/parser/challenge-validator';
 import { humanizeClientError, readJsonSafely, responseErrorMessage } from '@/lib/errors';
@@ -16,20 +17,28 @@ import { Challenge, ChallengeFile, JudgeResult } from '@/lib/types/challenge';
 
 interface ActiveWorkspaceViewProps {
   challenge: Challenge;
+  initialFiles: ChallengeFile[];
+  draftKey: string | null;
   onBack: () => void;
   isJudging: boolean;
   onSubmit: (userFiles: ChallengeFile[]) => void;
-  onShare: () => void;
+  onCancelJudge: () => void;
+  backLabel: string;
+  onShare?: () => void;
 }
 
 function ActiveWorkspaceView({
   challenge,
+  initialFiles,
+  draftKey,
   onBack,
   isJudging,
   onSubmit,
+  onCancelJudge,
+  backLabel,
   onShare,
 }: ActiveWorkspaceViewProps) {
-  const workspace = useWorkspaceFiles(challenge.files);
+  const workspace = useWorkspaceFiles(initialFiles, draftKey);
   const activeFile = workspace.activeFile || workspace.files[0] || challenge.files[0];
 
   const handleBack = () => {
@@ -39,6 +48,15 @@ function ActiveWorkspaceView({
       }
     }
     onBack();
+  };
+
+  const handleResetAll = () => {
+    const changed = workspace.files.filter((f) => workspace.isFileDirty(f.path)).map((f) => f.path);
+    if (changed.length === 0) return;
+    if (!confirm(`Reset all files to the starter code? Your changes to ${changed.join(', ')} will be lost. This cannot be undone.`)) {
+      return;
+    }
+    workspace.resetAllFiles();
   };
 
   if (!activeFile) {
@@ -60,9 +78,11 @@ function ActiveWorkspaceView({
       isFileDirty={workspace.isFileDirty}
       isDirty={workspace.isDirty}
       onResetFile={workspace.resetFile}
-      onResetAll={workspace.resetAllFiles}
+      onResetAll={handleResetAll}
       isJudging={isJudging}
       onSubmit={() => onSubmit(workspace.files.length > 0 ? workspace.files : challenge.files)}
+      onCancelJudge={onCancelJudge}
+      backLabel={backLabel}
       onBack={handleBack}
       onShare={onShare}
     />
@@ -74,11 +94,18 @@ export default function Home() {
   const searchParams = useSearchParams();
   const [activeChallenge, setActiveChallenge] = useState<Challenge | null>(null);
   const [activeChallengeId, setActiveChallengeId] = useState<string | null>(null);
+  const [isChallengeOwner, setIsChallengeOwner] = useState(false);
   const [judgeResult, setJudgeResult] = useState<JudgeResult | null>(null);
   const [isJudging, setIsJudging] = useState<boolean>(false);
+  const judgeAbortRef = useRef<AbortController | null>(null);
+  // Transport or server errors are not verdicts: shown separately and never saved to history
+  const [judgeError, setJudgeError] = useState<{ message: string; files: ChallengeFile[] } | null>(null);
   const [showResultModal, setShowResultModal] = useState<boolean>(false);
   const [inviteOpen, setInviteOpen] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
+  const [draft, setDraft] = useState<{ challenge: Challenge; key: string; files: ChallengeFile[] | null } | null>(null);
+  // Ignore a draft resolved for a previously opened challenge
+  const currentDraft = draft && draft.challenge === activeChallenge ? draft : null;
 
   const challengeIdParam = searchParams.get('id');
   const builtinParam = searchParams.get('builtin');
@@ -89,13 +116,15 @@ export default function Home() {
     if (typeof window === 'undefined') return;
 
     // 1. Try reading from active session storage only when it matches the requested URL target
-    const stored =
-      sessionStorage.getItem('active_workspace_challenge') ||
-      sessionStorage.getItem('pending_challenge');
-    const storedId =
-      sessionStorage.getItem('active_workspace_id') ||
-      sessionStorage.getItem('pending_challenge_id') ||
-      challengeIdParam;
+    // Precedence: URL params (?id, ?builtin, ?track) always win; a stored challenge is reused only when its own id matches the URL or the URL names nothing, and a just-started (pending) challenge beats the last opened one.
+    const pending = sessionStorage.getItem('pending_challenge');
+    const stored = pending ?? sessionStorage.getItem('active_workspace_challenge');
+    const storedId = pending !== null
+      ? sessionStorage.getItem('pending_challenge_id')
+      : sessionStorage.getItem('active_workspace_id');
+    // A pending challenge is consumed once read so it cannot override a later URL target
+    sessionStorage.removeItem('pending_challenge');
+    sessionStorage.removeItem('pending_challenge_id');
     const requestedId = challengeIdParam || (builtinParam ? `builtin:${builtinParam}` : null);
     const shouldUseStored = Boolean(stored) && (requestedId ? storedId === requestedId : !trackParam);
 
@@ -103,6 +132,9 @@ export default function Home() {
       try {
         const parsed = JSON.parse(stored) as Challenge;
         if (parsed && parsed.files && parsed.files.length > 0) {
+          sessionStorage.setItem('active_workspace_challenge', stored);
+          if (storedId) sessionStorage.setItem('active_workspace_id', storedId);
+          else sessionStorage.removeItem('active_workspace_id');
           setActiveChallenge(parsed);
           setActiveChallengeId(storedId || null);
           setLoading(false);
@@ -127,6 +159,7 @@ export default function Home() {
             const parsed = body.challenge.challenge as Challenge;
             setActiveChallenge(parsed);
             setActiveChallengeId(challengeIdParam);
+            setIsChallengeOwner(Boolean(body.isOwner));
             sessionStorage.setItem('active_workspace_challenge', JSON.stringify(parsed));
             sessionStorage.setItem('active_workspace_id', challengeIdParam);
             setLoading(false);
@@ -166,26 +199,60 @@ export default function Home() {
     router.replace('/challenges');
   }, [challengeIdParam, builtinParam, trackParam, inviteParam, router]);
 
+  // Resolve the local draft key (challenge + user) and offer to restore a saved draft once per opened challenge
+  useEffect(() => {
+    if (!activeChallenge) return;
+    let active = true;
+    getDraftUserId().then((userId) => {
+      if (!active) return;
+      const key = draftStorageKey(activeChallengeId || localChallengeKey(activeChallenge), userId);
+      const saved = loadDraft(key);
+      const restored = saved ? applyDraft(activeChallenge.files, saved) : null;
+      let files: ChallengeFile[] | null = null;
+      if (restored && window.confirm('Restore your draft?')) {
+        files = restored;
+      } else if (saved) {
+        clearDraft(key);
+      }
+      setDraft({ challenge: activeChallenge, key, files });
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeChallenge, activeChallengeId]);
+
+  // Library challenges exit to their details page; built-in and pasted ones exit to the library
+  const isLibraryChallenge = Boolean(activeChallengeId && !activeChallengeId.startsWith('builtin:'));
+
   const handleExitWorkspace = () => {
     sessionStorage.removeItem('active_workspace_challenge');
     sessionStorage.removeItem('active_workspace_id');
     sessionStorage.removeItem('pending_challenge');
     sessionStorage.removeItem('pending_challenge_id');
 
-    if (activeChallengeId && !activeChallengeId.startsWith('builtin:')) {
+    if (isLibraryChallenge) {
       router.push(`/challenges/${activeChallengeId}`);
     } else {
       router.push('/challenges');
     }
   };
 
+  // Stop waiting on the judge if the user leaves the studio mid-check
+  useEffect(() => () => judgeAbortRef.current?.abort(), []);
+
+  const handleCancelJudge = () => judgeAbortRef.current?.abort();
+
   const handleSubmitToJudge = async (userFiles: ChallengeFile[]) => {
     if (!activeChallenge) return;
 
+    const controller = new AbortController();
+    judgeAbortRef.current = controller;
     setIsJudging(true);
+    setJudgeError(null);
     try {
       const response = await fetch('/api/judge', {
         method: 'POST',
+        signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           challenge: activeChallenge,
@@ -204,22 +271,16 @@ export default function Home() {
       }
 
       const result = (await readJsonSafely(response)) as JudgeResult | null;
-      if (!result) {
+      if (!result || typeof result.verdict !== 'string') {
         throw new Error('We could not read the evaluation response. Please try again.');
       }
       setJudgeResult(result);
       setShowResultModal(true);
     } catch (err: unknown) {
+      if (controller.signal.aborted) return; // user cancelled: no error card
       const msg = humanizeClientError(err, 'We ran into a problem checking your code. Please try again in a moment.');
       console.error('Judge submission error:', err);
-      setJudgeResult({
-        verdict: 'FAIL',
-        summary: msg,
-        breakdown: '- We could not complete the evaluation right now.',
-        model: 'system-error',
-        advice: 'Please wait a moment and try submitting again.',
-      });
-      setShowResultModal(true);
+      setJudgeError({ message: msg, files: userFiles });
     } finally {
       setIsJudging(false);
     }
@@ -231,7 +292,16 @@ export default function Home() {
 
   const handleNextChallenge = () => {
     if (activeChallenge && judgeResult) {
-      saveHistoryRecord({
+      if (judgeResult.verdict === 'PASS' && currentDraft) clearDraft(currentDraft.key);
+      const challengeId =
+        activeChallengeId && !activeChallengeId.startsWith('builtin:') ? activeChallengeId : undefined;
+      const builtinId =
+        activeChallengeId && activeChallengeId.startsWith('builtin:')
+          ? activeChallengeId.replace(/^builtin:/, '')
+          : undefined;
+      void recordPracticeAttempt({
+        challengeId,
+        builtinId,
         track: activeChallenge.metadata.track,
         level: activeChallenge.metadata.level,
         type: activeChallenge.metadata.type,
@@ -261,11 +331,49 @@ export default function Home() {
         <ActiveWorkspaceView
           key={`${activeChallenge.metadata.track}-${activeChallenge.metadata.level}-${activeChallenge.metadata.type}`}
           challenge={activeChallenge}
+          initialFiles={currentDraft?.files ?? activeChallenge.files}
+          draftKey={currentDraft?.key ?? null}
           onBack={handleExitWorkspace}
           isJudging={isJudging}
           onSubmit={handleSubmitToJudge}
-          onShare={() => setInviteOpen(true)}
+          onCancelJudge={handleCancelJudge}
+          backLabel={isLibraryChallenge ? 'Back to challenge' : 'Back to Library'}
+          // Pasted and temporary challenges are not saved anywhere, so there is no link to share
+          onShare={activeChallengeId ? () => setInviteOpen(true) : undefined}
         />
+
+        {judgeError && (
+          <div
+            role="alert"
+            className="fixed bottom-4 right-4 z-40 w-[calc(100%-2rem)] max-w-sm rounded-xl border border-rose-500/30 bg-zinc-900 p-4 text-xs shadow-2xl"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+              <div className="min-w-0 space-y-1">
+                <p className="font-semibold text-zinc-100">Your code was not checked</p>
+                <p className="leading-relaxed text-zinc-400">{judgeError.message}</p>
+              </div>
+            </div>
+            <div className="mt-3 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setJudgeError(null)}
+                className="rounded-full border border-zinc-800 px-3.5 py-1.5 text-zinc-300 hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-400"
+              >
+                Dismiss
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSubmitToJudge(judgeError.files)}
+                disabled={isJudging}
+                className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-800 px-3.5 py-1.5 font-medium text-zinc-100 hover:bg-zinc-700 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-400 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                Retry
+              </button>
+            </div>
+          </div>
+        )}
 
         <ResultModal
           result={judgeResult}
@@ -274,11 +382,12 @@ export default function Home() {
           onNextChallenge={handleNextChallenge}
         />
 
-        {inviteOpen && (
+        {inviteOpen && activeChallengeId && (
           <InviteModal
-            challengeId={activeChallengeId || (activeChallenge.metadata.track ? `builtin:${activeChallenge.metadata.track}-${activeChallenge.metadata.level}` : 'current')}
+            challengeId={activeChallengeId}
             challengeTitle={activeChallenge.metadata.title || `Track ${activeChallenge.metadata.track} Level ${activeChallenge.metadata.level} ${activeChallenge.metadata.type}`}
             visibility={activeChallenge.metadata.visibility || 'public'}
+            isOwner={isChallengeOwner}
             isOpen={inviteOpen}
             onClose={() => setInviteOpen(false)}
           />
