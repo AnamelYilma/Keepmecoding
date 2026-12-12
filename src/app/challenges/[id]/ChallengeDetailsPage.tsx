@@ -3,23 +3,86 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, ArrowRight, Lock, Timer, Globe, Users, Share2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Lock, Timer, Globe, Share2, Pencil, Trash2, EyeOff } from 'lucide-react';
 import type { ChallengeAttempt, PublicChallengeRecord } from '@/lib/challenges/library';
 import type { Challenge } from '@/lib/types/challenge';
 import AppNav from '@/components/navigation/AppNav';
 import { TaskSpecificationView } from '@/components/workspace/TaskGuidePane';
 import { InviteModal } from '@/components/challenges/InviteModal';
+import { ChallengeEditModal, type EditableChallengeData } from '@/components/challenges/ChallengeEditModal';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { humanizeClientError, readJsonSafely, responseErrorMessage } from '@/lib/errors';
 
 type ChallengeDetailsRecord = Omit<PublicChallengeRecord, 'challenge'> & { challenge: Challenge };
 
-export default function ChallengeDetailsPage({ id }: { id: string }) {
+function ChallengeDetailsSkeleton() {
+  const block = 'rounded bg-zinc-800 animate-pulse';
+  return (
+    <main className="flex-1" aria-busy="true">
+      <p className="sr-only" role="status">Loading challenge</p>
+      <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6" aria-hidden="true">
+        <div className="flex items-center justify-between gap-4">
+          <div className={`h-5 w-32 ${block}`} />
+          <div className={`h-8 w-36 rounded-xl ${block}`} />
+        </div>
+        <div className="mt-5 border-b border-zinc-800 pb-6">
+          <div className="flex gap-2">
+            <div className={`h-5 w-20 ${block}`} />
+            <div className={`h-5 w-16 ${block}`} />
+            <div className={`h-5 w-24 ${block}`} />
+          </div>
+          <div className={`mt-4 h-8 w-3/4 ${block}`} />
+          <div className={`mt-4 h-4 w-full ${block}`} />
+          <div className={`mt-2 h-4 w-2/3 ${block}`} />
+          <div className={`mt-4 h-3 w-28 ${block}`} />
+        </div>
+        <div className="grid gap-5 py-6 lg:grid-cols-[minmax(0,1fr)_280px]">
+          <div className="space-y-5">
+            <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-5 space-y-3">
+              <div className={`h-4 w-40 ${block}`} />
+              <div className={`h-3 w-full ${block}`} />
+              <div className={`h-3 w-5/6 ${block}`} />
+              <div className={`h-3 w-4/6 ${block}`} />
+            </div>
+            <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-5 space-y-3">
+              <div className={`h-4 w-36 ${block}`} />
+              <div className={`h-3 w-full ${block}`} />
+              <div className={`h-3 w-3/4 ${block}`} />
+              <div className={`h-16 w-full rounded-lg ${block}`} />
+            </div>
+          </div>
+          <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-5 space-y-3 h-fit">
+            <div className={`h-4 w-32 ${block}`} />
+            <div className={`h-3 w-full ${block}`} />
+            <div className={`h-10 w-full rounded-lg ${block}`} />
+            <div className={`h-9 w-full rounded-lg ${block}`} />
+          </div>
+        </div>
+      </div>
+    </main>
+  );
+}
+
+export default function ChallengeDetailsPage({
+  id,
+  initialUser,
+}: {
+  id: string;
+  initialUser?: { id: string; email?: string; name: string } | null;
+}) {
   const router = useRouter();
   const [challenge, setChallenge] = useState<ChallengeDetailsRecord | null>(null);
   const [attempts, setAttempts] = useState<ChallengeAttempt[] | undefined>();
+  const [isOwner, setIsOwner] = useState(false);
   const [error, setError] = useState('');
+  const [statusMessage, setStatusMessage] = useState('');
   const [starting, setStarting] = useState(false);
+  const [togglingVisibility, setTogglingVisibility] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -30,15 +93,17 @@ export default function ChallengeDetailsPage({ id }: { id: string }) {
           throw new Error(responseErrorMessage(body, response.status, 'Could not load challenge.'));
         }
         if (active) {
-          setChallenge(body.challenge as ChallengeDetailsRecord);
+          const loaded = body.challenge as ChallengeDetailsRecord;
+          setChallenge(loaded);
           setAttempts(body.attempts as ChallengeAttempt[] | undefined);
+          setIsOwner(Boolean(body.isOwner || (initialUser && initialUser.id === loaded.owner_id)));
         }
       })
       .catch((cause: unknown) =>
         active && setError(humanizeClientError(cause, 'We could not load this challenge. Please try again.'))
       );
     return () => { active = false; };
-  }, [id]);
+  }, [id, initialUser]);
 
   async function start() {
     if (!challenge) return;
@@ -62,10 +127,66 @@ export default function ChallengeDetailsPage({ id }: { id: string }) {
     }
   }
 
+  async function toggleVisibility() {
+    if (!challenge || togglingVisibility) return;
+    const nextVisibility = challenge.visibility === 'public' ? 'private' : 'public';
+    setTogglingVisibility(true);
+    setError('');
+    setStatusMessage('');
+    try {
+      const response = await fetch(`/api/challenges/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ visibility: nextVisibility }),
+      });
+      const body = await readJsonSafely(response);
+      if (!response.ok || !body?.challenge) {
+        throw new Error(responseErrorMessage(body, response.status, 'Could not update visibility.'));
+      }
+      const updated = body.challenge as Partial<ChallengeDetailsRecord>;
+      setChallenge((prev) => (prev ? { ...prev, ...updated } : prev));
+      setStatusMessage(
+        nextVisibility === 'private'
+          ? 'Challenge unpublished and moved to private.'
+          : 'Challenge published to the community library.'
+      );
+      router.refresh();
+    } catch (cause) {
+      setError(humanizeClientError(cause, 'We could not update visibility. Please try again.'));
+    } finally {
+      setTogglingVisibility(false);
+    }
+  }
+
+  async function handleDelete() {
+    if (deleting) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      const response = await fetch(`/api/challenges/${id}`, { method: 'DELETE' });
+      const body = await readJsonSafely(response);
+      if (!response.ok) {
+        throw new Error(responseErrorMessage(body, response.status, 'Could not delete this challenge.'));
+      }
+      setDeleteOpen(false);
+      router.push('/challenges?tab=mine');
+      router.refresh();
+    } catch (cause) {
+      setDeleteError(humanizeClientError(cause, 'We could not delete this challenge. Please try again.'));
+      setDeleting(false);
+    }
+  }
+
+  function handleEdited(updated: EditableChallengeData) {
+    setChallenge((prev) => (prev ? { ...prev, ...updated } : prev));
+    setStatusMessage('Challenge updated.');
+    router.refresh();
+  }
+
   if (error && !challenge) {
     return (
       <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans">
-        <AppNav />
+        <AppNav user={initialUser} />
         <main className="flex-1 px-4 py-16">
           <div className="mx-auto max-w-3xl">
             <p className="rounded-lg border border-rose-500/30 p-4 text-rose-300" role="alert">{error}</p>
@@ -79,31 +200,83 @@ export default function ChallengeDetailsPage({ id }: { id: string }) {
   if (!challenge) {
     return (
       <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans">
-        <AppNav />
-        <main className="flex-1 px-4 py-16 text-center text-sm text-zinc-400">Loading challenge...</main>
+        <AppNav user={initialUser} />
+        <ChallengeDetailsSkeleton />
       </div>
     );
   }
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans">
-      <AppNav />
+      <AppNav user={initialUser} />
       <main className="flex-1">
         <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <Link href="/challenges" className="inline-flex items-center gap-2 text-sm text-zinc-400 hover:text-zinc-100">
               <ArrowLeft size={15} aria-hidden="true" /> Challenge Library
             </Link>
-            <button
-              type="button"
-              onClick={() => setInviteOpen(true)}
-              className="inline-flex items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900/90 hover:bg-zinc-800 hover:border-zinc-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-100 transition-all cursor-pointer shadow-sm active:scale-95"
-              title="Share this challenge with others"
-            >
-              <Share2 size={14} className="text-[#88BDA4]" aria-hidden="true" />
-              <span>Share Challenge</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {isOwner && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setEditOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-zinc-500 hover:bg-zinc-800 transition-colors cursor-pointer"
+                  >
+                    <Pencil size={13} aria-hidden="true" />
+                    <span>Edit</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void toggleVisibility()}
+                    disabled={togglingVisibility}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-zinc-500 hover:bg-zinc-800 disabled:opacity-50 transition-colors cursor-pointer"
+                  >
+                    {challenge.visibility === 'public' ? (
+                      <>
+                        <EyeOff size={13} aria-hidden="true" />
+                        <span>{togglingVisibility ? 'Updating...' : 'Unpublish'}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Globe size={13} aria-hidden="true" />
+                        <span>{togglingVisibility ? 'Updating...' : 'Publish'}</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteError('');
+                      setDeleteOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-rose-400 hover:bg-zinc-800 transition-colors cursor-pointer"
+                  >
+                    <Trash2 size={13} aria-hidden="true" />
+                    <span>Delete</span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setInviteOpen(true)}
+                className="inline-flex items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900/90 hover:bg-zinc-800 hover:border-zinc-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-100 transition-all cursor-pointer shadow-sm active:scale-95"
+                title="Share this challenge with others"
+              >
+                <Share2 size={14} className="text-[#88BDA4]" aria-hidden="true" />
+                <span>Share Challenge</span>
+              </button>
+            </div>
           </div>
+          {statusMessage && (
+            <p
+              role="status"
+              aria-live="polite"
+              className="mt-4 rounded-lg border border-emerald-500/30 bg-zinc-900 px-3.5 py-2 text-xs text-emerald-400"
+            >
+              {statusMessage}
+            </p>
+          )}
           <header className="mt-5 border-b border-zinc-800 pb-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
@@ -231,8 +404,39 @@ export default function ChallengeDetailsPage({ id }: { id: string }) {
           challengeId={id}
           challengeTitle={challenge.title}
           visibility={challenge.visibility}
+          isOwner={isOwner}
           isOpen={inviteOpen}
           onClose={() => setInviteOpen(false)}
+        />
+      )}
+
+      {isOwner && editOpen && (
+        <ChallengeEditModal
+          challenge={{
+            id: challenge.id,
+            title: challenge.title,
+            summary: challenge.summary,
+            topic: challenge.topic,
+            visibility: challenge.visibility,
+            reason: challenge.reason,
+            learning_goal: challenge.learning_goal,
+          }}
+          isOpen={editOpen}
+          onClose={() => setEditOpen(false)}
+          onSaved={handleEdited}
+        />
+      )}
+
+      {isOwner && (
+        <ConfirmDialog
+          isOpen={deleteOpen}
+          title="Delete challenge?"
+          description={`Permanently delete "${challenge.title}"? This removes its reference solution, invites, and solver access records. This cannot be undone.`}
+          confirmLabel="Delete challenge"
+          loading={deleting}
+          error={deleteError}
+          onCancel={() => !deleting && setDeleteOpen(false)}
+          onConfirm={handleDelete}
         />
       )}
     </div>
