@@ -12,6 +12,7 @@ import TrackGrid from '@/components/marketing/TrackGrid';
 import DeliberatePracticeCTA from '@/components/marketing/DeliberatePracticeCTA';
 import MarketingFooter from '@/components/marketing/MarketingFooter';
 import { getServerUser } from '@/lib/supabase/server';
+import { SAMPLE_CHALLENGES } from '@/lib/sample-challenges';
 
 export const metadata: Metadata = {
   title: 'KeepCoding | Code By Hand',
@@ -41,7 +42,7 @@ export default function HomePage() {
         <PromptCreatorSection />
         <McpFeatureSection />
         <InvitesFeatureSection />
-        <TrackGrid />
+        <TrackGrid availableTracks={Array.from(new Set(SAMPLE_CHALLENGES.map((c) => c.track)))} />
         <DeliberatePracticeCTA />
       </main>
       <MarketingFooter />
