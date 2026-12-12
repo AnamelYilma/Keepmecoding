@@ -7,6 +7,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { LogOut, Plus, User } from 'lucide-react';
 import { createSupabaseBrowserClient, hasSupabaseBrowserConfig } from '@/lib/supabase/client';
 import { signOutAction } from '@/app/auth/actions';
+import { clearUserLocalData } from '@/lib/storage/clear-user-data';
 
 interface AppNavProps {
   user?: { id: string; email?: string; name: string } | null;
@@ -60,6 +61,7 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
   }, [initialUser]);
 
   async function handleSignOut() {
+    clearUserLocalData();
     try {
       const supabase = createSupabaseBrowserClient();
       if (supabase) {
@@ -76,7 +78,9 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
   const isHomeActive = pathname === '/challenges' && currentTab !== 'mine';
   const isMineActive = pathname === '/challenges' && currentTab === 'mine';
   const isCreateActive = pathname === '/challenges/create';
+  const isHistoryActive = pathname === '/history';
   const isAgentsActive = pathname === '/settings/agents';
+  const isAccountActive = pathname === '/settings/account';
 
   return (
     <header className="sticky top-0 z-30 w-full border-b border-zinc-800 bg-zinc-950/90 backdrop-blur-md">
@@ -139,6 +143,17 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
             </Link>
 
             <Link
+              href="/history"
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                isHistoryActive
+                  ? 'bg-zinc-800 text-zinc-100'
+                  : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
+              }`}
+            >
+              History
+            </Link>
+
+            <Link
               href="/settings/agents"
               className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                 isAgentsActive
@@ -163,10 +178,18 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
 
           {currentUser ? (
             <div className="flex items-center gap-2">
-              <div className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-300">
+              <Link
+                href="/settings/account"
+                className={`flex items-center gap-2 rounded-lg border px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-400 ${
+                  isAccountActive
+                    ? 'border-zinc-700 bg-zinc-800 text-zinc-100'
+                    : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
+                }`}
+                title="Account settings"
+              >
                 <User size={13} className="text-zinc-500" aria-hidden="true" />
                 <span className="max-w-[120px] truncate font-medium text-zinc-200">{currentUser.name}</span>
-              </div>
+              </Link>
               <button
                 type="button"
                 onClick={() => void handleSignOut()}
@@ -217,10 +240,22 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
           Create
         </Link>
         <Link
+          href="/history"
+          className={`px-2 py-1 ${isHistoryActive ? 'text-zinc-100 font-semibold' : 'text-zinc-400'}`}
+        >
+          History
+        </Link>
+        <Link
           href="/settings/agents"
           className={`px-2 py-1 ${isAgentsActive ? 'text-zinc-100 font-semibold' : 'text-zinc-400'}`}
         >
           AI agents
+        </Link>
+        <Link
+          href="/settings/account"
+          className={`px-2 py-1 ${isAccountActive ? 'text-zinc-100 font-semibold' : 'text-zinc-400'}`}
+        >
+          Account
         </Link>
       </div>
     </header>
