@@ -280,11 +280,17 @@ NEXT_PUBLIC_SITE_URL=http://localhost:3002
 ### 4. Supabase Setup (Optional for Accounts and Community Library)
 If you wish to enable user accounts, community library storage, and solver activity tracking:
 1. Create a Supabase project at [supabase.com](https://supabase.com).
-2. Execute the database migration in the Supabase SQL Editor:
-   ```sql
-   -- Run contents of:
+2. Apply every database migration, in this order (each file builds on the previous one):
+   ```text
    supabase/migrations/202611070001_challenge_library.sql
+   supabase/migrations/202611090001_challenge_invitations.sql
+   supabase/migrations/202612060001_agent_api_keys.sql
+   supabase/migrations/202612070001_fix_challenge_policy_recursion.sql
+   supabase/migrations/202612120001_atomic_invite_accept.sql
+   supabase/migrations/202612120002_invite_revoke_and_member_removal.sql
+   supabase/migrations/202612120003_practice_history.sql
    ```
+   Either paste each file into the Supabase SQL Editor in that order, or, with the Supabase CLI linked to your project (`supabase link --project-ref <your-project-ref>`), run `supabase db push`, which applies only the migrations that have not run yet.
 3. In Supabase under **Authentication -> URL Configuration**, set the Site URL to `http://localhost:3002` (or your production domain) and add `http://localhost:3002/auth/callback` to the redirect allowlist.
 4. For instant local onboarding without waiting for confirmation emails, toggle **Confirm email** to **OFF** under **Authentication -> Providers -> Email**.
 5. See [AUTH_SETUP.md](./AUTH_SETUP.md) for full instructions.
