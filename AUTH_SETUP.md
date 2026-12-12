@@ -26,4 +26,4 @@ Sign-up stores `full_name`, `developer_role`, `experience_level`, and optional `
 
 ## Challenge library database
 
-Apply `supabase/migrations/202611070001_challenge_library.sql` to the Supabase project before enabling community challenge storage. The migration creates challenge, hidden solution, and attempt tables with row-level security. Public challenges can be listed, private challenges are owner-only, and creators can see account names and timestamps for people who tried their challenges. Solver code is not written to the attempt table.
+Apply every file in `supabase/migrations/`, in filename order (see the list in README.md, Supabase Setup), to the Supabase project before enabling community challenge storage. The first one is `supabase/migrations/202611070001_challenge_library.sql`. The migration creates challenge, hidden solution, and attempt tables with row-level security. Public challenges can be listed, private challenges are owner-only, and creators can see account names and timestamps for people who tried their challenges. Solver code is not written to the attempt table.
