@@ -1,0 +1,32 @@
+// KeepCoding - Sign-out Storage Cleanup
+// Removes app-owned challenge, history and draft data so the next person on this browser does not see it.
+// Device preferences such as the task panel width (keepcoding.taskPanelWidth) are kept on purpose.
+
+import { DRAFT_KEY_PREFIX } from './drafts';
+
+export const SESSION_KEYS_CLEARED_ON_SIGN_OUT = [
+  'active_workspace_challenge',
+  'active_workspace_id',
+  'pending_challenge',
+  'pending_challenge_id',
+];
+
+export const LOCAL_KEYS_CLEARED_ON_SIGN_OUT = ['keepcoding_history_v1'];
+export const HISTORY_MIGRATION_PREFIX = 'keepcoding_history_migrated_';
+
+export function clearUserLocalData(): void {
+  try {
+    for (const key of SESSION_KEYS_CLEARED_ON_SIGN_OUT) sessionStorage.removeItem(key);
+    for (const key of LOCAL_KEYS_CLEARED_ON_SIGN_OUT) localStorage.removeItem(key);
+    const prefixedKeys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key?.startsWith(DRAFT_KEY_PREFIX) || key?.startsWith(HISTORY_MIGRATION_PREFIX)) {
+        prefixedKeys.push(key);
+      }
+    }
+    for (const key of prefixedKeys) localStorage.removeItem(key);
+  } catch {
+    // Storage unavailable (private mode or blocked): nothing to clear
+  }
+}
