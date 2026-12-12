@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { FileCode, BookOpen, Layers } from 'lucide-react';
+import { FileCode, BookOpen, Layers, Loader2 } from 'lucide-react';
 import { Challenge, ChallengeFile } from '@/lib/types/challenge';
 import { WorkspaceHeader } from './WorkspaceHeader';
 import { FileList } from './FileList';
@@ -11,6 +11,42 @@ import { TaskGuidePane } from './TaskGuidePane';
 import { TASK_PANEL_MIN, TASK_PANEL_STORAGE_KEY, clampTaskPanelWidth, maxTaskPanelWidth } from './taskPanelWidth';
 
 const KEY_STEP = 24;
+
+// The judge tries up to 3 models with a 25s timeout each, so the stage follows elapsed time.
+function judgeStage(seconds: number) {
+  if (seconds < 25) return 'Sending your code to the AI judge.';
+  if (seconds < 50) return 'Taking longer than usual. Trying a backup model.';
+  return 'Last attempt. This can take up to about 75 seconds.';
+}
+
+function JudgingStatus({ onCancel }: { onCancel?: () => void }) {
+  const [seconds, setSeconds] = useState(0);
+
+  useEffect(() => {
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - startedAt) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  return (
+    <div className="flex items-center gap-3 px-3 sm:px-4 py-0.5 sm:py-1.5 bg-[#090A0F] border-b border-white/8 text-xs shrink-0">
+      <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-400 shrink-0" aria-hidden="true" />
+      <p role="status" className="flex-1 min-w-0 text-zinc-300 leading-snug">
+        {judgeStage(seconds)}
+      </p>
+      <span className="font-mono tabular-nums text-zinc-400 shrink-0">{seconds}s</span>
+      {onCancel && (
+        <button
+          type="button"
+          onClick={onCancel}
+          className="inline-flex items-center justify-center min-h-11 sm:min-h-8 px-3.5 rounded-full text-xs font-medium text-zinc-200 hover:text-white bg-[#11131A] hover:bg-[#171a24] border border-white/10 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+        >
+          Cancel
+        </button>
+      )}
+    </div>
+  );
+}
 
 interface WorkspaceLayoutProps {
   challenge: Challenge;
@@ -25,6 +61,8 @@ interface WorkspaceLayoutProps {
   onResetAll: () => void;
   isJudging: boolean;
   onSubmit: () => void;
+  onCancelJudge?: () => void;
+  backLabel: string;
   onBack: () => void;
   onShare?: () => void;
 }
@@ -42,6 +80,8 @@ export function WorkspaceLayout({
   onResetAll,
   isJudging,
   onSubmit,
+  onCancelJudge,
+  backLabel,
   onBack,
   onShare,
 }: WorkspaceLayoutProps) {
@@ -52,6 +92,7 @@ export function WorkspaceLayout({
   const [maxWidth, setMaxWidth] = useState(TASK_PANEL_MIN);
   const [defaultWidth, setDefaultWidth] = useState(TASK_PANEL_MIN);
   const [isResizing, setIsResizing] = useState(false);
+  const [viewport, setViewport] = useState<{ height: number; top: number } | null>(null);
   const rowRef = useRef<HTMLDivElement>(null);
   const taskRef = useRef<HTMLElement>(null);
   const handleRef = useRef<HTMLDivElement>(null);
@@ -95,6 +136,23 @@ export function WorkspaceLayout({
     sync();
     window.addEventListener('resize', sync);
     return () => window.removeEventListener('resize', sync);
+  }, []);
+
+  // Follow the visual viewport so the workspace ends above the on-screen keyboard; dvh alone does not shrink for it.
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const sync = () => {
+      if (vv.scale > 1.01) return; // pinch zoom: keep the last size
+      setViewport({ height: vv.height, top: vv.offsetTop });
+    };
+    sync();
+    vv.addEventListener('resize', sync);
+    vv.addEventListener('scroll', sync);
+    return () => {
+      vv.removeEventListener('resize', sync);
+      vv.removeEventListener('scroll', sync);
+    };
   }, []);
 
   const currentTaskWidth = () => taskWidth ?? taskRef.current?.getBoundingClientRect().width ?? TASK_PANEL_MIN;
@@ -146,27 +204,33 @@ export function WorkspaceLayout({
   };
 
   return (
-    <div className="flex flex-col h-screen bg-[#090A0F] text-zinc-100 overflow-hidden">
+    <div
+      className="fixed inset-x-0 top-0 flex flex-col h-dvh bg-[#090A0F] text-zinc-100 overflow-hidden"
+      style={viewport ? { height: viewport.height, top: viewport.top } : undefined}
+    >
       {/* Top Header */}
       <WorkspaceHeader
         metadata={challenge.metadata}
         isDirty={isDirty}
         isJudging={isJudging}
+        backLabel={backLabel}
         onBack={onBack}
         onResetAll={onResetAll}
         onSubmit={onSubmit}
         onShare={onShare}
       />
 
+      {isJudging && <JudgingStatus onCancel={onCancelJudge} />}
+
       {/* Mobile Tab Switcher (< md) */}
-      <div className="md:hidden flex items-center justify-center p-2 bg-[#090A0F] border-b border-white/8 shrink-0">
-        <div className="inline-flex items-center gap-1 p-1 rounded-full bg-[#11131A] border border-white/10" role="tablist" aria-label="Mobile workspace view">
+      <div className="md:hidden flex items-center justify-center px-2 py-1 bg-[#090A0F] border-b border-white/8 shrink-0">
+        <div className="inline-flex items-center gap-1 p-0.5 rounded-full bg-[#11131A] border border-white/10" role="tablist" aria-label="Mobile workspace view">
           <button
             type="button"
             role="tab"
             aria-selected={mobileTab === 'editor'}
             onClick={() => setMobileTab('editor')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
+            className={`inline-flex items-center gap-1.5 px-3.5 min-h-11 rounded-full text-xs font-semibold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
               mobileTab === 'editor'
                 ? 'bg-[#88BDA4] text-[#090A0F] shadow-sm'
                 : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
@@ -180,7 +244,7 @@ export function WorkspaceLayout({
             role="tab"
             aria-selected={mobileTab === 'task'}
             onClick={() => setMobileTab('task')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
+            className={`inline-flex items-center gap-1.5 px-3.5 min-h-11 rounded-full text-xs font-semibold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
               mobileTab === 'task'
                 ? 'bg-[#88BDA4] text-[#090A0F] shadow-sm'
                 : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
@@ -194,7 +258,7 @@ export function WorkspaceLayout({
             role="tab"
             aria-selected={mobileTab === 'files'}
             onClick={() => setMobileTab('files')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
+            className={`inline-flex items-center gap-1.5 px-3.5 min-h-11 rounded-full text-xs font-semibold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
               mobileTab === 'files'
                 ? 'bg-[#88BDA4] text-[#090A0F] shadow-sm'
                 : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
@@ -207,7 +271,7 @@ export function WorkspaceLayout({
       </div>
 
       {/* 3-Column Body Landmark */}
-      <main aria-label="Hands-on coding workspace" className="flex-1 flex flex-col md:grid md:grid-cols-12 gap-2 sm:gap-3 p-2 sm:p-3 overflow-hidden h-[calc(100vh-3.5rem)] min-h-0">
+      <main aria-label="Hands-on coding workspace" className="flex-1 flex flex-col md:grid md:grid-cols-12 gap-2 sm:gap-3 p-2 sm:p-3 overflow-hidden min-h-0">
         {/* Left Column: Explorer & Outline (2.5 of 12 columns) */}
         <aside
           aria-label="Files and symbols"
@@ -244,6 +308,7 @@ export function WorkspaceLayout({
         >
           <CodeEditor
             file={activeFile}
+            companionFiles={files}
             onChange={(val) => onUpdateFileContent(activeFile.path, val)}
             isDirty={isFileDirty(activeFile.path)}
             targetLine={targetLine}
