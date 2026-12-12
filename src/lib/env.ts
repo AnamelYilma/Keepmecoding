@@ -3,7 +3,6 @@
 
 export interface ServerEnv {
   aiApiKey: string;
-  databaseUrl?: string;
 }
 
 export function getServerEnv(): ServerEnv {
@@ -13,15 +12,25 @@ export function getServerEnv(): ServerEnv {
   }
 
   const aiApiKey = process.env.AI_API_KEY;
-  const databaseUrl = process.env.DATABASE_URL;
 
   return {
     aiApiKey: aiApiKey || '',
-    databaseUrl,
   };
 }
 
 export function isAiJudgeConfigured(): boolean {
   if (typeof window !== 'undefined') return false;
   return Boolean(process.env.AI_API_KEY && process.env.AI_API_KEY.trim().length > 0);
+}
+
+// Public origin used in auth email links and the MCP endpoint. The localhost fallback is for development only:
+// in production a missing value logs a clear error and throws, so no email is ever sent with a localhost link.
+export function getSiteUrl(): string {
+  const configured = process.env.NEXT_PUBLIC_SITE_URL?.trim();
+  if (configured) return configured.replace(/\/$/, '');
+  if (process.env.NODE_ENV === 'production') {
+    console.error('NEXT_PUBLIC_SITE_URL is not set. Set it to the deployed origin (for example https://example.com); auth emails are blocked until it is set.');
+    throw new Error('Account emails are not available right now. Please try again later.');
+  }
+  return 'http://localhost:3002';
 }
