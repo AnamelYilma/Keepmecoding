@@ -3,6 +3,8 @@ import { createSupabaseServerClient, isSupabaseConfigured } from '@/lib/supabase
 import { apiErrorPayload } from '@/lib/errors';
 
 // GET /api/invites/[token] - Validate token and fetch challenge preview
+// Invite use rule: previewing (this GET, and GET /api/challenges/[id]?invite=) is read-only and never consumes a use.
+// Only accepting (POST below, via the accept_challenge_invite RPC) increments uses_count and is checked against max_uses.
 export async function GET(
   _request: NextRequest,
   context: { params: Promise<{ token: string }> }
