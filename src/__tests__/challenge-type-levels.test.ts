@@ -33,6 +33,10 @@ function runTestSuite() {
   const customRaw = SAMPLE_CHALLENGES[0].raw.replace(/^type:.*$/m, 'type: Performance tuning');
   const validation = validateRawChallenge(customRaw);
   assert(validation.valid && validation.challenge?.metadata.type === 'Performance tuning', `Custom type must validate: ${validation.errors.join(', ')}`);
+  const ideaPrompt = generateChallengeAuthorPrompt({ mode: 'idea', language: 'TypeScript', level: 5 });
+  assert(!ideaPrompt.includes('Web Domain:') && !ideaPrompt.includes('Challenge Type:'), 'Idea mode must only specify language and level, not domain or challenge type');
+  assert(ideaPrompt.includes('Wait for their answer before generating the challenge'), 'Idea mode without prefilled context must ask the user and wait for their topic');
+  assert(!ideaPrompt.includes('topic: Backend API & Middleware'), 'Idea mode must not hardcode a domain topic in metadata');
   console.log('[PASS] Custom types flow into prompts and validate.');
 
   console.log('\n=== Step 2: Levels scale depth, not topic ===');
