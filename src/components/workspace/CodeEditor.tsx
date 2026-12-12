@@ -1,24 +1,26 @@
 'use client';
 
 import { useMemo, useRef, useEffect } from 'react';
-import CodeMirror, { ReactCodeMirrorRef, EditorView } from '@uiw/react-codemirror';
+import CodeMirror, { ReactCodeMirrorRef, EditorView, EditorState } from '@uiw/react-codemirror';
+import { indentUnit } from '@codemirror/language';
 import { oneDark } from '@codemirror/theme-one-dark';
-import { javascript } from '@codemirror/lang-javascript';
-import { python } from '@codemirror/lang-python';
-import { go } from '@codemirror/lang-go';
-import { html } from '@codemirror/lang-html';
-import { css } from '@codemirror/lang-css';
-import { Lock, FileCode, Check } from 'lucide-react';
+import { Lock, FileCode } from 'lucide-react';
 import { ChallengeFile } from '@/lib/types/challenge';
+import { getFileExtension, getLanguageExtension } from '@/lib/editor/languages';
+import { createLanguageIntelligence } from '@/lib/editor/languageIntelligence';
+
+// Indent unit per file extension, matching the starter code style. Anything else uses 2 spaces.
+const INDENT_BY_EXT: Record<string, string> = { py: '    ', rs: '    ', php: '    ', go: '\t' };
 
 interface CodeEditorProps {
   file: ChallengeFile;
+  companionFiles?: ChallengeFile[];
   onChange: (newContent: string) => void;
   isDirty: boolean;
   targetLine?: number | null;
 }
 
-export function CodeEditor({ file, onChange, isDirty, targetLine }: CodeEditorProps) {
+export function CodeEditor({ file, companionFiles = [], onChange, isDirty, targetLine }: CodeEditorProps) {
   const editorRef = useRef<ReactCodeMirrorRef>(null);
 
   // Jump and scroll to line when targetLine changes
@@ -37,37 +39,22 @@ export function CodeEditor({ file, onChange, isDirty, targetLine }: CodeEditorPr
     });
     view.focus();
   }, [targetLine]);
-  const languageExtension = useMemo(() => {
-    const ext = file.path.split('.').pop()?.toLowerCase();
-    switch (ext) {
-      case 'ts':
-        return javascript({ typescript: true });
-      case 'tsx':
-        return javascript({ typescript: true, jsx: true });
-      case 'js':
-      case 'mjs':
-      case 'cjs':
-        return javascript();
-      case 'jsx':
-        return javascript({ jsx: true });
-      case 'py':
-        return python();
-      case 'go':
-        return go();
-      case 'html':
-      case 'htm':
-        return html();
-      case 'css':
-      case 'scss':
-        return css();
-      default:
-        return undefined;
-    }
-  }, [file.path]);
+  const ext = getFileExtension(file.path);
+
+  const languageExtension = useMemo(() => getLanguageExtension(file.path), [file.path]);
+
+  const intelligenceExtensions = useMemo(
+    () => createLanguageIntelligence(file.path, companionFiles),
+    [file.path, companionFiles]
+  );
 
   const extensions = useMemo(() => {
-    return languageExtension ? [languageExtension] : [];
-  }, [languageExtension]);
+    const unit = INDENT_BY_EXT[ext] ?? '  ';
+    const indent = [indentUnit.of(unit), EditorState.tabSize.of(unit === '\t' ? 4 : unit.length)];
+    return languageExtension
+      ? [languageExtension, ...indent, ...intelligenceExtensions]
+      : [...indent, ...intelligenceExtensions];
+  }, [ext, languageExtension, intelligenceExtensions]);
 
   return (
     <div className="flex flex-col h-full bg-[#12151e] border border-white/12 rounded-xl overflow-hidden shadow-lg">
