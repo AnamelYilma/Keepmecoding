@@ -23,7 +23,8 @@ const TRACK_ROWS = Object.entries(TRACK_DEFINITIONS).map(([num, def]) => ({
 
 const LANGUAGES = ['TypeScript', 'Go', 'Python', 'PHP', 'Rust'];
 
-export default function TrackGrid() {
+// Tracks without built-in challenges would open an empty studio, so they render as plain text
+export default function TrackGrid({ availableTracks }: { availableTracks: number[] }) {
   const [category, setCategory] = useState<CategoryFilter>('All');
 
   const visibleTracks =
@@ -84,7 +85,7 @@ export default function TrackGrid() {
 
         {/* High-contrast elevated track ledger */}
         <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
-          {visibleTracks.map((track) => (
+          {visibleTracks.map((track) => availableTracks.includes(track.id) ? (
             <Link
               key={track.id}
               href={`/studio?track=${track.id}`}
@@ -104,6 +105,21 @@ export default function TrackGrid() {
                 aria-hidden="true"
               />
             </Link>
+          ) : (
+            <div
+              key={track.id}
+              className="flex min-h-[58px] items-center justify-between gap-3 rounded-xl border border-white/[0.14] bg-[#151b28] px-4 py-3.5"
+            >
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="shrink-0 rounded border border-white/[0.16] bg-[#0d141c] px-2 py-0.5 font-mono text-xs font-bold text-zinc-400">
+                  {track.padId}
+                </span>
+                <span className="truncate text-sm font-medium text-zinc-300">
+                  {track.title}
+                </span>
+              </div>
+              <span className="shrink-0 font-mono text-[11px] text-zinc-400">Coming soon</span>
+            </div>
           ))}
         </div>
 
