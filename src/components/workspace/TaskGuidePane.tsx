@@ -546,23 +546,35 @@ export function TaskGuidePane({ task, tests, language, challengeType }: TaskGuid
                 {tests.map((t, idx) => (
                   <div
                     key={idx}
-                    className="p-3.5 rounded-xl bg-[#141824] border border-white/10 space-y-1.5 font-mono text-xs"
+                    className="p-3.5 rounded-xl bg-[#141824] border border-white/10 space-y-2.5 min-w-0"
                   >
                     {t.description && (
-                      <div className="font-sans text-[13px] font-medium text-zinc-100">
+                      <div className="font-sans text-[13px] font-medium text-zinc-100 leading-snug break-words">
                         {t.description}
                       </div>
                     )}
-                    {t.input && (
-                      <div className="text-zinc-400">
-                        <span className="text-zinc-400 font-sans text-xs">Input: </span>
-                        <span className="text-zinc-200 bg-black/30 px-1.5 py-0.5 rounded border border-white/8">{t.input}</span>
-                      </div>
-                    )}
-                    {t.expected && (
-                      <div className="text-zinc-400">
-                        <span className="text-zinc-400 font-sans text-xs">Expected: </span>
-                        <span className="text-[#88BDA4] bg-[#88BDA4]/10 px-1.5 py-0.5 rounded border border-[#88BDA4]/25">{t.expected}</span>
+                    {(t.input || t.expected) && (
+                      <div className="space-y-1.5 min-w-0">
+                        {t.input && (
+                          <div className="space-y-1 min-w-0">
+                            <div className="text-zinc-400 font-sans text-[11px] font-medium uppercase tracking-wider">
+                              Input
+                            </div>
+                            <code className="block w-full min-w-0 font-mono text-xs text-zinc-200 bg-[#090A0F]/80 px-2.5 py-1.5 rounded-lg border border-white/8 break-words whitespace-pre-wrap">
+                              {t.input}
+                            </code>
+                          </div>
+                        )}
+                        {t.expected && (
+                          <div className="space-y-1 min-w-0">
+                            <div className="text-zinc-400 font-sans text-[11px] font-medium uppercase tracking-wider">
+                              Expected
+                            </div>
+                            <code className="block w-full min-w-0 font-mono text-xs text-[#88BDA4] bg-[#090A0F]/80 px-2.5 py-1.5 rounded-lg border border-white/8 break-words whitespace-pre-wrap">
+                              {t.expected}
+                            </code>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
