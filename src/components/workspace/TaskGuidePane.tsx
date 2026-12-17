@@ -12,13 +12,24 @@ import {
   Terminal,
   Compass,
 } from 'lucide-react';
-import { ChallengeTest } from '@/lib/types/challenge';
+import { ChallengeTest, JudgeResult } from '@/lib/types/challenge';
+import { FeedbackDrawer } from './FeedbackDrawer';
+
+export type RightPaneTab = 'task' | 'cheatsheet' | 'feedback';
 
 export interface TaskGuidePaneProps {
   task: string;
   tests: ChallengeTest[];
   language: string;
   challengeType?: string;
+  activeTab?: RightPaneTab;
+  onTabChange?: (tab: RightPaneTab) => void;
+  judgeResult?: JudgeResult | null;
+  isComparingExplanation?: boolean;
+  onCompareExplanation?: (explanation: string) => void;
+  onJumpToLine?: (line: number) => void;
+  onFinishAndSchedule?: (intervalDays: number | null) => void;
+  onKeepEditing?: () => void;
 }
 
 export interface TaskSection {
@@ -485,35 +496,53 @@ export function TaskSpecificationView({ task, challengeType }: { task: string; c
   );
 }
 
-export function TaskGuidePane({ task, tests, language, challengeType }: TaskGuidePaneProps) {
-  const [activeTab, setActiveTab] = useState<'task' | 'cheatsheet'>('task');
+export function TaskGuidePane({
+  task,
+  tests,
+  language,
+  challengeType,
+  activeTab: controlledTab,
+  onTabChange,
+  judgeResult = null,
+  isComparingExplanation = false,
+  onCompareExplanation,
+  onJumpToLine,
+  onFinishAndSchedule,
+  onKeepEditing,
+}: TaskGuidePaneProps) {
+  const [internalTab, setInternalTab] = useState<RightPaneTab>('task');
   const [hintsOpen, setHintsOpen] = useState<boolean>(false);
+  const activeTab = controlledTab ?? internalTab;
+  const setActiveTab = (tab: RightPaneTab) => {
+    setInternalTab(tab);
+    onTabChange?.(tab);
+  };
 
   return (
     <div className="flex flex-col h-full bg-[#10131d] border border-white/12 rounded-xl overflow-hidden text-xs shadow-lg min-w-0">
       {/* Top Segmented Pill Tabs */}
-      <div className="border-b border-white/12 bg-[#090A0F] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+      <div className="border-b border-white/12 bg-[#090A0F] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex items-center gap-1 p-1 rounded-full bg-[#181d2a] border border-white/12" role="tablist" aria-label="Task guide view">
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === 'task'}
             onClick={() => setActiveTab('task')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-semibold whitespace-nowrap transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
               activeTab === 'task'
                 ? 'bg-[#88BDA4] text-[#090A0F] shadow-sm'
                 : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
             }`}
           >
             <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Task & Tests</span>
+            <span>Task</span>
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === 'cheatsheet'}
             onClick={() => setActiveTab('cheatsheet')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-semibold whitespace-nowrap transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
               activeTab === 'cheatsheet'
                 ? 'bg-[#88BDA4] text-[#090A0F] shadow-sm'
                 : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
@@ -521,6 +550,31 @@ export function TaskGuidePane({ task, tests, language, challengeType }: TaskGuid
           >
             <HelpCircle className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Cheat Sheet</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'feedback'}
+            onClick={() => setActiveTab('feedback')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
+              activeTab === 'feedback'
+                ? 'bg-[#88BDA4] text-[#090A0F] shadow-sm'
+                : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
+            }`}
+          >
+            {judgeResult && (
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  judgeResult.verdict === 'PASS'
+                    ? 'bg-emerald-400'
+                    : judgeResult.verdict === 'PARTIAL'
+                    ? 'bg-amber-400'
+                    : 'bg-rose-400'
+                }`}
+                aria-hidden="true"
+              />
+            )}
+            <span>Feedback</span>
           </button>
         </div>
 
@@ -531,7 +585,16 @@ export function TaskGuidePane({ task, tests, language, challengeType }: TaskGuid
 
       {/* Pane Content */}
       <div className="flex-1 overflow-y-auto overflow-x-hidden p-3.5 sm:p-4 space-y-4 leading-relaxed min-w-0">
-        {activeTab === 'task' ? (
+        {activeTab === 'feedback' ? (
+          <FeedbackDrawer
+            result={judgeResult}
+            isComparing={isComparingExplanation}
+            onCompareExplanation={(text) => onCompareExplanation?.(text)}
+            onJumpToLine={(line) => onJumpToLine?.(line)}
+            onFinishAndSchedule={(days) => onFinishAndSchedule?.(days)}
+            onKeepEditing={() => onKeepEditing?.()}
+          />
+        ) : activeTab === 'task' ? (
           <>
             {/* Structured Task Specification View */}
             <TaskSpecificationView task={task} challengeType={challengeType} />
