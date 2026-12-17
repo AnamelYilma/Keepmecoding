@@ -73,6 +73,7 @@ export const TRACK_DEFINITIONS: Record<number, TrackDefinition> = {
 export const CHALLENGE_TYPES = [
   'Fix Bug',
   'Build Logic',
+  'Code Review',
   'Refactor',
   'Find Bug',
   'Edge Cases',
@@ -295,13 +296,33 @@ Description: [edge case behavior]
 STRICT REQUIREMENT: Must be 300 lines or fewer. NEVER duplicate entire multi-file projects here.]
 
 ${
-  type.toLowerCase().includes('explain') || type.toLowerCase().includes('find bug') || type === 'Predict output'
-    ? `OPTIONAL FOR TEXT-ANSWER CHALLENGES:
----ANSWER_FILE: answer.md---
-# Your analysis / explanation goes here:
+  type.toLowerCase().includes('review') || type.toLowerCase().includes('explain') || type.toLowerCase().includes('find bug') || type === 'Predict output'
+    ? `TEXT-ANSWER / REVIEW FILE:
+---ANSWER_FILE: ${type.toLowerCase().includes('review') ? 'review.md' : 'answer.md'}---
+${
+  type.toLowerCase().includes('review')
+    ? `# Code Review Findings
+1. Bug / Security / Edge-case issues found:
+2. Why each issue matters in production:
+3. Recommended fix:`
+    : '# Your analysis / explanation goes here:'
+}
 `
     : ''
 }
+${
+  type.toLowerCase().includes('review')
+    ? `CODE REVIEW DRILL RULES:
+- Present realistic AI-written code in ---FILE: ...--- that ALREADY passes basic happy-path tests, so it looks clean at first glance.
+- Hide 1 to 3 realistic flaws (for example: missing auth/ownership check, bad boundary/edge case, or async/state race condition).
+- The developer must spot the flaws in review.md (and optionally fix them in the editable file).
+`
+    : ''
+}
+OPTIONAL RUNNABLE TEST HARNESS (for local "Run Tests" debug console without AI):
+---TEST_CODE---
+[Optional self-contained test script in ${options.language.toLowerCase()} using standard console.log/assert only (no external Jest/Vitest/Mocha imports). For JS/TS, import or reference the exported functions from the starter file and log clear PASS/FAIL lines so the learner can run tests and inspect debug logs locally.]
+
 CRITICAL VALIDATION RULES:
 1. Use only the files needed for the task, usually 1 to 4. Maximum 10 code files.
 2. Strongly prefer fewer than 500 lines per file. Never exceed 1000 lines in a file.
@@ -310,8 +331,8 @@ CRITICAL VALIDATION RULES:
 5. Reference solution must be under 300 lines.
 6. Code must be realistic, production-minded, and self-contained.
 7. Provide test cases calibrated to the level: 2 to 3 tests for Levels 1-2; 3 to 5 tests for Levels 3-5; 5 to 7 tests for Levels 6-8; 7 to 10 tests for Levels 9-12. Never exceed 3 tests for Level 1 or 2.
-8. Under ---TASK---, NEVER provide the final solution code or exact code diff. The goal is hands-on practice.
-9. Under ---TESTS---, write clear human-readable test descriptions explaining the behavior being verified (e.g. "Expired token must be rejected").
+8. Under ---TESTS---, write concrete, runnable expressions in Input: (e.g. fn("arg") or const x = new Foo(); x.bar()) and exact JSON/literal Expected: values so the browser test runner can execute them directly and show debug logs.
+9. Under ---TASK---, NEVER provide the final solution code or exact code diff. The goal is hands-on practice.
 10. NEVER use em dash characters. Use standard hyphens (-), colons (:), or commas.
 `;
 }
@@ -413,13 +434,26 @@ If you need additional companion files (e.g. types or models), use another ---FI
 ---FILE: src/types.${fileExt} (readonly)---]
 
 ---TESTS---
-Input: [First concrete test input, e.g. validateToken("expired_jwt_token")]
-Expected: [Expected output or return value, e.g. { valid: false, error: "token_expired" }]
+Input: [First concrete runnable test expression, e.g. validateToken("expired_jwt_token")]
+Expected: [Exact JSON or primitive expected value, e.g. { "valid": false, "error": "token_expired" }]
 Description: [What this test validates, e.g. Expired tokens must be rejected with token_expired code]
 
-Input: [Second test input with edge cases, e.g. validateToken("valid_token_with_future_exp")]
-Expected: [Expected output or return value, e.g. { valid: true, payload: { userId: "u123" } }]
+Input: [Second runnable test expression with edge cases, e.g. validateToken("valid_token_with_future_exp")]
+Expected: [Exact JSON or primitive expected value, e.g. { "valid": true, "payload": { "userId": "u123" } }]
 Description: [What this test validates, e.g. Valid unexpired tokens must pass and return decoded payload]
+
+${
+  type.toLowerCase().includes('review')
+    ? `---ANSWER_FILE: review.md---
+# Code Review Findings
+1. Hidden bugs, auth gaps, or edge-case flaws:
+2. Impact in production:
+3. Proposed fix:
+
+`
+    : ''
+}---TEST_CODE---
+[Optional self-contained test runner snippet in ${langLower} using standard console.log/assert (no external test framework imports) so the learner can run tests and view debug logs locally before submitting.]
 
 ---REFERENCE---
 [Concise reference solution showing the correct, bug-free implementation under 300 lines.]
@@ -427,6 +461,7 @@ Description: [What this test validates, e.g. Valid unexpired tokens must pass an
 CRITICAL RULES:
 1. Output MUST start with ---METADATA--- and end with ---REFERENCE---.
 2. Put raw code directly inside ---FILE: ...--- without code fences (\`\`\`).
-3. Under ---TESTS---, provide test cases calibrated to the level: 2 to 3 tests for Levels 1-2; 3 to 5 tests for Levels 3-5; 5 to 7 tests for Levels 6-8; 7 to 10 tests for Levels 9-12. Use the "Input: / Expected: / Description:" format. Do not write test framework files like describe() or it().
-4. Avoid em dash characters. Keep descriptions clear, practical, and punchy.`;
+3. Under ---TESTS---, provide test cases calibrated to the level: 2 to 3 tests for Levels 1-2; 3 to 5 tests for Levels 3-5; 5 to 7 tests for Levels 6-8; 7 to 10 tests for Levels 9-12. Use the "Input: / Expected: / Description:" format with runnable expressions and exact expected values. Do not require external test frameworks like Jest or Vitest.
+4. If the Challenge Type is Code Review, make the starter code look clean and pass basic happy-path tests while hiding 1 to 3 real flaws (missing auth check, edge case bug, or race condition) for the developer to catch.
+5. Avoid em dash characters. Keep descriptions clear, practical, and punchy.`;
 }
