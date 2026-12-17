@@ -29,6 +29,7 @@ const CATEGORIES = ['All', 'Frontend', 'Backend', 'Security', 'Systems & Archite
 const CHALLENGE_TYPE_DESCRIPTIONS: Record<string, string> = {
   'Fix Bug': 'Find and repair broken conditions, inversions, or regressions',
   'Build Logic': 'Implement missing functions, algorithms, or components',
+  'Code Review': 'Spot hidden auth gaps, edge cases, or race conditions in AI-written code',
   'Refactor': 'Clean up and optimize code structure without altering behavior',
   'Find Bug': 'Spot hidden logic flaws, security vulnerabilities, or bad invariants',
   'Edge Cases': 'Harden logic against extreme bounds, nulls, and exploits',
