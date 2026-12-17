@@ -9,6 +9,7 @@ export type ChallengeTypeName =
   | 'Build'
   | 'Fix'
   | 'Find bug'
+  | 'Code Review'
   | 'Explain'
   | 'Predict output'
   | 'Edge cases';
@@ -46,6 +47,20 @@ export interface Challenge {
   tests: ChallengeTest[];
   reference: string;
   answerFile?: ChallengeFile;
+  testCode?: string;
+}
+
+export interface LineFeedbackItem {
+  file?: string;
+  line: number;
+  status: 'good' | 'issue';
+  message: string;
+}
+
+export interface SolutionVariety {
+  title: string;
+  summary: string;
+  code: string;
 }
 
 export interface ValidationResult {
@@ -63,6 +78,11 @@ export interface JudgeResult {
   model: string;
   advice: string;
   fix?: string;
+  lineFeedback?: LineFeedbackItem[];
+  solutions?: SolutionVariety[];
+  stepByStepGuide?: string;
+  explanationFeedback?: string;
+  gaveUp?: boolean;
   authorLearning?: {
     explanation: string;
     referenceSolution: string;
