@@ -5,11 +5,16 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { AlertCircle, Loader2, RotateCcw } from 'lucide-react';
 import AppNav from '@/components/navigation/AppNav';
 import { WorkspaceLayout } from '@/components/workspace/WorkspaceLayout';
+import { RightPaneTab } from '@/components/workspace/TaskGuidePane';
 import { ResultModal } from '@/components/result/ResultModal';
 import { InviteModal } from '@/components/challenges/InviteModal';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { useWorkspaceFiles } from '@/hooks/useWorkspaceFiles';
 import { recordPracticeAttempt } from '@/lib/storage/history';
 import { applyDraft, clearDraft, draftStorageKey, getDraftUserId, loadDraft, localChallengeKey } from '@/lib/storage/drafts';
+import { formatPlanAsComments, loadPlanNotes, planStorageKey, savePlanNotes } from '@/lib/storage/plans';
+import { scheduleSrsItem } from '@/lib/storage/spaced-repetition';
+import { runChallengeLocally, LocalRunReport } from '@/lib/runner/local-runner';
 import { SAMPLE_CHALLENGES } from '@/lib/sample-challenges';
 import { validateRawChallenge } from '@/lib/parser/challenge-validator';
 import { humanizeClientError, readJsonSafely, responseErrorMessage } from '@/lib/errors';
@@ -19,9 +24,17 @@ interface ActiveWorkspaceViewProps {
   challenge: Challenge;
   initialFiles: ChallengeFile[];
   draftKey: string | null;
+  planKey: string | null;
   onBack: () => void;
   isJudging: boolean;
+  isComparingExplanation: boolean;
+  judgeResult: JudgeResult | null;
+  rightTab: RightPaneTab;
+  onRightTabChange: (tab: RightPaneTab) => void;
   onSubmit: (userFiles: ChallengeFile[]) => void;
+  onGiveUp: (userFiles: ChallengeFile[]) => void;
+  onCompareExplanation: (userFiles: ChallengeFile[], explanation: string) => void;
+  onFinishAndSchedule: (intervalDays: number | null) => void;
   onCancelJudge: () => void;
   backLabel: string;
   onShare?: () => void;
@@ -31,15 +44,43 @@ function ActiveWorkspaceView({
   challenge,
   initialFiles,
   draftKey,
+  planKey,
   onBack,
   isJudging,
+  isComparingExplanation,
+  judgeResult,
+  rightTab,
+  onRightTabChange,
   onSubmit,
+  onGiveUp,
+  onCompareExplanation,
+  onFinishAndSchedule,
   onCancelJudge,
   backLabel,
   onShare,
 }: ActiveWorkspaceViewProps) {
   const workspace = useWorkspaceFiles(initialFiles, draftKey);
   const activeFile = workspace.activeFile || workspace.files[0] || challenge.files[0];
+
+  const [planNotes, setPlanNotes] = useState('');
+  const [prevPlanKey, setPrevPlanKey] = useState<string | null>(null);
+  if (planKey !== prevPlanKey) {
+    setPrevPlanKey(planKey);
+    setPlanNotes(planKey ? loadPlanNotes(planKey) : '');
+  }
+
+  useEffect(() => {
+    if (!planKey) return;
+    const timer = window.setTimeout(() => {
+      savePlanNotes(planKey, planNotes);
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [planKey, planNotes]);
+
+  const [localReport, setLocalReport] = useState<LocalRunReport | null>(null);
+  const [isRunningLocal, setIsRunningLocal] = useState(false);
+  const [isConsoleOpen, setIsConsoleOpen] = useState(false);
+  const [giveUpDialogOpen, setGiveUpDialogOpen] = useState(false);
 
   const handleBack = () => {
     if (workspace.isDirty) {
@@ -59,6 +100,27 @@ function ActiveWorkspaceView({
     workspace.resetAllFiles();
   };
 
+  const handleInsertPlanAsComments = () => {
+    if (!activeFile || !activeFile.isEditable) return;
+    const commentBlock = formatPlanAsComments(planNotes, activeFile.path);
+    if (!commentBlock) return;
+    const updated = `${commentBlock}\n${activeFile.content}`;
+    workspace.updateFileContent(activeFile.path, updated);
+  };
+
+  const handleRunTests = async (scratchExpr?: string) => {
+    setIsRunningLocal(true);
+    setIsConsoleOpen(true);
+    try {
+      const currentFiles = workspace.files.length > 0 ? workspace.files : challenge.files;
+      const report = await runChallengeLocally(challenge, currentFiles, scratchExpr);
+      setLocalReport(report);
+    } catch (err) {
+      console.error('Local test run failed:', err);
+    }
+    setIsRunningLocal(false);
+  };
+
   if (!activeFile) {
     return (
       <div className="flex h-screen items-center justify-center bg-[#090A0F] text-zinc-400 text-sm">
@@ -67,25 +129,57 @@ function ActiveWorkspaceView({
     );
   }
 
+  const currentFiles = workspace.files.length > 0 ? workspace.files : challenge.files;
+
   return (
-    <WorkspaceLayout
-      challenge={challenge}
-      files={workspace.files.length > 0 ? workspace.files : challenge.files}
-      activeFile={activeFile}
-      activeFilePath={workspace.activeFilePath || activeFile.path}
-      onSelectFile={workspace.setActiveFilePath}
-      onUpdateFileContent={workspace.updateFileContent}
-      isFileDirty={workspace.isFileDirty}
-      isDirty={workspace.isDirty}
-      onResetFile={workspace.resetFile}
-      onResetAll={handleResetAll}
-      isJudging={isJudging}
-      onSubmit={() => onSubmit(workspace.files.length > 0 ? workspace.files : challenge.files)}
-      onCancelJudge={onCancelJudge}
-      backLabel={backLabel}
-      onBack={handleBack}
-      onShare={onShare}
-    />
+    <>
+      <WorkspaceLayout
+        challenge={challenge}
+        files={currentFiles}
+        activeFile={activeFile}
+        activeFilePath={workspace.activeFilePath || activeFile.path}
+        onSelectFile={workspace.setActiveFilePath}
+        onUpdateFileContent={workspace.updateFileContent}
+        isFileDirty={workspace.isFileDirty}
+        isDirty={workspace.isDirty}
+        onResetFile={workspace.resetFile}
+        onResetAll={handleResetAll}
+        planNotes={planNotes}
+        onChangePlanNotes={setPlanNotes}
+        onInsertPlanAsComments={handleInsertPlanAsComments}
+        localReport={localReport}
+        isRunningLocal={isRunningLocal}
+        isConsoleOpen={isConsoleOpen}
+        onToggleConsole={() => setIsConsoleOpen((open) => !open)}
+        onRunTests={(expr) => void handleRunTests(expr)}
+        isJudging={isJudging}
+        isComparingExplanation={isComparingExplanation}
+        judgeResult={judgeResult}
+        rightTab={rightTab}
+        onRightTabChange={onRightTabChange}
+        onSubmit={() => onSubmit(currentFiles)}
+        onGiveUp={() => setGiveUpDialogOpen(true)}
+        onCompareExplanation={(text) => onCompareExplanation(currentFiles, text)}
+        onFinishAndSchedule={onFinishAndSchedule}
+        onCancelJudge={onCancelJudge}
+        backLabel={backLabel}
+        onBack={handleBack}
+        onShare={onShare}
+      />
+
+      <ConfirmDialog
+        isOpen={giveUpDialogOpen}
+        title="Give up and view study walkthrough?"
+        description="This marks the current attempt as needing review, highlights your code, unlocks a step-by-step guide with multiple solution approaches, and schedules a spaced-repetition retry from scratch."
+        confirmLabel="Unlock Study Guide"
+        cancelLabel="Keep Trying"
+        onConfirm={() => {
+          setGiveUpDialogOpen(false);
+          onGiveUp(currentFiles);
+        }}
+        onCancel={() => setGiveUpDialogOpen(false)}
+      />
+    </>
   );
 }
 
@@ -97,13 +191,21 @@ export default function Home() {
   const [isChallengeOwner, setIsChallengeOwner] = useState(false);
   const [judgeResult, setJudgeResult] = useState<JudgeResult | null>(null);
   const [isJudging, setIsJudging] = useState<boolean>(false);
+  const [isComparingExplanation, setIsComparingExplanation] = useState<boolean>(false);
+  const [rightTab, setRightTab] = useState<RightPaneTab>('task');
   const judgeAbortRef = useRef<AbortController | null>(null);
   // Transport or server errors are not verdicts: shown separately and never saved to history
   const [judgeError, setJudgeError] = useState<{ message: string; files: ChallengeFile[] } | null>(null);
   const [showResultModal, setShowResultModal] = useState<boolean>(false);
   const [inviteOpen, setInviteOpen] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
-  const [draft, setDraft] = useState<{ challenge: Challenge; key: string; files: ChallengeFile[] | null } | null>(null);
+  const [draft, setDraft] = useState<{
+    challenge: Challenge;
+    key: string;
+    planKey: string;
+    userId: string | null;
+    files: ChallengeFile[] | null;
+  } | null>(null);
   // Ignore a draft resolved for a previously opened challenge
   const currentDraft = draft && draft.challenge === activeChallenge ? draft : null;
 
@@ -111,6 +213,7 @@ export default function Home() {
   const builtinParam = searchParams.get('builtin');
   const trackParam = searchParams.get('track');
   const inviteParam = searchParams.get('invite');
+  const freshParam = searchParams.get('fresh') === '1';
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -199,27 +302,34 @@ export default function Home() {
     router.replace('/challenges');
   }, [challengeIdParam, builtinParam, trackParam, inviteParam, router]);
 
-  // Resolve the local draft key (challenge + user) and offer to restore a saved draft once per opened challenge
+  // Resolve local draft & plan keys; skip draft prompt when fresh=1 (solving from scratch via spaced repetition)
   useEffect(() => {
     if (!activeChallenge) return;
     let active = true;
     getDraftUserId().then((userId) => {
       if (!active) return;
-      const key = draftStorageKey(activeChallengeId || localChallengeKey(activeChallenge), userId);
-      const saved = loadDraft(key);
+      const baseKey = activeChallengeId || localChallengeKey(activeChallenge);
+      const key = draftStorageKey(baseKey, userId);
+      const planKey = planStorageKey(baseKey, userId);
+      const isFresh = freshParam || sessionStorage.getItem('pending_fresh') === '1';
+      sessionStorage.removeItem('pending_fresh');
+
+      const saved = isFresh ? null : loadDraft(key);
       const restored = saved ? applyDraft(activeChallenge.files, saved) : null;
       let files: ChallengeFile[] | null = null;
-      if (restored && window.confirm('Restore your draft?')) {
+      if (isFresh) {
+        clearDraft(key);
+      } else if (restored && window.confirm('Restore your draft?')) {
         files = restored;
       } else if (saved) {
         clearDraft(key);
       }
-      setDraft({ challenge: activeChallenge, key, files });
+      setDraft({ challenge: activeChallenge, key, planKey, userId, files });
     });
     return () => {
       active = false;
     };
-  }, [activeChallenge, activeChallengeId]);
+  }, [activeChallenge, activeChallengeId, freshParam]);
 
   // Library challenges exit to their details page; built-in and pasted ones exit to the library
   const isLibraryChallenge = Boolean(activeChallengeId && !activeChallengeId.startsWith('builtin:'));
@@ -229,6 +339,7 @@ export default function Home() {
     sessionStorage.removeItem('active_workspace_id');
     sessionStorage.removeItem('pending_challenge');
     sessionStorage.removeItem('pending_challenge_id');
+    sessionStorage.removeItem('pending_fresh');
 
     if (isLibraryChallenge) {
       router.push(`/challenges/${activeChallengeId}`);
@@ -242,13 +353,19 @@ export default function Home() {
 
   const handleCancelJudge = () => judgeAbortRef.current?.abort();
 
-  const handleSubmitToJudge = async (userFiles: ChallengeFile[]) => {
+  const callJudgeRoute = async (
+    userFiles: ChallengeFile[],
+    mode: 'evaluate' | 'giveup' | 'compare_explanation',
+    userExplanation?: string
+  ) => {
     if (!activeChallenge) return;
 
     const controller = new AbortController();
     judgeAbortRef.current = controller;
-    setIsJudging(true);
+    if (mode === 'compare_explanation') setIsComparingExplanation(true);
+    else setIsJudging(true);
     setJudgeError(null);
+
     try {
       const response = await fetch('/api/judge', {
         method: 'POST',
@@ -260,6 +377,8 @@ export default function Home() {
             ? { challengeId: activeChallengeId }
             : {}),
           userFiles,
+          mode,
+          ...(userExplanation ? { userExplanation } : {}),
         }),
       });
 
@@ -274,8 +393,18 @@ export default function Home() {
       if (!result || typeof result.verdict !== 'string') {
         throw new Error('We could not read the evaluation response. Please try again.');
       }
-      setJudgeResult(result);
-      setShowResultModal(true);
+
+      setJudgeResult((prev) =>
+        mode === 'compare_explanation' && prev
+          ? {
+              ...prev,
+              ...result,
+              lineFeedback: result.lineFeedback ?? prev.lineFeedback,
+              solutions: result.solutions ?? prev.solutions,
+            }
+          : result
+      );
+      setRightTab('feedback');
     } catch (err: unknown) {
       if (controller.signal.aborted) return; // user cancelled: no error card
       const msg = humanizeClientError(err, 'We ran into a problem checking your code. Please try again in a moment.');
@@ -283,14 +412,27 @@ export default function Home() {
       setJudgeError({ message: msg, files: userFiles });
     } finally {
       setIsJudging(false);
+      setIsComparingExplanation(false);
     }
+  };
+
+  const handleSubmitToJudge = async (userFiles: ChallengeFile[]) => {
+    await callJudgeRoute(userFiles, 'evaluate');
+  };
+
+  const handleGiveUp = async (userFiles: ChallengeFile[]) => {
+    await callJudgeRoute(userFiles, 'giveup');
+  };
+
+  const handleCompareExplanation = async (userFiles: ChallengeFile[], explanation: string) => {
+    await callJudgeRoute(userFiles, 'compare_explanation', explanation);
   };
 
   const handleTryAgain = () => {
     setShowResultModal(false);
   };
 
-  const handleNextChallenge = () => {
+  const handleFinishAndSchedule = (intervalDays?: number | null) => {
     if (activeChallenge && judgeResult) {
       if (judgeResult.verdict === 'PASS' && currentDraft) clearDraft(currentDraft.key);
       const challengeId =
@@ -299,15 +441,35 @@ export default function Home() {
         activeChallengeId && activeChallengeId.startsWith('builtin:')
           ? activeChallengeId.replace(/^builtin:/, '')
           : undefined;
+      const taskTitle =
+        activeChallenge.metadata.title ||
+        activeChallenge.task.slice(0, 80).replace(/[\r\n]+/g, ' ');
+
       void recordPracticeAttempt({
         challengeId,
         builtinId,
         track: activeChallenge.metadata.track,
         level: activeChallenge.metadata.level,
         type: activeChallenge.metadata.type,
-        taskTitle: activeChallenge.task.slice(0, 80).replace(/[\r\n]+/g, ' '),
+        taskTitle,
         verdict: judgeResult.verdict,
         language: activeChallenge.metadata.editableLanguage || 'code',
+      });
+
+      const srsKey = activeChallengeId || localChallengeKey(activeChallenge);
+      scheduleSrsItem({
+        userId: currentDraft?.userId ?? null,
+        key: srsKey,
+        challengeId,
+        builtinId,
+        challenge: activeChallenge,
+        title: taskTitle,
+        language: activeChallenge.metadata.editableLanguage || 'code',
+        track: activeChallenge.metadata.track,
+        level: activeChallenge.metadata.level,
+        type: activeChallenge.metadata.type,
+        verdict: judgeResult.gaveUp ? 'GAVE_UP' : judgeResult.verdict,
+        intervalDays,
       });
     }
 
@@ -315,6 +477,7 @@ export default function Home() {
     sessionStorage.removeItem('active_workspace_id');
     sessionStorage.removeItem('pending_challenge');
     sessionStorage.removeItem('pending_challenge_id');
+    sessionStorage.removeItem('pending_fresh');
 
     setShowResultModal(false);
     if (activeChallengeId && !activeChallengeId.startsWith('builtin:')) {
@@ -333,9 +496,17 @@ export default function Home() {
           challenge={activeChallenge}
           initialFiles={currentDraft?.files ?? activeChallenge.files}
           draftKey={currentDraft?.key ?? null}
+          planKey={currentDraft?.planKey ?? null}
           onBack={handleExitWorkspace}
           isJudging={isJudging}
+          isComparingExplanation={isComparingExplanation}
+          judgeResult={judgeResult}
+          rightTab={rightTab}
+          onRightTabChange={setRightTab}
           onSubmit={handleSubmitToJudge}
+          onGiveUp={handleGiveUp}
+          onCompareExplanation={handleCompareExplanation}
+          onFinishAndSchedule={handleFinishAndSchedule}
           onCancelJudge={handleCancelJudge}
           backLabel={isLibraryChallenge ? 'Back to challenge' : 'Back to Library'}
           // Pasted and temporary challenges are not saved anywhere, so there is no link to share
@@ -379,7 +550,7 @@ export default function Home() {
           result={judgeResult}
           isOpen={showResultModal}
           onTryAgain={handleTryAgain}
-          onNextChallenge={handleNextChallenge}
+          onNextChallenge={() => handleFinishAndSchedule()}
         />
 
         {inviteOpen && activeChallengeId && (
