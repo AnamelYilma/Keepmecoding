@@ -2,8 +2,8 @@
 // Evaluates user code submissions with Google AI Studio Gemini API or intelligent deterministic fallback
 
 import { NextRequest, NextResponse } from 'next/server';
-import { Challenge, ChallengeFile, JudgeResult } from '@/lib/types/challenge';
-import { buildJudgeSystemPrompt, buildJudgeUserPrompt } from '@/lib/judge/judge-prompt';
+import { Challenge, ChallengeFile, JudgeResult, SolutionVariety } from '@/lib/types/challenge';
+import { buildJudgeSystemPrompt, buildJudgeUserPrompt, JudgeMode } from '@/lib/judge/judge-prompt';
 import { parseJudgeResponse } from '@/lib/judge/judge-parser';
 import { evaluateSubmissionLocally } from '@/lib/judge/local-evaluator';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
@@ -15,6 +15,45 @@ interface JudgeRequestBody {
   challenge: Challenge;
   challengeId?: string;
   userFiles: ChallengeFile[];
+  mode?: JudgeMode;
+  userExplanation?: string;
+}
+
+function ensureSolutionVarieties(
+  result: JudgeResult,
+  challenge: Challenge,
+  authorReference?: string
+): JudgeResult {
+  const existing = result.solutions ?? [];
+  const primaryRef = (authorReference || challenge.reference || '').trim();
+  if (!primaryRef) return result;
+
+  if (existing.length === 0) {
+    return {
+      ...result,
+      solutions: [
+        {
+          title: 'Approach 1 - Reference Implementation',
+          summary: 'Authoritative implementation satisfying the challenge specification.',
+          code: primaryRef,
+        },
+      ],
+    };
+  }
+
+  if (authorReference && !existing.some((s) => s.code.trim() === authorReference.trim())) {
+    const updated: SolutionVariety[] = [
+      {
+        title: 'Approach 1 - Author Reference Solution',
+        summary: 'Authoritative reference saved with this challenge.',
+        code: authorReference.trim(),
+      },
+      ...existing,
+    ];
+    return { ...result, solutions: updated };
+  }
+
+  return result;
 }
 
 export async function POST(req: NextRequest) {
@@ -27,7 +66,17 @@ export async function POST(req: NextRequest) {
     }
     let { challenge } = body;
     const { challengeId, userFiles } = body;
-    let libraryAttempt: { id: string; userId: string; admin: ReturnType<typeof createSupabaseAdminClient>; solution: { reference_solution: string; author_explanation: string; source_urls: unknown } } | null = null;
+    const mode: JudgeMode =
+      body.mode === 'giveup' || body.mode === 'compare_explanation' ? body.mode : 'evaluate';
+    const userExplanation = typeof body.userExplanation === 'string' ? body.userExplanation.slice(0, 2000) : undefined;
+
+    let libraryAttempt: {
+      id: string;
+      userId: string;
+      completedAt: string | null;
+      admin: ReturnType<typeof createSupabaseAdminClient>;
+      solution: { reference_solution: string; author_explanation: string; source_urls: unknown };
+    } | null = null;
 
     if (isSupabaseConfigured()) {
       const supabase = await createSupabaseServerClient();
@@ -57,7 +106,7 @@ export async function POST(req: NextRequest) {
 
         const { data: attempt, error: attemptError } = await supabase
           .from('challenge_attempts')
-          .select('challenge_id')
+          .select('challenge_id,completed_at')
           .eq('challenge_id', challengeId)
           .eq('solver_id', user.id)
           .maybeSingle();
@@ -80,6 +129,13 @@ export async function POST(req: NextRequest) {
           }
         }
 
+        if (mode === 'compare_explanation' && !attempt?.completed_at && record.owner_id !== user.id) {
+          return NextResponse.json(
+            { error: 'Pass the challenge before comparing your explanation with the reference.' },
+            { status: 403 }
+          );
+        }
+
         const admin = createSupabaseAdminClient();
         const { data: solution, error: solutionError } = await admin
           .from('challenge_solutions')
@@ -89,7 +145,13 @@ export async function POST(req: NextRequest) {
         if (solutionError || !solution) return NextResponse.json({ error: 'Challenge solution is unavailable.' }, { status: 503 });
 
         challenge = { ...(record.challenge as Omit<Challenge, 'reference'>), reference: solution.reference_solution };
-        libraryAttempt = { id: challengeId, userId: user.id, admin, solution };
+        libraryAttempt = {
+          id: challengeId,
+          userId: user.id,
+          completedAt: attempt?.completed_at ?? null,
+          admin,
+          solution,
+        };
       }
     } else if (challengeId) {
       return NextResponse.json({ error: 'Challenge storage is not configured.' }, { status: 503 });
@@ -131,26 +193,25 @@ export async function POST(req: NextRequest) {
       !apiKey?.includes('dummy_');
 
     if (!isRealApiKey || !apiKey) {
-      if (libraryAttempt) {
+      if (libraryAttempt && mode === 'evaluate') {
         return NextResponse.json(
           { error: 'The AI judge is temporarily unavailable right now. Please try again shortly.' },
           { status: 503 }
         );
       }
-      // Smart Local Evaluator (Mock Fallback for offline/testing when no key is configured)
       const mockResult = evaluateSubmissionLocally(
         challenge,
         userFiles,
-        'local-evaluator (mock: configure AI_API_KEY in .env.local for live Gemini)'
+        'local-evaluator (mock: configure AI_API_KEY in .env.local for live Gemini)',
+        { mode, userExplanation }
       );
-      return await completeLibraryAttempt(mockResult, libraryAttempt);
+      return await completeLibraryAttempt(mockResult, libraryAttempt, challenge, mode);
     }
 
-    // Call Google Generative Language API with valid production models
     const preferredModel = process.env.AI_MODEL?.trim() || 'gemini-1.5-flash';
     const modelsToTry = Array.from(new Set([preferredModel, 'gemini-1.5-flash', 'gemini-2.0-flash']));
-    const systemPrompt = buildJudgeSystemPrompt();
-    const userPrompt = buildJudgeUserPrompt({ challenge, userFiles });
+    const systemPrompt = buildJudgeSystemPrompt(mode);
+    const userPrompt = buildJudgeUserPrompt({ challenge, userFiles, mode, userExplanation });
 
     for (const model of modelsToTry) {
       const targetUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
@@ -168,7 +229,7 @@ export async function POST(req: NextRequest) {
                 parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }],
               },
             ],
-            generationConfig: { temperature: 0.1 },
+            generationConfig: { temperature: 0.15 },
           }),
         });
 
@@ -177,7 +238,11 @@ export async function POST(req: NextRequest) {
           const rawResponseText = data.candidates?.[0]?.content?.parts?.[0]?.text;
           if (rawResponseText && rawResponseText.trim().length > 0) {
             const parsedJudgeResult = parseJudgeResponse(rawResponseText, model);
-            return await completeLibraryAttempt(parsedJudgeResult, libraryAttempt);
+            if (mode === 'giveup') {
+              parsedJudgeResult.gaveUp = true;
+              parsedJudgeResult.verdict = 'FAIL';
+            }
+            return await completeLibraryAttempt(parsedJudgeResult, libraryAttempt, challenge, mode);
           }
         } else {
           console.warn(`Model ${model} returned status ${res.status}.`);
@@ -187,21 +252,21 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    if (libraryAttempt) {
+    if (libraryAttempt && mode === 'evaluate') {
       return NextResponse.json(
         { error: 'The AI judge is temporarily unavailable right now. Please try again shortly.' },
         { status: 503 }
       );
     }
 
-    // If external AI calls could not be completed for non-library practice, fallback to deterministic evaluator
     console.warn('External AI evaluation unavailable. Activating deterministic local evaluator.');
     const fallbackResult = evaluateSubmissionLocally(
       challenge,
       userFiles,
-      'deterministic-engine (fallback: live AI service temporarily unavailable)'
+      'deterministic-engine (fallback: live AI service temporarily unavailable)',
+      { mode, userExplanation }
     );
-    return await completeLibraryAttempt(fallbackResult, libraryAttempt);
+    return await completeLibraryAttempt(fallbackResult, libraryAttempt, challenge, mode);
   } catch (err) {
     console.error('Unexpected error in Judge route.', err);
     const { body, status } = apiErrorPayload(err, 'Judge evaluation failed due to an unexpected internal error.');
@@ -211,25 +276,52 @@ export async function POST(req: NextRequest) {
 
 async function completeLibraryAttempt(
   result: JudgeResult,
-  attempt: { id: string; userId: string; admin: ReturnType<typeof createSupabaseAdminClient>; solution: { reference_solution: string; author_explanation: string; source_urls: unknown } } | null
+  attempt: {
+    id: string;
+    userId: string;
+    completedAt: string | null;
+    admin: ReturnType<typeof createSupabaseAdminClient>;
+    solution: { reference_solution: string; author_explanation: string; source_urls: unknown };
+  } | null,
+  challenge: Challenge,
+  mode: JudgeMode
 ) {
-  if (!attempt) return NextResponse.json(result);
-  if (result.verdict !== 'PASS') {
+  if (!attempt) {
+    if (mode === 'evaluate' && result.verdict !== 'PASS') {
+      const safeLocal = { ...result };
+      delete (safeLocal as Partial<JudgeResult>).solutions;
+      return NextResponse.json(safeLocal);
+    }
+    return NextResponse.json(ensureSolutionVarieties(result, challenge));
+  }
+
+  // On evaluate, protect library reference solutions until PASS
+  if (mode === 'evaluate' && result.verdict !== 'PASS') {
     const safeResult = { ...result };
     delete (safeResult as Partial<JudgeResult>).fix;
+    delete (safeResult as Partial<JudgeResult>).solutions;
     return NextResponse.json(safeResult);
   }
 
-  const { error } = await attempt.admin
-    .from('challenge_attempts')
-    .update({ completed_at: new Date().toISOString() })
-    .eq('challenge_id', attempt.id)
-    .eq('solver_id', attempt.userId);
-  if (error) return NextResponse.json({ error: 'Your solution passed, but completion could not be recorded. Please try again.' }, { status: 503 });
+  // On PASS during evaluate (not giveup), record completion timestamp
+  if (mode === 'evaluate' && result.verdict === 'PASS') {
+    const { error } = await attempt.admin
+      .from('challenge_attempts')
+      .update({ completed_at: new Date().toISOString() })
+      .eq('challenge_id', attempt.id)
+      .eq('solver_id', attempt.userId);
+    if (error) {
+      return NextResponse.json(
+        { error: 'Your solution passed, but completion could not be recorded. Please try again.' },
+        { status: 503 }
+      );
+    }
+  }
 
   const sources = normalizeSources(attempt.solution.source_urls) ?? [];
+  const enriched = ensureSolutionVarieties(result, challenge, attempt.solution.reference_solution);
   return NextResponse.json({
-    ...result,
+    ...enriched,
     authorLearning: {
       explanation: attempt.solution.author_explanation,
       referenceSolution: attempt.solution.reference_solution,
