@@ -30,6 +30,7 @@ import { SAMPLE_CHALLENGES } from '@/lib/sample-challenges';
 import { validateRawChallenge } from '@/lib/parser/challenge-validator';
 import AppNav from '@/components/navigation/AppNav';
 import { InviteModal } from '@/components/challenges/InviteModal';
+import { SpacedRepetitionPanel } from '@/components/challenges/SpacedRepetitionPanel';
 import { humanizeClientError, readJsonSafely, responseErrorMessage } from '@/lib/errors';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 
@@ -470,6 +471,10 @@ export default function ChallengeLibraryPage({
               </Link>
             </div>
           </header>
+
+          {activeTab === 'library' && (
+            <SpacedRepetitionPanel key={user?.id ?? 'guest'} userId={user?.id ?? null} />
+          )}
 
           {/* Filters Bar */}
           <section
