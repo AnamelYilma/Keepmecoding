@@ -3,12 +3,15 @@
 // Device preferences such as the task panel width (keepcoding.taskPanelWidth) are kept on purpose.
 
 import { DRAFT_KEY_PREFIX } from './drafts';
+import { PLAN_KEY_PREFIX } from './plans';
+import { SRS_KEY_PREFIX } from './spaced-repetition';
 
 export const SESSION_KEYS_CLEARED_ON_SIGN_OUT = [
   'active_workspace_challenge',
   'active_workspace_id',
   'pending_challenge',
   'pending_challenge_id',
+  'pending_fresh',
 ];
 
 export const LOCAL_KEYS_CLEARED_ON_SIGN_OUT = ['keepcoding_history_v1'];
@@ -21,7 +24,12 @@ export function clearUserLocalData(): void {
     const prefixedKeys: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
-      if (key?.startsWith(DRAFT_KEY_PREFIX) || key?.startsWith(HISTORY_MIGRATION_PREFIX)) {
+      if (
+        key?.startsWith(DRAFT_KEY_PREFIX) ||
+        key?.startsWith(PLAN_KEY_PREFIX) ||
+        key?.startsWith(SRS_KEY_PREFIX) ||
+        key?.startsWith(HISTORY_MIGRATION_PREFIX)
+      ) {
         prefixedKeys.push(key);
       }
     }
