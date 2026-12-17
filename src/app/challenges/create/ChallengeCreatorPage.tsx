@@ -27,6 +27,7 @@ const DOMAIN_OPTIONS: SelectOption<string>[] = [
 const CHALLENGE_TYPE_OPTIONS: SelectOption<string>[] = [
   { value: 'Fix Bug', label: 'Fix Bug', description: 'Debug production issue' },
   { value: 'Build Feature', label: 'Build Feature', description: 'Implement missing contract' },
+  { value: 'Code Review', label: 'Code Review', description: 'Find hidden bugs or auth gaps in AI-written code' },
   { value: 'Refactor & Clean Code', label: 'Refactor', description: 'Clean & optimize architecture' },
   { value: 'Security Hardening', label: 'Security Hardening', description: 'Patch vulnerability' },
   { value: 'Other', label: 'Other', description: 'Name your own type' },
