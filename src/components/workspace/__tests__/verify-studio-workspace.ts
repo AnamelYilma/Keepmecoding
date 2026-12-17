@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { extractOutlineSymbols } from '../SymbolOutline';
 
 function assert(condition: boolean, message: string) {
   if (!condition) {
@@ -93,5 +94,28 @@ const promptCardContent = fs.readFileSync(path.join(projectRoot, 'src/components
 assert(promptCardContent.includes('Configure Practice Prompt'), 'MasterPromptCard includes title');
 assert(!promptCardContent.includes('Select your focus track and difficulty level'), 'MasterPromptCard removed useless filler subtext');
 assert(!promptCardContent.includes('Skip to Paste'), 'MasterPromptCard removed useless Skip to Paste button');
+
+// Verify multi-file open tabs, read-only separation, and cross-file symbol outline
+const codeEditorContent = fs.readFileSync(path.join(projectRoot, 'src/components/workspace/CodeEditor.tsx'), 'utf8');
+assert(codeEditorContent.includes('aria-label="Open workspace files"'), 'CodeEditor renders open file tabs for all files');
+assert(codeEditorContent.includes('readOnly={!file.isEditable}'), 'CodeEditor enforces readOnly on non-editable files');
+assert(codeEditorContent.includes('editable={file.isEditable}'), 'CodeEditor allows editing only editable files');
+assert(codeEditorContent.includes('key={file.path}'), 'CodeEditor isolates CodeMirror state per file path');
+
+const fileListContent = fs.readFileSync(path.join(projectRoot, 'src/components/workspace/FileList.tsx'), 'utf8');
+assert(fileListContent.includes('Editable (') && fileListContent.includes('Read-only Reference ('), 'FileList separates editable and read-only files');
+assert(fileListContent.includes('onClick={() => onSelectFile(file.path)}'), 'FileList allows opening every file including read-only files');
+
+const symbolOutlineContent = fs.readFileSync(path.join(projectRoot, 'src/components/workspace/SymbolOutline.tsx'), 'utf8');
+assert(symbolOutlineContent.includes('onSelectSymbol?.(sym.lineNumber, group.path)'), 'SymbolOutline passes file path when jumping to symbol');
+
+const workspaceLayoutContent = fs.readFileSync(path.join(projectRoot, 'src/components/workspace/WorkspaceLayout.tsx'), 'utf8');
+assert(workspaceLayoutContent.includes('files={files}') && workspaceLayoutContent.includes('onSelectFile={onSelectFile}'), 'WorkspaceLayout passes all files and selection handler to CodeEditor and SymbolOutline');
+
+const tsSymbols = extractOutlineSymbols('export interface PaginationParams {\n  page: number;\n}\nexport function parsePagination() {}');
+assert(tsSymbols.length === 2 && tsSymbols[0].name === 'PaginationParams' && tsSymbols[1].name === 'parsePagination', 'extractOutlineSymbols detects TS interface and function');
+
+const rustSymbols = extractOutlineSymbols('pub struct Clock {}\npub fn now() -> u64 { 0 }');
+assert(rustSymbols.length === 2 && rustSymbols[0].name === 'Clock' && rustSymbols[1].name === 'now', 'extractOutlineSymbols detects Rust struct and fn');
 
 console.log('--- Studio & Workspace Ergonomics Verification: All checks passed! ---');
