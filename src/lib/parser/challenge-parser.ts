@@ -102,6 +102,7 @@ export function normalizeTagName(rawTag: string): string {
   if (['METADATA', 'META', 'INFO', 'CONFIG'].includes(clean)) return 'METADATA';
   if (['TASK', 'INSTRUCTIONS', 'INSTRUCTION', 'DESCRIPTION', 'TASK_DESCRIPTION', 'GOAL', 'OBJECTIVE', 'CHALLENGE'].includes(clean)) return 'TASK';
   if (['TESTS', 'TEST', 'TEST_CASES', 'TESTCASES', 'TEST_CASE'].includes(clean)) return 'TESTS';
+  if (['TEST_CODE', 'TESTCODE', 'TEST_RUNNER', 'TESTRUNNER', 'RUNNER'].includes(clean)) return 'TEST_CODE';
   if (['REFERENCE', 'SOLUTION', 'REFERENCE_SOLUTION', 'REFERENCE_ANSWER', 'ANSWER', 'KEY'].includes(clean)) return 'REFERENCE';
   if (['ANSWER_FILE', 'ANSWERFILE', 'TEXT_ANSWER', 'ANSWER_MD'].includes(clean)) return 'ANSWER_FILE';
   if (clean.startsWith('FILE') || clean.startsWith('CODE') || clean.startsWith('SOURCE')) return 'FILE';
@@ -391,6 +392,7 @@ export function parseChallenge(rawText: string): Challenge {
   let metadataSection: RawSection | undefined;
   let taskSection: RawSection | undefined;
   let testsSection: RawSection | undefined;
+  let testCodeSection: RawSection | undefined;
   let referenceSection: RawSection | undefined;
   let answerFileSection: RawSection | undefined;
   const fileSections: RawSection[] = [];
@@ -405,6 +407,9 @@ export function parseChallenge(rawText: string): Challenge {
         break;
       case 'TESTS':
         testsSection = sec;
+        break;
+      case 'TEST_CODE':
+        testCodeSection = sec;
         break;
       case 'REFERENCE':
         referenceSection = sec;
@@ -520,9 +525,13 @@ export function parseChallenge(rawText: string): Challenge {
     ? taskSection.content.trim()
     : 'Implement and complete the practice challenge in the editable files.';
 
-  let reference = referenceSection && referenceSection.content.trim()
+  const reference = referenceSection && referenceSection.content.trim()
     ? cleanCodeContent(referenceSection.content.trim())
     : 'Verify logic against test criteria.';
+
+  const testCode = testCodeSection && testCodeSection.content.trim()
+    ? cleanCodeContent(testCodeSection.content.trim())
+    : undefined;
 
   return {
     metadata,
@@ -531,5 +540,6 @@ export function parseChallenge(rawText: string): Challenge {
     tests,
     reference,
     answerFile,
+    ...(testCode ? { testCode } : {}),
   };
 }
