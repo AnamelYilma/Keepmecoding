@@ -2,12 +2,15 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { FileCode, BookOpen, Layers, Loader2 } from 'lucide-react';
-import { Challenge, ChallengeFile } from '@/lib/types/challenge';
+import { Challenge, ChallengeFile, JudgeResult } from '@/lib/types/challenge';
+import { LocalRunReport } from '@/lib/runner/local-runner';
 import { WorkspaceHeader } from './WorkspaceHeader';
 import { FileList } from './FileList';
 import { SymbolOutline } from './SymbolOutline';
-import { CodeEditor } from './CodeEditor';
-import { TaskGuidePane } from './TaskGuidePane';
+import { PlanNotesPane } from './PlanNotesPane';
+import { CodeEditor, EditorLineJump } from './CodeEditor';
+import { ConsolePanel } from './ConsolePanel';
+import { TaskGuidePane, RightPaneTab } from './TaskGuidePane';
 import { TASK_PANEL_MIN, TASK_PANEL_STORAGE_KEY, clampTaskPanelWidth, maxTaskPanelWidth } from './taskPanelWidth';
 
 const KEY_STEP = 24;
@@ -59,8 +62,23 @@ interface WorkspaceLayoutProps {
   isDirty: boolean;
   onResetFile: (path: string) => void;
   onResetAll: () => void;
+  planNotes: string;
+  onChangePlanNotes: (notes: string) => void;
+  onInsertPlanAsComments: () => void;
+  localReport: LocalRunReport | null;
+  isRunningLocal: boolean;
+  isConsoleOpen: boolean;
+  onToggleConsole: () => void;
+  onRunTests: (scratchExpr?: string) => void;
   isJudging: boolean;
+  isComparingExplanation: boolean;
+  judgeResult: JudgeResult | null;
+  rightTab: RightPaneTab;
+  onRightTabChange: (tab: RightPaneTab) => void;
   onSubmit: () => void;
+  onGiveUp: () => void;
+  onCompareExplanation: (explanation: string) => void;
+  onFinishAndSchedule: (intervalDays: number | null) => void;
   onCancelJudge?: () => void;
   backLabel: string;
   onBack: () => void;
@@ -78,15 +96,31 @@ export function WorkspaceLayout({
   isDirty,
   onResetFile,
   onResetAll,
+  planNotes,
+  onChangePlanNotes,
+  onInsertPlanAsComments,
+  localReport,
+  isRunningLocal,
+  isConsoleOpen,
+  onToggleConsole,
+  onRunTests,
   isJudging,
+  isComparingExplanation,
+  judgeResult,
+  rightTab,
+  onRightTabChange,
   onSubmit,
+  onGiveUp,
+  onCompareExplanation,
+  onFinishAndSchedule,
   onCancelJudge,
   backLabel,
   onBack,
   onShare,
 }: WorkspaceLayoutProps) {
   const [mobileTab, setMobileTab] = useState<'editor' | 'task' | 'files'>('editor');
-  const [targetLine, setTargetLine] = useState<number | null>(null);
+  const [targetJump, setTargetJump] = useState<EditorLineJump | null>(null);
+  const jumpSeqRef = useRef(0);
   // null keeps the default grid proportions until the user resizes.
   const [taskWidth, setTaskWidth] = useState<number | null>(null);
   const [maxWidth, setMaxWidth] = useState(TASK_PANEL_MIN);
@@ -97,6 +131,8 @@ export function WorkspaceLayout({
   const taskRef = useRef<HTMLElement>(null);
   const handleRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+
+  const primaryEditablePath = files.find((f) => f.isEditable && !f.isAnswerFile)?.path ?? files[0]?.path;
 
   const handleWidth = () => handleRef.current?.offsetWidth ?? 0;
   const clampWidth = (w: number) => clampTaskPanelWidth(w, rowRef.current?.clientWidth ?? 0, handleWidth());
@@ -126,7 +162,6 @@ export function WorkspaceLayout({
       if (!row) return;
       const handle = handleRef.current?.offsetWidth ?? 0;
       setMaxWidth(maxTaskPanelWidth(row.clientWidth, handle));
-      // Default 3-of-12 share, used for aria-valuenow before any resize.
       setDefaultWidth(Math.round(row.clientWidth * (window.innerWidth >= 1024 ? 0.3 : 1 / 3)));
       setTaskWidth((w) => (w === null ? w : clampTaskPanelWidth(w, row.clientWidth, handle)));
     };
@@ -143,7 +178,7 @@ export function WorkspaceLayout({
     const vv = window.visualViewport;
     if (!vv) return;
     const sync = () => {
-      if (vv.scale > 1.01) return; // pinch zoom: keep the last size
+      if (vv.scale > 1.01) return;
       setViewport({ height: vv.height, top: vv.offsetTop });
     };
     sync();
@@ -184,7 +219,6 @@ export function WorkspaceLayout({
   };
 
   const onHandleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    // The handle sits left of the panel, so moving it left widens the panel.
     const steps: Record<string, number> = { ArrowLeft: KEY_STEP, ArrowRight: -KEY_STEP };
     if (e.key in steps) applyWidth(currentTaskWidth() + steps[e.key]);
     else if (e.key === 'Home') applyWidth(TASK_PANEL_MIN);
@@ -193,13 +227,16 @@ export function WorkspaceLayout({
     e.preventDefault();
   };
 
-  const handleSelectSymbol = (lineNumber: number) => {
-    // Switch to editor tab on mobile if currently in files tab
+  const handleJumpToLine = (lineNumber: number, filePath?: string) => {
+    if (filePath && filePath !== activeFilePath) {
+      onSelectFile(filePath);
+    }
     setMobileTab('editor');
-    // Ensure state updates even if clicking the exact same line twice
-    setTargetLine(null);
-    requestAnimationFrame(() => {
-      setTargetLine(lineNumber);
+    jumpSeqRef.current += 1;
+    setTargetJump({
+      line: lineNumber,
+      filePath: filePath ?? activeFile.path,
+      seq: jumpSeqRef.current,
     });
   };
 
@@ -213,9 +250,12 @@ export function WorkspaceLayout({
         metadata={challenge.metadata}
         isDirty={isDirty}
         isJudging={isJudging}
+        isRunningLocal={isRunningLocal}
         backLabel={backLabel}
         onBack={onBack}
         onResetAll={onResetAll}
+        onRunTests={() => onRunTests()}
+        onGiveUp={onGiveUp}
         onSubmit={onSubmit}
         onShare={onShare}
       />
@@ -251,7 +291,7 @@ export function WorkspaceLayout({
             }`}
           >
             <BookOpen size={13} aria-hidden="true" />
-            <span>Task &amp; Tests</span>
+            <span>{rightTab === 'feedback' ? 'Feedback' : 'Task & Tests'}</span>
           </button>
           <button
             type="button"
@@ -265,21 +305,21 @@ export function WorkspaceLayout({
             }`}
           >
             <Layers size={13} aria-hidden="true" />
-            <span>Files ({files.length})</span>
+            <span>Files &amp; Plan</span>
           </button>
         </div>
       </div>
 
       {/* 3-Column Body Landmark */}
       <main aria-label="Hands-on coding workspace" className="flex-1 flex flex-col md:grid md:grid-cols-12 gap-2 sm:gap-3 p-2 sm:p-3 overflow-hidden min-h-0">
-        {/* Left Column: Explorer & Outline (2.5 of 12 columns) */}
+        {/* Left Column: Explorer, Outline & Always-Open Plan Pad */}
         <aside
-          aria-label="Files and symbols"
+          aria-label="Files, symbols, and plan pad"
           className={`${
             mobileTab === 'files' ? 'flex flex-1' : 'hidden'
           } md:flex md:col-span-3 lg:col-span-2 flex-col h-full bg-[#12151e] border border-white/12 rounded-xl p-3 overflow-hidden shadow-lg min-h-0`}
         >
-          <div className="shrink-0">
+          <div className="shrink-0 max-h-[38%] overflow-y-auto">
             <FileList
               files={files}
               activeFilePath={activeFilePath}
@@ -292,72 +332,105 @@ export function WorkspaceLayout({
             />
           </div>
           <SymbolOutline
+            files={files}
+            activeFilePath={activeFilePath}
             content={activeFile.content}
             filePath={activeFile.path}
-            onSelectSymbol={handleSelectSymbol}
+            onSelectFile={(path) => {
+              onSelectFile(path);
+              setMobileTab('editor');
+            }}
+            onSelectSymbol={handleJumpToLine}
+          />
+          <PlanNotesPane
+            value={planNotes}
+            onChange={onChangePlanNotes}
+            onInsertAsComments={onInsertPlanAsComments}
+            canInsertComments={activeFile.isEditable}
           />
         </aside>
 
-        {/* Center Column: Editor (6.5 of 12 columns) */}
-        {/* Editor + task panel share one flex row on md+ so the handle can trade width between them */}
+        {/* Center + Right Columns */}
         <div ref={rowRef} className="contents md:flex md:col-span-9 lg:col-span-10 min-w-0 min-h-0 h-full">
-        <div
-          className={`${
-            mobileTab === 'editor' ? 'flex flex-1' : 'hidden'
-          } md:flex md:flex-1 md:min-w-0 flex-col h-full min-h-0 ${isResizing ? 'pointer-events-none' : ''}`}
-        >
-          <CodeEditor
-            file={activeFile}
-            companionFiles={files}
-            onChange={(val) => onUpdateFileContent(activeFile.path, val)}
-            isDirty={isFileDirty(activeFile.path)}
-            targetLine={targetLine}
-          />
-        </div>
+          <div
+            className={`${
+              mobileTab === 'editor' ? 'flex flex-1' : 'hidden'
+            } md:flex md:flex-1 md:min-w-0 flex-col h-full min-h-0 ${isResizing ? 'pointer-events-none' : ''}`}
+          >
+            <CodeEditor
+              file={activeFile}
+              files={files}
+              onSelectFile={onSelectFile}
+              isFileDirty={isFileDirty}
+              companionFiles={files}
+              onChange={(val) => onUpdateFileContent(activeFile.path, val)}
+              isDirty={isFileDirty(activeFile.path)}
+              targetJump={targetJump}
+              lineFeedback={judgeResult?.lineFeedback}
+              isPrimaryEditable={activeFile.path === primaryEditablePath}
+            />
+            <ConsolePanel
+              report={localReport}
+              isRunning={isRunningLocal}
+              isOpen={isConsoleOpen}
+              onToggleOpen={onToggleConsole}
+              onRunTests={onRunTests}
+              onJumpToLine={handleJumpToLine}
+            />
+          </div>
 
-        <div
-          ref={handleRef}
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize task panel"
-          aria-valuenow={taskWidth ?? defaultWidth}
-          aria-valuemin={TASK_PANEL_MIN}
-          aria-valuemax={maxWidth}
-          tabIndex={0}
-          onPointerDown={onHandlePointerDown}
-          onPointerMove={onHandlePointerMove}
-          onPointerUp={endDrag}
-          onPointerCancel={endDrag}
-          onKeyDown={onHandleKeyDown}
-          onDoubleClick={() => applyWidth(null)}
-          title="Drag to resize. Double-click to reset."
-          className="hidden md:flex w-2 sm:w-3 shrink-0 cursor-col-resize touch-none items-center justify-center group rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
-        >
-          <span
-            aria-hidden="true"
-            className={`h-10 w-0.5 rounded-full transition-colors ${
-              isResizing ? 'bg-[#88BDA4]' : 'bg-white/15 group-hover:bg-white/35'
-            }`}
-          />
-        </div>
+          <div
+            ref={handleRef}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize task panel"
+            aria-valuenow={taskWidth ?? defaultWidth}
+            aria-valuemin={TASK_PANEL_MIN}
+            aria-valuemax={maxWidth}
+            tabIndex={0}
+            onPointerDown={onHandlePointerDown}
+            onPointerMove={onHandlePointerMove}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+            onKeyDown={onHandleKeyDown}
+            onDoubleClick={() => applyWidth(null)}
+            title="Drag to resize. Double-click to reset."
+            className="hidden md:flex w-2 sm:w-3 shrink-0 cursor-col-resize touch-none items-center justify-center group rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+          >
+            <span
+              aria-hidden="true"
+              className={`h-10 w-0.5 rounded-full transition-colors ${
+                isResizing ? 'bg-[#88BDA4]' : 'bg-white/15 group-hover:bg-white/35'
+              }`}
+            />
+          </div>
 
-        {/* Right Column: Task, Tests, Cheat Sheet (default 3 of 12 columns) */}
-        <aside
-          ref={taskRef}
-          aria-label="Task specifications and acceptance tests"
-          style={taskWidth === null ? undefined : ({ '--task-w': `${taskWidth}px` } as React.CSSProperties)}
-          className={`${
-            mobileTab === 'task' ? 'flex flex-1' : 'hidden'
-          } md:flex md:flex-none ${
-            taskWidth === null ? 'md:basis-1/3 lg:basis-[30%]' : 'md:basis-(--task-w)'
-          } min-w-0 flex-col h-full min-h-0`}
-        >
-          <TaskGuidePane
-            task={challenge.task}
-            tests={challenge.tests}
-            language={challenge.metadata.editableLanguage || 'code'}
-          />
-        </aside>
+          {/* Right Column: Task, Cheat Sheet, Feedback & Solutions */}
+          <aside
+            ref={taskRef}
+            aria-label="Task specifications, acceptance tests, and feedback"
+            style={taskWidth === null ? undefined : ({ '--task-w': `${taskWidth}px` } as React.CSSProperties)}
+            className={`${
+              mobileTab === 'task' ? 'flex flex-1' : 'hidden'
+            } md:flex md:flex-none ${
+              taskWidth === null ? 'md:basis-1/3 lg:basis-[30%]' : 'md:basis-(--task-w)'
+            } min-w-0 flex-col h-full min-h-0`}
+          >
+            <TaskGuidePane
+              task={challenge.task}
+              tests={challenge.tests}
+              language={challenge.metadata.editableLanguage || 'code'}
+              challengeType={challenge.metadata.type}
+              activeTab={rightTab}
+              onTabChange={onRightTabChange}
+              judgeResult={judgeResult}
+              isComparingExplanation={isComparingExplanation}
+              onCompareExplanation={onCompareExplanation}
+              onJumpToLine={handleJumpToLine}
+              onFinishAndSchedule={onFinishAndSchedule}
+              onKeepEditing={() => setMobileTab('editor')}
+            />
+          </aside>
         </div>
       </main>
     </div>
