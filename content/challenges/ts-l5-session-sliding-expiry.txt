@@ -1,0 +1,208 @@
+---METADATA---
+track: 1
+level: 5
+type: Build Logic
+topic: Authentication
+title: Session Store with Sliding Expiry
+summary: Build the login check for a school portal. A student stays logged in while she keeps using it, is logged out after a quiet period, and must log in again after a fixed limit.
+editableLanguage: typescript
+editableFiles: src/sessions.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A school portal lets students log in from a phone, a laptop, and a library computer.
+- A student forgot to log out on a library computer. If that session never ends, the next person can read her grades and messages.
+- Students also have a "Your devices" page. It must show only devices that are still logged in.
+- session = the server's memory that one device is logged in. The device sends the session id with every request.
+- touch = the call the server makes on every request, to say "this device is still here".
+- idle timeout = how long a session may sit unused before it ends.
+- sliding expiry = every time the device is used, the idle timer starts again from now.
+- max age = a hard limit counted from login. After it, the student must log in again, even if she is active.
+
+GOAL:
+- Write touch and listDevices in the SessionStore class.
+- touch answers one question: is this session still alive right now, and if yes, until when?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: create works. touch always says "not_found", and listDevices is always empty.
+- Expected: touch keeps active sessions alive and ends old ones. listDevices shows the live devices of one student, newest first.
+
+LEARN FIRST:
+- Injected clock = the class gets a function that returns the current time. It never calls Date.now() itself.
+- Tests pass a fake clock and move time by hand. So a test can check "exactly 100 ms later" without waiting.
+    class Greeter {
+      constructor(private clock: () => number) {}
+      hello(): string {
+        return this.clock() < 12 ? "good morning" : "good afternoon";
+      }
+    }
+    let hour = 9;
+    const g = new Greeter(() => hour);
+    console.log(g.hello()); // prints: good morning
+    hour = 15;
+    console.log(g.hello()); // prints: good afternoon
+- Sort with a compare function = sort(a, b) puts a first when the result is below 0. "b.x - a.x" gives biggest first.
+- sort changes the array it is called on. Sort a new array, never one the caller still uses.
+    const scores = [{ name: "Kim", pts: 3 }, { name: "Lu", pts: 9 }, { name: "Ada", pts: 5 }];
+    const top = [...scores].sort((a, b) => b.pts - a.pts);
+    console.log(top.map((s) => s.name).join(",")); // prints: Lu,Ada,Kim
+    console.log(scores[0].name); // prints: Kim
+
+BUSINESS LOGIC:
+- A session has two limits: lastSeenAt + idleMs, and createdAt + maxAgeMs. It ends at whichever comes first.
+- Why two limits? Sliding keeps busy students logged in. The max age stops a stolen session from living forever.
+- A session is dead when now is equal to or later than its end time. One clear rule stops two servers from disagreeing.
+- touch on a dead session deletes it and sends back "expired". A dead session must never come back to life because a late request arrives.
+- touch on an unknown id sends back "not_found". The id may be old, made up, or already logged out.
+- touch on a live session sets lastSeenAt to now and sends back the new end time. The phone app uses that time to know when to ask the student to log in again.
+- listDevices shows only live sessions of that one student, newest lastSeenAt first. Showing another student's devices would leak private data.
+- listDevices must not change lastSeenAt. Looking at the device list is not the same as using each device.
+
+WHERE TO WORK:
+- Edit: src/sessions.ts, methods touch and listDevices. create is already done. You may add a small helper.
+- Reference: src/types.ts has Session, TouchResult, DeviceInfo, SessionRules, and fakeClock for tests. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Start with one question: when does a session end? Write that as a small helper first, because both methods need it.
+2. In touch, ask "is it alive?" before you change anything. Order matters here.
+3. For listDevices, first pick the right sessions, then shape and sort them.
+4. Ask what listDevices must never do. Looking at a list is not using a device.
+
+EDGE CASES TO WATCH:
+- idleMs 100, created at 0, touch at 90 -> { ok: true, expiresAt: 190 }.
+- idleMs 100, created at 0, touch at exactly 100 -> { ok: false, reason: "expired" }, and the next touch -> "not_found".
+- maxAgeMs 250, touched at 90 and at 180 -> the second touch gives expiresAt 250, not 280.
+- touch("") or touch("nope") -> { ok: false, reason: "not_found" }.
+- listDevices for a student with no sessions -> [].
+- listDevices("ana") never shows a session of "ben", even a live one.
+
+FINISH CHECKLIST:
+- touch(id) returns a TouchResult and slides lastSeenAt only for live sessions (tests 1 to 3).
+- listDevices(userId) returns live DeviceInfo items, newest lastSeenAt first, and changes nothing (test 4).
+
+HINTS:
+- Hint 1: Look at test 3 first. Write down both end times on paper after each touch, and pick the earlier one.
+- Hint 2: The real end time is the smaller of two numbers. Work it out in one helper, then reuse that helper in touch and in listDevices.
+- Hint 3: The shape of touch is: find the session, stop if missing, stop and delete if dead, then update and return the new end time.
+
+---FILE: src/types.ts (readonly)---
+export interface Session {
+  id: string;
+  userId: string;
+  device: string; // like "iPhone" or "Library PC 4"
+  createdAt: number; // ms, the login time
+  lastSeenAt: number; // ms, the last request from this device
+}
+
+export interface SessionRules {
+  idleMs: number; // how long a session may sit unused
+  maxAgeMs: number; // hard limit counted from createdAt
+}
+
+export type TouchResult =
+  | { ok: true; expiresAt: number }
+  | { ok: false; reason: "not_found" | "expired" };
+
+export interface DeviceInfo {
+  id: string;
+  device: string;
+  lastSeenAt: number;
+}
+
+// Test helper: a clock that only moves when the test calls set.
+export function fakeClock(start: number): { now: () => number; set: (t: number) => void } {
+  let current = start;
+  return {
+    now: () => current,
+    set: (t: number) => {
+      current = t;
+    },
+  };
+}
+
+---FILE: src/sessions.ts---
+import type { Session, SessionRules, TouchResult, DeviceInfo } from "./types";
+
+export class SessionStore {
+  private sessions = new Map<string, Session>();
+
+  constructor(private rules: SessionRules, private clock: () => number) {}
+
+  create(id: string, userId: string, device: string): Session {
+    const now = this.clock();
+    const session: Session = { id, userId, device, createdAt: now, lastSeenAt: now };
+    this.sessions.set(id, session);
+    return session;
+  }
+
+  touch(id: string): TouchResult {
+    // TODO: end dead sessions, slide live ones, send back the new end time.
+    return { ok: false, reason: "not_found" };
+  }
+
+  listDevices(userId: string): DeviceInfo[] {
+    // TODO: live sessions of this user only, newest lastSeenAt first.
+    return [];
+  }
+}
+
+---TESTS---
+Input: const c = fakeClock(0); const s = new SessionStore({ idleMs: 100, maxAgeMs: 1000 }, c.now); s.create("s1", "ana", "Phone"); c.set(90); const a = s.touch("s1"); c.set(180); const b = s.touch("s1"); [a, b]
+Expected: [{ "ok": true, "expiresAt": 190 }, { "ok": true, "expiresAt": 280 }]
+Description: Each touch slides the idle timer, so an active student stays logged in past the first 100 ms
+
+Input: const c = fakeClock(0); const s = new SessionStore({ idleMs: 100, maxAgeMs: 1000 }, c.now); s.create("s1", "ana", "Library PC"); c.set(100); [s.touch("s1"), s.touch("s1"), s.touch(""), s.touch("nope")]
+Expected: [{ "ok": false, "reason": "expired" }, { "ok": false, "reason": "not_found" }, { "ok": false, "reason": "not_found" }, { "ok": false, "reason": "not_found" }]
+Description: A session at exactly its idle end is expired and deleted, and empty or unknown ids are not_found
+
+Input: const c = fakeClock(0); const s = new SessionStore({ idleMs: 100, maxAgeMs: 250 }, c.now); s.create("s1", "ana", "Phone"); c.set(90); const a = s.touch("s1"); c.set(180); const b = s.touch("s1"); c.set(250); const d = s.touch("s1"); [a, b, d]
+Expected: [{ "ok": true, "expiresAt": 190 }, { "ok": true, "expiresAt": 250 }, { "ok": false, "reason": "expired" }]
+Description: The trap: sliding never goes past the max age, so the session ends at 250 even while the student is active
+
+Input: const c = fakeClock(0); const s = new SessionStore({ idleMs: 100, maxAgeMs: 1000 }, c.now); s.create("p", "ana", "Phone"); s.create("l", "ana", "Laptop"); s.create("t", "ben", "Tablet"); c.set(50); s.touch("l"); c.set(60); const first = s.listDevices("ana"); c.set(100); [first, s.listDevices("ana"), s.listDevices("zoe")]
+Expected: [[{ "id": "l", "device": "Laptop", "lastSeenAt": 50 }, { "id": "p", "device": "Phone", "lastSeenAt": 0 }], [{ "id": "l", "device": "Laptop", "lastSeenAt": 50 }], []]
+Description: The device list shows only this student's live sessions, newest first, and listing does not keep the old phone alive
+
+---REFERENCE---
+import type { Session, SessionRules, TouchResult, DeviceInfo } from "./types";
+
+export class SessionStore {
+  private sessions = new Map<string, Session>();
+
+  constructor(private rules: SessionRules, private clock: () => number) {}
+
+  create(id: string, userId: string, device: string): Session {
+    const now = this.clock();
+    const session: Session = { id, userId, device, createdAt: now, lastSeenAt: now };
+    this.sessions.set(id, session);
+    return session;
+  }
+
+  // The earlier of the idle limit and the hard max age.
+  private endsAt(s: Session): number {
+    return Math.min(s.lastSeenAt + this.rules.idleMs, s.createdAt + this.rules.maxAgeMs);
+  }
+
+  touch(id: string): TouchResult {
+    const session = this.sessions.get(id);
+    if (!session) return { ok: false, reason: "not_found" };
+    const now = this.clock();
+    if (now >= this.endsAt(session)) {
+      this.sessions.delete(id);
+      return { ok: false, reason: "expired" };
+    }
+    session.lastSeenAt = now;
+    return { ok: true, expiresAt: this.endsAt(session) };
+  }
+
+  listDevices(userId: string): DeviceInfo[] {
+    const now = this.clock();
+    return [...this.sessions.values()]
+      .filter((s) => s.userId === userId && now < this.endsAt(s))
+      .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
+      .map((s) => ({ id: s.id, device: s.device, lastSeenAt: s.lastSeenAt }));
+  }
+}
