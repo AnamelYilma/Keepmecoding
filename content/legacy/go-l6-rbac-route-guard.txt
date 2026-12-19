@@ -1,0 +1,314 @@
+---METADATA---
+track: 1
+level: 6
+type: Fix Bug
+topic: Authorization
+title: Fix Role Hierarchy and Route Guard in Go
+summary: A clinic portal blocks doctors from viewing notes and lets anyone edit records if they claim ownership. Fix the Go role resolver and route guard.
+editableLanguage: go
+editableFiles: route_guard.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A clinic portal uses roles so receptionists (`viewer`), nurses (`editor`), and clinic directors (`admin`) see only what they should.
+- Right now, clinic directors cannot even read patient notes because inherited permissions are missing.
+- Worse, a nurse who created a note can bypass restrictions even on locked routes where the owner rule is turned off.
+- RBAC = role-based access control. Permissions come from the roles attached to a user.
+- permission = one allowed action, such as `read`, `write`, `delete`, or `publish`.
+- route = one endpoint or action in the portal, such as "view note" or "publish schedule".
+- role hierarchy = higher roles inherit every permission from lower roles (`admin` inherits `editor`, `editor` inherits `viewer`).
+- owner rule = a policy flag (`AllowOwner`) that lets a record's creator access it without the required role permission.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix `ResolveUserPermissions` and `EvaluateRouteAccess` in `route_guard.go`.
+- The question `EvaluateRouteAccess` answers: is this user allowed on this route under this policy, and if not, why?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: `ResolveUserPermissions` only reads direct permissions on each role and ignores `Inherits`, so `admin` cannot read or write.
+- Current: `EvaluateRouteAccess` lets a resource owner bypass `RequiredPermission` even when `policy.AllowOwner` is `false`.
+- Expected: `admin` inherits `editor` and `viewer` permissions, and owner bypass only runs when `policy.AllowOwner` is `true`.
+
+LEARN FIRST:
+- Recursive closure = a function variable declared before it is assigned, so it can call itself while sharing a `visited` map.
+    package main
+
+    import "fmt"
+
+    func main() {
+        parent := map[string][]string{"lead": {"staff"}, "staff": {"guest"}}
+        visited := map[string]bool{}
+        var order []string
+        var walk func(string)
+        walk = func(name string) {
+            if visited[name] {
+                return
+            }
+            visited[name] = true
+            order = append(order, name)
+            for _, p := range parent[name] {
+                walk(p)
+            }
+        }
+        walk("lead")
+        fmt.Println(order)
+    }
+    // prints: [lead staff guest]
+
+BUSINESS LOGIC:
+- Deny by default when `user` is `nil`. A request without a logged-in user has no identity, so every route must block it first. Return `AccessDecision{Allowed: false, Reason: "unauthenticated"}` before checking anything else.
+- Follow `RoleHierarchy` inheritance. `admin` inherits `editor`, and `editor` inherits `viewer`, so an `admin` holds `read`, `write`, `delete`, and `publish`.
+- Unknown roles must not panic or grant access. If a role is not in `RoleHierarchy`, skip it cleanly.
+- Apply the owner rule only when allowed. A user with `user.ID == resource.OwnerID` bypasses `RequiredPermission` only when `policy.AllowOwner` is `true` and `resource != nil`.
+- When `policy.AllowOwner` is `false`, owning the record does not grant access. The user must still have `policy.RequiredPermission`.
+
+TARGET BOUNDARY:
+- Edit: `route_guard.go`, functions `ResolveUserPermissions`, `HasPermission`, and `EvaluateRouteAccess`.
+- Reference: `types.go` defines `Role`, `Permission`, `UserContext`, `ResourceContext`, `RoutePolicy`, and `AccessDecision`. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- A `nil` user is never allowed, even if `RequiredPermission` is empty.
+- Unknown roles produce an empty permission map and never cause a panic (a Go crash that stops the program).
+- A cycle in `RoleHierarchy` cannot cause infinite recursion because visited roles are tracked.
+- Owner bypass is strictly gated by `policy.AllowOwner`.
+
+HOW TO APPROACH THIS:
+1. Check `ResolveUserPermissions` first: trace what happens when `roles` is `[]Role{RoleAdmin}` and see which roles are never visited.
+2. Add a visited map and a recursive helper so every inherited role is collected once.
+3. Check the owner condition in `EvaluateRouteAccess`: ask which boolean flag is missing from the `if` statement.
+4. Keep `user == nil` first and `RequiredPermission` last.
+
+EDGE CASES & CONSTRAINTS:
+- `user == nil` -> `{"allowed": false, "reason": "unauthenticated"}`.
+- `RoleAdmin` with `PermissionRead` -> `{"allowed": true}`.
+- `RoleViewer` who owns the resource, `PermissionWrite`, `AllowOwner: true` -> `{"allowed": true}`.
+- `RoleViewer` who owns the resource, `PermissionWrite`, `AllowOwner: false` -> `{"allowed": false, "reason": "insufficient_permissions"}`.
+- Unknown role `Role("intern")` or empty slice -> empty permission map, denied for any `RequiredPermission`.
+- Multiple roles `[]Role{RoleViewer, RoleEditor}` -> permissions from all roles are combined.
+- `AllowOwner: true` with `resource == nil` -> no panic, falls back to `RequiredPermission`.
+
+FINISH CHECKLIST:
+- `ResolveUserPermissions(roles)` collects direct and inherited permissions and skips unknown roles (tests 1, 5, 6, 7).
+- `HasPermission(userPermissions, required)` checks whether `required` is in the map (test 6).
+- `EvaluateRouteAccess(user, resource, policy)` checks auth, `AllowOwner`, and `RequiredPermission` in order (tests 1 to 7).
+
+HINTS:
+- Hint 1: Look at `ResolveUserPermissions`. Notice `cfg.Inherits` is never read anywhere in the function.
+- Hint 2: Look at the owner `if` statement in `EvaluateRouteAccess`. It checks `resource` and `OwnerID`, but does it check the policy?
+- Hint 3: Use a `visited` map and a recursive helper to walk `cfg.Inherits`, then gate the owner check on the policy flag.
+
+---FILE: types.go (readonly)---
+package main
+
+type Role string
+type Permission string
+
+const (
+	RoleAdmin  Role = "admin"
+	RoleEditor Role = "editor"
+	RoleViewer Role = "viewer"
+
+	PermissionRead    Permission = "read"
+	PermissionWrite   Permission = "write"
+	PermissionDelete  Permission = "delete"
+	PermissionPublish Permission = "publish"
+)
+
+type UserContext struct {
+	ID    string `json:"id"`
+	Roles []Role `json:"roles"`
+}
+
+type ResourceContext struct {
+	OwnerID string `json:"ownerId"`
+}
+
+type RoutePolicy struct {
+	RequiredPermission Permission `json:"requiredPermission"`
+	AllowOwner         bool       `json:"allowOwner"`
+}
+
+type AccessDecision struct {
+	Allowed bool   `json:"allowed"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+---FILE: route_guard.go---
+package main
+
+type RoleConfig struct {
+	Permissions []Permission
+	Inherits    []Role
+}
+
+var RoleHierarchy = map[Role]RoleConfig{
+	RoleViewer: {
+		Permissions: []Permission{PermissionRead},
+	},
+	RoleEditor: {
+		Permissions: []Permission{PermissionWrite},
+		Inherits:    []Role{RoleViewer},
+	},
+	RoleAdmin: {
+		Permissions: []Permission{PermissionDelete, PermissionPublish},
+		Inherits:    []Role{RoleEditor},
+	},
+}
+
+// ResolveUserPermissions resolves all direct and inherited permissions for a slice of roles.
+func ResolveUserPermissions(roles []Role) map[Permission]bool {
+	permissions := make(map[Permission]bool)
+	for _, r := range roles {
+		cfg, ok := RoleHierarchy[r]
+		if !ok {
+			continue
+		}
+		for _, p := range cfg.Permissions {
+			permissions[p] = true
+		}
+	}
+	return permissions
+}
+
+// HasPermission checks if a required permission exists in the resolved permission set.
+func HasPermission(userPermissions map[Permission]bool, required Permission) bool {
+	return userPermissions[required]
+}
+
+// EvaluateRouteAccess checks if a user is permitted to access a route under policy.
+func EvaluateRouteAccess(
+	user *UserContext,
+	resource *ResourceContext,
+	policy RoutePolicy,
+) AccessDecision {
+	if user == nil {
+		return AccessDecision{Allowed: false, Reason: "unauthenticated"}
+	}
+
+	if resource != nil && resource.OwnerID == user.ID {
+		return AccessDecision{Allowed: true}
+	}
+
+	if policy.RequiredPermission != "" {
+		permissions := ResolveUserPermissions(user.Roles)
+		if !HasPermission(permissions, policy.RequiredPermission) {
+			return AccessDecision{Allowed: false, Reason: "insufficient_permissions"}
+		}
+	}
+
+	return AccessDecision{Allowed: true}
+}
+
+---TESTS---
+Input: []AccessDecision{EvaluateRouteAccess(&UserContext{ID: "u1", Roles: []Role{RoleAdmin}}, nil, RoutePolicy{RequiredPermission: PermissionRead}), EvaluateRouteAccess(&UserContext{ID: "u1", Roles: []Role{RoleAdmin}}, nil, RoutePolicy{RequiredPermission: PermissionPublish})}
+Expected: [{"allowed": true}, {"allowed": true}]
+Description: Admin inherits viewer read permission and also holds publish permission
+
+Input: EvaluateRouteAccess(&UserContext{ID: "u2", Roles: []Role{RoleViewer}}, nil, RoutePolicy{RequiredPermission: PermissionWrite})
+Expected: {"allowed": false, "reason": "insufficient_permissions"}
+Description: Viewer lacks write permission and is denied by default
+
+Input: []AccessDecision{EvaluateRouteAccess(&UserContext{ID: "u3", Roles: []Role{RoleViewer}}, &ResourceContext{OwnerID: "u3"}, RoutePolicy{RequiredPermission: PermissionWrite, AllowOwner: true}), EvaluateRouteAccess(&UserContext{ID: "u3", Roles: []Role{RoleViewer}}, &ResourceContext{OwnerID: "u3"}, RoutePolicy{RequiredPermission: PermissionWrite, AllowOwner: false})}
+Expected: [{"allowed": true}, {"allowed": false, "reason": "insufficient_permissions"}]
+Description: Owner rule allows the resource owner only when AllowOwner is true
+
+Input: []AccessDecision{EvaluateRouteAccess(nil, nil, RoutePolicy{RequiredPermission: PermissionRead}), EvaluateRouteAccess(nil, &ResourceContext{OwnerID: "u1"}, RoutePolicy{AllowOwner: true})}
+Expected: [{"allowed": false, "reason": "unauthenticated"}, {"allowed": false, "reason": "unauthenticated"}]
+Description: Nil user is denied with unauthenticated even when AllowOwner is enabled
+
+Input: func() any { p := ResolveUserPermissions([]Role{Role("unknown")}); return []any{len(p), EvaluateRouteAccess(&UserContext{ID: "u4", Roles: []Role{Role("unknown")}}, nil, RoutePolicy{RequiredPermission: PermissionRead})} }()
+Expected: [0, {"allowed": false, "reason": "insufficient_permissions"}]
+Description: Unknown role grants zero permissions and is denied cleanly
+
+Input: func() any { p := ResolveUserPermissions([]Role{RoleEditor}); return []bool{HasPermission(p, PermissionRead), HasPermission(p, PermissionWrite), HasPermission(p, PermissionDelete), HasPermission(p, PermissionPublish)} }()
+Expected: [true, true, false, false]
+Description: Editor inherits read from viewer and has write, without delete or publish
+
+Input: func() any { return []any{len(ResolveUserPermissions([]Role{})), EvaluateRouteAccess(&UserContext{ID: "u5", Roles: []Role{RoleViewer, RoleEditor}}, nil, RoutePolicy{RequiredPermission: PermissionWrite}), EvaluateRouteAccess(&UserContext{ID: "u5", Roles: []Role{RoleViewer}}, nil, RoutePolicy{RequiredPermission: PermissionWrite, AllowOwner: true})} }()
+Expected: [0, {"allowed": true}, {"allowed": false, "reason": "insufficient_permissions"}]
+Description: Empty roles grant nothing, multiple roles combine permissions, and AllowOwner with nil resource falls back safely
+
+---REFERENCE---
+package main
+
+type RoleConfig struct {
+	Permissions []Permission
+	Inherits    []Role
+}
+
+var RoleHierarchy = map[Role]RoleConfig{
+	RoleViewer: {
+		Permissions: []Permission{PermissionRead},
+	},
+	RoleEditor: {
+		Permissions: []Permission{PermissionWrite},
+		Inherits:    []Role{RoleViewer},
+	},
+	RoleAdmin: {
+		Permissions: []Permission{PermissionDelete, PermissionPublish},
+		Inherits:    []Role{RoleEditor},
+	},
+}
+
+// ResolveUserPermissions resolves all direct and inherited permissions for a slice of roles.
+func ResolveUserPermissions(roles []Role) map[Permission]bool {
+	permissions := make(map[Permission]bool)
+	visitedRoles := make(map[Role]bool)
+
+	var collect func(r Role)
+	collect = func(r Role) {
+		if visitedRoles[r] {
+			return
+		}
+		visitedRoles[r] = true
+
+		cfg, ok := RoleHierarchy[r]
+		if !ok {
+			return
+		}
+
+		for _, p := range cfg.Permissions {
+			permissions[p] = true
+		}
+		for _, parent := range cfg.Inherits {
+			collect(parent)
+		}
+	}
+
+	for _, r := range roles {
+		collect(r)
+	}
+
+	return permissions
+}
+
+// HasPermission checks if a required permission exists in the resolved permission set.
+func HasPermission(userPermissions map[Permission]bool, required Permission) bool {
+	return userPermissions[required]
+}
+
+// EvaluateRouteAccess checks if a user is permitted to access a route under policy.
+func EvaluateRouteAccess(
+	user *UserContext,
+	resource *ResourceContext,
+	policy RoutePolicy,
+) AccessDecision {
+	if user == nil {
+		return AccessDecision{Allowed: false, Reason: "unauthenticated"}
+	}
+
+	if policy.AllowOwner && resource != nil && resource.OwnerID == user.ID {
+		return AccessDecision{Allowed: true}
+	}
+
+	if policy.RequiredPermission != "" {
+		permissions := ResolveUserPermissions(user.Roles)
+		if !HasPermission(permissions, policy.RequiredPermission) {
+			return AccessDecision{Allowed: false, Reason: "insufficient_permissions"}
+		}
+	}
+
+	return AccessDecision{Allowed: true}
+}
