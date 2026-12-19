@@ -1,0 +1,327 @@
+---METADATA---
+track: 5
+level: 4
+type: Fix Bug
+topic: Account Management
+title: Forget a Rider but Keep Their Tickets
+summary: A bus ticket app must erase a rider's personal data when they delete their account. Today the monthly ticket report crashes after that, and the same rider gets a new fake name each time. Fix the Go code.
+editableLanguage: go
+editableFiles: riders.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A city bus app sells tickets. Every ticket stores the RiderID of the person who bought it.
+- When a rider deletes their account, the app must forget who they are. But the bus company must keep every ticket for 7 years for the tax office.
+- Since the new "forget me" code went live, the monthly ticket report crashes with a panic. The finance team cannot close the month.
+- forget = remove a rider's name, email and phone, but keep the rider row. Old tickets still point at it.
+- pseudonym = a fake but stable name, like "Former rider ef8ada42". The report shows it instead of the real name.
+- HMAC = a hash that mixes in a secret key. Without the key, nobody can turn a rider id into the same pseudonym.
+- panic = a Go crash that stops the current work. Here it kills the report.
+- hex characters = the digits 0 to 9 and the letters a to f. hex.EncodeToString turns bytes into them.
+
+GOAL:
+- Fix the Forget method in riders.go. You may add one small helper for the pseudonym.
+- Forget answers one question: how do we erase a person but keep every ticket that points at them?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Forget deletes the rider and adds a new row with a new id. Old tickets point at an id that no longer exists, so TicketReport panics. The new name comes from a counter, so it changes if the job runs again.
+- Expected: the rider row stays under the same id. Name becomes the pseudonym, Email and Phone become empty, and Forgotten becomes true. Running Forget again gives the same result.
+
+LEARN FIRST:
+- Missing map key = reading a key that is not in a map gives the zero value. For a pointer, the zero value is nil. Using a field of a nil pointer panics.
+    package main
+
+    import "fmt"
+
+    type Book struct{ Title string }
+
+    func main() {
+        shelf := map[string]*Book{"b1": {Title: "Go Basics"}}
+        missing := shelf["b2"]
+        fmt.Println(missing == nil) // prints: true
+        if b, ok := shelf["b1"]; ok {
+            fmt.Println(b.Title) // prints: Go Basics
+        }
+    }
+- HMAC in Go = hmac.New(sha256.New, key) makes a hasher with a secret key. Write the message into it, then Sum gives the bytes. The same key and message always give the same result.
+    package main
+
+    import (
+        "crypto/hmac"
+        "crypto/sha256"
+        "encoding/hex"
+        "fmt"
+    )
+
+    func main() {
+        var tags []string
+        for _, key := range []string{"test_secret_123", "test_secret_123", "another_test_key"} {
+            m := hmac.New(sha256.New, []byte(key))
+            m.Write([]byte("coupon-SALE10"))
+            tags = append(tags, hex.EncodeToString(m.Sum(nil)))
+        }
+        fmt.Println(tags[0] == tags[1], tags[0] == tags[2], len(tags[0])) // prints: true false 64
+    }
+
+BUSINESS LOGIC:
+- The rider keeps the same ID. Tickets find their rider by RiderID. A new ID breaks every old ticket, and the report crashes.
+- Name becomes "Former rider " plus the first 8 hex characters of HMAC-SHA256(r.key, riderID). Example: key "test_secret_123" and id "r1" give "Former rider ef8ada42".
+- The pseudonym must not depend on a counter or on order. The forget job may run twice after a network error, and the report must show the same name both times.
+- Email and Phone become empty strings and Forgotten becomes true. These fields could reach the real person.
+- Forget on a rider who is already forgotten returns nil and changes nothing. A retry is not an error.
+- Forget with an empty or unknown id returns ErrNotFound. Other riders are never touched.
+- Tickets hold no personal data, only RiderID and route. So once the rider row is clean, keeping the tickets is safe.
+- Do not fix the crash inside TicketReport. The report is right to expect every ticket to have a rider. The bad data comes from Forget.
+
+WHERE TO WORK:
+- Edit: riders.go, method Forget. You may add a pseudonym helper function in the same file.
+- Reference: types.go has Rider, Ticket, ReportLine, ErrNotFound and test helpers. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Run test 2 in your head. After Forget("r1"), which RiderID do the old tickets hold, and what does the map give back for it?
+2. Ask what the row must look like after Forget. Which fields stay, which become empty, which one changes?
+3. Ask what the new name may depend on. It must be the same tomorrow, in another server, and after a retry.
+4. Remove the code that no longer has a job, like the counter.
+
+EDGE CASES TO WATCH:
+- Forget("r1") -> nil. Rider("r1") still works and shows "Former rider ef8ada42".
+- TicketReport after Forget -> no panic. Tickets of r1 show the pseudonym.
+- Forget("r1") twice -> both nil, the same name both times.
+- Same key and id in a second repo -> the same pseudonym.
+- Forget("") or Forget("ghost") -> ErrNotFound.
+- Other riders after Forget("r1") -> unchanged.
+
+FINISH CHECKLIST:
+- Forget(id) returns nil and cleans the row under the same id. An unknown id gives ErrNotFound (tests 1 to 4).
+- TicketReport() works after Forget and shows the pseudonym (test 2).
+
+HINTS:
+- Hint 1: Look at the line that builds the new Rider. Which ID does it get, and which ID do the tickets still hold?
+- Hint 2: You do not need a new row at all. Change the fields of the row the map already has, through its pointer.
+- Hint 3: The order is: lock, find the row, change its fields in place, return nil. For the name, follow the HMAC steps from LEARN FIRST on the id, then keep 8 characters.
+
+---FILE: types.go (readonly)---
+package main
+
+import "errors"
+
+var ErrNotFound = errors.New("rider not found")
+
+// Rider is one person with an account in the bus app.
+type Rider struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Email     string `json:"email"`
+	Phone     string `json:"phone"`
+	Forgotten bool   `json:"forgotten"`
+}
+
+// Ticket is one bought ticket. It points at its rider by id.
+type Ticket struct {
+	ID      string `json:"id"`
+	RiderID string `json:"riderId"`
+	Route   string `json:"route"`
+}
+
+// ReportLine is one row of the monthly ticket report.
+type ReportLine struct {
+	TicketID  string `json:"ticketId"`
+	RiderName string `json:"riderName"`
+}
+
+// Test helpers.
+
+func errIs(err, target error) bool { return errors.Is(err, target) }
+
+// newTestRepo has two riders. r1 bought t1 and t3, r2 bought t2.
+func newTestRepo() *Repo {
+	r := NewRepo([]byte("test_secret_123"))
+	r.AddRider(Rider{ID: "r1", Name: "Ana Bekele", Email: "ana@bus.test", Phone: "+1 555 0101"})
+	r.AddRider(Rider{ID: "r2", Name: "Ben Okafor", Email: "ben@bus.test", Phone: "+1 555 0102"})
+	r.AddTicket(Ticket{ID: "t1", RiderID: "r1", Route: "Line 4"})
+	r.AddTicket(Ticket{ID: "t2", RiderID: "r2", Route: "Line 9"})
+	r.AddTicket(Ticket{ID: "t3", RiderID: "r1", Route: "Line 4"})
+	return r
+}
+
+---FILE: riders.go---
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+// Repo holds riders and the tickets that point at them.
+type Repo struct {
+	mu        sync.Mutex
+	key       []byte // secret key for pseudonyms
+	riders    map[string]*Rider
+	tickets   []Ticket
+	forgotten int
+}
+
+// NewRepo makes an empty repo. key is the secret for pseudonyms.
+func NewRepo(key []byte) *Repo {
+	return &Repo{key: key, riders: map[string]*Rider{}}
+}
+
+// AddRider stores a new rider.
+func (r *Repo) AddRider(rd Rider) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.riders[rd.ID] = &rd
+}
+
+// AddTicket stores a bought ticket.
+func (r *Repo) AddTicket(t Ticket) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.tickets = append(r.tickets, t)
+}
+
+// Rider returns a copy of one rider, or ErrNotFound.
+func (r *Repo) Rider(id string) (Rider, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rd, ok := r.riders[id]
+	if !ok {
+		return Rider{}, ErrNotFound
+	}
+	return *rd, nil
+}
+
+// Forget erases the personal data of a rider who deleted the account.
+func (r *Repo) Forget(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.riders[id]; !ok {
+		return ErrNotFound
+	}
+	r.forgotten++
+	anon := Rider{
+		ID:        fmt.Sprintf("former-%d", r.forgotten),
+		Name:      fmt.Sprintf("Former rider %d", r.forgotten),
+		Forgotten: true,
+	}
+	delete(r.riders, id)
+	r.riders[anon.ID] = &anon
+	return nil
+}
+
+// TicketReport lists every ticket with the name of its rider.
+// Every ticket must have a rider; that is a rule of this repo.
+func (r *Repo) TicketReport() []ReportLine {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	lines := make([]ReportLine, 0, len(r.tickets))
+	for _, t := range r.tickets {
+		rd := r.riders[t.RiderID]
+		lines = append(lines, ReportLine{TicketID: t.ID, RiderName: rd.Name})
+	}
+	return lines
+}
+
+---TESTS---
+Input: func() any { r := newTestRepo(); err := r.Forget("r1"); rd, _ := r.Rider("r1"); return []any{err == nil, rd} }()
+Expected: [true, { "id": "r1", "name": "Former rider ef8ada42", "email": "", "phone": "", "forgotten": true }]
+Description: Forget keeps the rider under the same id, sets the pseudonym, and clears email and phone
+
+Input: func() any { r := newTestRepo(); _ = r.Forget("r1"); return r.TicketReport() }()
+Expected: [{ "ticketId": "t1", "riderName": "Former rider ef8ada42" }, { "ticketId": "t2", "riderName": "Ben Okafor" }, { "ticketId": "t3", "riderName": "Former rider ef8ada42" }]
+Description: The trap: after Forget the ticket report still finds every rider and does not panic
+
+Input: func() any { a := newTestRepo(); _ = a.Forget("r1"); e2 := a.Forget("r1"); n1, _ := a.Rider("r1"); b := newTestRepo(); _ = b.Forget("r2"); _ = b.Forget("r1"); n2, _ := b.Rider("r1"); n3, _ := b.Rider("r2"); return []any{e2 == nil, n1.Name == n2.Name, n1.Name != n3.Name} }()
+Expected: [true, true, true]
+Description: A retry gives the same name, the order of forgetting does not matter, and two riders get different names
+
+Input: func() any { r := newTestRepo(); e1 := r.Forget(""); e2 := r.Forget("ghost"); ben, _ := r.Rider("r2"); return []any{errIs(e1, ErrNotFound), errIs(e2, ErrNotFound), ben.Name, ben.Forgotten} }()
+Expected: [true, true, "Ben Okafor", false]
+Description: Empty and unknown ids give ErrNotFound and other riders stay untouched
+
+---REFERENCE---
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"sync"
+)
+
+// Repo holds riders and the tickets that point at them.
+type Repo struct {
+	mu      sync.Mutex
+	key     []byte // secret key for pseudonyms
+	riders  map[string]*Rider
+	tickets []Ticket
+}
+
+// NewRepo makes an empty repo. key is the secret for pseudonyms.
+func NewRepo(key []byte) *Repo {
+	return &Repo{key: key, riders: map[string]*Rider{}}
+}
+
+// AddRider stores a new rider.
+func (r *Repo) AddRider(rd Rider) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.riders[rd.ID] = &rd
+}
+
+// AddTicket stores a bought ticket.
+func (r *Repo) AddTicket(t Ticket) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.tickets = append(r.tickets, t)
+}
+
+// Rider returns a copy of one rider, or ErrNotFound.
+func (r *Repo) Rider(id string) (Rider, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rd, ok := r.riders[id]
+	if !ok {
+		return Rider{}, ErrNotFound
+	}
+	return *rd, nil
+}
+
+// pseudonym gives the same fake name for the same key and id, every time.
+func pseudonym(key []byte, id string) string {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(id))
+	return "Former rider " + hex.EncodeToString(m.Sum(nil))[:8]
+}
+
+// Forget erases the personal data of a rider who deleted the account.
+// The row stays under the same id, so old tickets still find it.
+func (r *Repo) Forget(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rd, ok := r.riders[id]
+	if !ok {
+		return ErrNotFound
+	}
+	rd.Name = pseudonym(r.key, id)
+	rd.Email = ""
+	rd.Phone = ""
+	rd.Forgotten = true
+	return nil
+}
+
+// TicketReport lists every ticket with the name of its rider.
+// Every ticket must have a rider; that is a rule of this repo.
+func (r *Repo) TicketReport() []ReportLine {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	lines := make([]ReportLine, 0, len(r.tickets))
+	for _, t := range r.tickets {
+		rd := r.riders[t.RiderID]
+		lines = append(lines, ReportLine{TicketID: t.ID, RiderName: rd.Name})
+	}
+	return lines
+}
