@@ -1,0 +1,154 @@
+---METADATA---
+track: 3
+level: 4
+type: Build Logic
+topic: Business logic
+title: Show Form Errors Only After Touch
+summary: Manage immutable form field state in TypeScript so validation runs on every change while error messages stay hidden until the field is touched.
+editableLanguage: typescript
+editableFiles: src/solution.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A clinic patient portal has a booking form with required fields like phone number and email.
+- Showing "Phone number is required" in red the instant the page opens feels broken and annoys patients before they even start typing.
+- touched = whether the user has already focused or left the input box.
+- validator = a function that checks a string and returns an error message or null when valid.
+- immutable update = returning a new state object instead of modifying the old one in place.
+
+GOAL:
+- Write createField, updateField, touchField, and getVisibleError. Together they track a field's value, validation error, and whether the error should be shown on screen.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: createField ignores the validator, updateField and touchField return the old object unchanged, and getVisibleError always returns null.
+- Expected: validation runs when the field is created and updated, state updates never mutate the input object, and getVisibleError returns the error only when touched is true.
+
+LEARN FIRST:
+- Immutable object update = using the spread operator "..." to copy properties into a new object and override only what changed.
+    const draft = { text: "hi", saved: false };
+    const next = { ...draft, saved: true };
+    console.log(draft.saved, next.saved); // prints: false true
+- Derived visibility = keeping the real error in state at all times, while a reader function decides whether the UI should show it.
+    function visibleNote(note: string | null, open: boolean): string | null {
+      return open ? note : null;
+    }
+    console.log(visibleNote("Check zip", false), visibleNote("Check zip", true)); // prints: null Check zip
+
+BUSINESS LOGIC:
+- createField starts with touched set to false, and still runs validator(initialValue) right away. Form submit logic needs to know if an untouched required field is invalid, even before showing an error.
+- updateField must return a new FieldState with newValue, re-run validator(newValue), and keep the existing touched status. Typing a valid value into a touched field clears the error right away.
+- touchField must return a new FieldState with touched set to true while keeping value and error unchanged.
+- Never mutate the input FieldState object. UI frameworks rely on new object references to know when to re-render.
+- getVisibleError returns field.error only when field.touched is true, otherwise null.
+
+WHERE TO WORK:
+- Edit: src/solution.ts, functions createField, updateField, touchField, and getVisibleError.
+- Reference: src/types.ts defines FieldState and ValidatorFn. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Build createField first so every test has a valid starting FieldState.
+2. In updateField and touchField, use object spread to return a fresh FieldState without touching the input.
+3. Keep error calculation inside createField and updateField, and keep visibility logic solely in getVisibleError.
+
+EDGE CASES TO WATCH:
+- Untouched field with invalid initial value -> field.error is set, getVisibleError returns null.
+- Touched field with invalid value -> getVisibleError returns the error string.
+- Touched field updated to valid value -> getVisibleError becomes null right away.
+- Updating or touching a field -> original FieldState object is unchanged.
+
+FINISH CHECKLIST:
+- createField(initialValue, validator) initializes value, touched: false, and error (tests 1 and 2).
+- updateField(field, newValue, validator) returns a new FieldState with updated value and error (tests 3 and 4).
+- touchField(field) returns a new FieldState with touched: true (tests 2 and 4).
+- getVisibleError(field) returns field.error only when touched is true (tests 1 to 4).
+
+HINTS:
+- Hint 1: Store the validator result in field.error even when touched is false; hiding it is getVisibleError's job.
+- Hint 2: Copy the existing properties of field into a new object with the spread syntax in updateField and touchField so the original stays unchanged.
+- Hint 3: getVisibleError is a single ternary or if check on field.touched.
+
+---FILE: src/types.ts (readonly)---
+export interface FieldState {
+  value: string;
+  touched: boolean;
+  error: string | null;
+}
+
+export type ValidatorFn = (value: string) => string | null;
+
+---FILE: src/solution.ts---
+import { FieldState, ValidatorFn } from './types';
+
+export function createField(initialValue: string, validator: ValidatorFn): FieldState {
+  // TODO: initialize field state
+  return { value: initialValue, touched: false, error: null };
+}
+
+export function updateField(field: FieldState, newValue: string, validator: ValidatorFn): FieldState {
+  // TODO: return new state with updated value and re-validated error
+  return field;
+}
+
+export function touchField(field: FieldState): FieldState {
+  // TODO: mark field as touched
+  return field;
+}
+
+export function getVisibleError(field: FieldState): string | null {
+  // TODO: return error only when touched is true
+  return null;
+}
+
+---TESTS---
+Input: const f = createField("", v => v ? null : "Required"); [f.error, getVisibleError(f)]
+Expected: ["Required", null]
+Description: Untouched invalid field stores error internally but hides it from the user
+
+Input: const f = createField("", v => v ? null : "Required"); getVisibleError(touchField(f))
+Expected: "Required"
+Description: Touched invalid field reveals error message
+
+Input: const v = (s: string) => s.length >= 3 ? null : "Too short"; const f = touchField(createField("", v)); getVisibleError(updateField(f, "Valid", v))
+Expected: null
+Description: Updating a touched field with valid input clears the visible error
+
+Input: const v = (s: string) => s.length >= 3 ? null : "Too short"; const f1 = createField("ab", v); const f2 = touchField(f1); const f3 = updateField(f2, "a", v); [f1.touched, f1.value, f2.touched, f3 !== f2, getVisibleError(f3)]
+Expected: [false, "ab", true, true, "Too short"]
+Description: Updates are immutable and preserve touched status across value changes
+
+Input: const v = (s: string) => s.length >= 3 ? null : "Too short"; const f1 = createField("", v); const f2 = updateField(f1, "ab", v); [f2.touched, f2.error, getVisibleError(f2)]
+Expected: [false, "Too short", null]
+Description: Updating an untouched field re-validates the value while keeping touched false and the error hidden
+
+---REFERENCE---
+import { FieldState, ValidatorFn } from './types';
+
+export function createField(initialValue: string, validator: ValidatorFn): FieldState {
+  return {
+    value: initialValue,
+    touched: false,
+    error: validator(initialValue),
+  };
+}
+
+export function updateField(field: FieldState, newValue: string, validator: ValidatorFn): FieldState {
+  return {
+    ...field,
+    value: newValue,
+    error: validator(newValue),
+  };
+}
+
+export function touchField(field: FieldState): FieldState {
+  return {
+    ...field,
+    touched: true,
+  };
+}
+
+export function getVisibleError(field: FieldState): string | null {
+  return field.touched ? field.error : null;
+}
