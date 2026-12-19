@@ -1,0 +1,364 @@
+---METADATA---
+track: 9
+level: 6
+type: Fix Bug
+topic: Export
+title: Fix Bank Statement CSV Streaming Export
+summary: A bank app runs out of memory and sends empty CSV downloads when customers export a year of statements. Fix the Go exporter so it streams page by page and flushes the CSV writer.
+editableLanguage: go
+editableFiles: export.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A bank app lets customers download their monthly or yearly account statements as a CSV file.
+- Small downloads arrive completely empty, and big yearly downloads crash the server when it tries to hold every row in memory at once.
+- streaming = handling one small page of data at a time and writing it out right away, so memory stays small even for a million rows.
+- page = one small batch of rows returned by the data source at a time.
+- cursor = a bookmark string that tells the data source where the next page starts.
+- io.Writer = a standard Go interface for anything that accepts bytes, such as a file, HTTP response, or memory buffer.
+- CSV = comma-separated values, a plain text table where each line is one row and commas split the columns.
+- formula injection = a trick where a cell starting with =, +, -, @, tab, or carriage return makes Excel or Sheets run a hidden formula when opened.
+- Flush = pushing any bytes waiting in a temporary memory buffer out to the real output writer.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix export.go: ExportStatements (sanitizeCell and rowToCells are already written).
+- The question ExportStatements answers: how do we stream every statement page to w, keep memory small, and report any error plus the row count?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: ExportStatements collects every page into one giant slice before writing anything, and never flushes csv.Writer or checks its error.
+- Expected: ExportStatements writes and flushes each page as soon as it is fetched, so memory holds only one page at a time.
+- Expected: small exports arrive with all rows present, and formula cells get a leading single quote.
+- Expected: any source or writer error stops the export and returns how many rows were written.
+
+LEARN FIRST:
+- csv.Writer buffering = csv.NewWriter(w) holds bytes in a 4 KB memory buffer until the buffer fills up or you call Flush(). Write errors are stored on the writer, so you must call Flush() and then check Error().
+    package main
+
+    import (
+    	"bytes"
+    	"encoding/csv"
+    	"fmt"
+    )
+
+    func main() {
+    	var buf bytes.Buffer
+    	cw := csv.NewWriter(&buf)
+    	_ = cw.Write([]string{"item", "qty"})
+    	_ = cw.Write([]string{"apple, red", "3"})
+    	fmt.Println("before flush:", buf.Len())
+    	cw.Flush()
+    	fmt.Println("err:", cw.Error())
+    	fmt.Print(buf.String())
+    }
+    // prints: before flush: 0
+    // prints: err: <nil>
+    // prints: item,qty
+    // prints: "apple, red",3
+
+BUSINESS LOGIC:
+- Validate pageSize first. It must be 1 or larger, or return 0 and ErrBadPageSize. A zero or negative page size would loop forever or fail inside the database.
+- Write the CSV header row ("date,description,amount_cents,balance_cents") once before fetching data pages.
+- Fetch one page at a time from src.FetchPage(cursor, pageSize), write each row right away, and flush cw after each page. Waiting until the end holds every row in memory and breaks streaming.
+- Always call cw.Flush() and check cw.Error() after writing, even if the export has zero data rows. Without Flush(), small exports stay stuck in the buffer and write errors go unseen.
+- Guard every text cell against formula injection: if a cell starts with =, +, -, @, tab (\t), or carriage return (\r), prepend a single quote ('). Otherwise a customer note like "=HYPERLINK(...)" could run in a spreadsheet app.
+- Do not guard numeric columns (amount_cents and balance_cents). A real negative amount like -450 must stay a number, not text like '-450.
+- Let csv.Writer handle commas, quotes, and newlines inside cells. Never build CSV lines with fmt.Sprintf or strings.Join.
+- If src.FetchPage returns an error on page 2, stop at once and return the count of data rows already written plus that error.
+
+TARGET BOUNDARY:
+- Edit: export.go, function ExportStatements (sanitizeCell and rowToCells are already provided).
+- Reference: statement.go has StatementRow, StatementSource, sentinel errors, and test helpers (fakeSource, failWriter). Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- At most one page of StatementRow values is in memory at any moment. When page 2 is requested, page 1 is already written and flushed to w.
+- An empty export (0 rows) still writes the header row and returns 0, nil.
+- A writer error during header, row, or flush is never ignored. ExportStatements returns rowsWritten and the error.
+- The header row is not counted in rowsWritten.
+
+HOW TO APPROACH THIS:
+1. Read ExportStatements from top to bottom and trace where rows live in memory before they reach w.
+2. Ask what happens to small exports (< 4 KB) if cw.Flush() is never called, and where write errors hide.
+3. Restructure the loop so fetching one page, writing its rows, and flushing happen together before asking for the next page.
+4. Check every place an error can happen: pageSize check, header write/flush, FetchPage, row write, and page flush.
+
+EDGE CASES & CONSTRAINTS:
+- pageSize <= 0 -> returns 0, ErrBadPageSize without calling FetchPage.
+- Empty source (0 pages) -> header is written and flushed, returns 0, nil.
+- 5 rows with pageSize 2 -> header + 5 rows written, rowsWritten = 5, err = nil. When page 2 is fetched, page 1 is already in w.
+- Cell description = `=SUM(A1:A2)` or `+123` or `-` or `@cmd` or `\t=1` or `\r=2` -> written with a leading `'` (e.g. `'=SUM(A1:A2)`).
+- Negative AmountCents like -450 -> written as -450, never '-450.
+- Cell description with comma, quote, or newline -> properly quoted by csv.Writer.
+- Source fails on page 2 after 2 rows were written from page 1 -> returns rowsWritten = 2, err != nil, and w has header + 2 rows.
+- Writer fails on write -> returns rowsWritten and the writer error, never nil.
+
+FINISH CHECKLIST:
+- ExportStatements streams page by page without collecting all rows in a slice (tests 1, 2).
+- ExportStatements flushes csv.Writer and checks cw.Error() (tests 1, 5, 6).
+- Formula injection and CSV escaping work for special characters (tests 3, 4).
+- Source error stops cleanly and returns the count of rows written so far (test 5).
+
+HINTS:
+- Hint 1: Look at the slice named allRows in ExportStatements. As long as that slice collects every page before writing, memory grows with the whole export.
+- Hint 2: csv.Writer buffers writes in memory until Flush() is called, and Write() does not return flush errors right away. Check cw.Error() after cw.Flush().
+- Hint 3: Write and flush the header first. Then loop: fetch a page, write each row, flush and check Error(), and stop on empty nextCursor.
+
+---FILE: statement.go (readonly)---
+package main
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"strconv"
+)
+
+var (
+	ErrBadPageSize  = errors.New("page size must be positive")
+	ErrSourceFailed = errors.New("statement source failed")
+	ErrDiskFull     = errors.New("disk full")
+)
+
+// StatementRow is one transaction line in a customer's bank statement.
+type StatementRow struct {
+	Date         string
+	Description  string
+	AmountCents  int64
+	BalanceCents int64
+}
+
+// StatementSource fetches statement rows one page at a time.
+type StatementSource interface {
+	FetchPage(cursor string, limit int) (rows []StatementRow, nextCursor string, err error)
+}
+
+// fakeSource serves pages from memory and records how many bytes were already
+// flushed to the output writer before each subsequent page is requested.
+type fakeSource struct {
+	pages        [][]StatementRow
+	failAtPage   int // 1-based; 0 means never fail
+	buf          *bytes.Buffer
+	flushedAtReq []int
+	cursors      []string
+	limits       []int
+	calls        int
+}
+
+func (f *fakeSource) FetchPage(cursor string, limit int) ([]StatementRow, string, error) {
+	if f.buf != nil {
+		f.flushedAtReq = append(f.flushedAtReq, f.buf.Len())
+	}
+	f.cursors = append(f.cursors, cursor)
+	f.limits = append(f.limits, limit)
+	f.calls++
+	if f.calls > len(f.pages)+2 {
+		return nil, "", errors.New("too many page requests")
+	}
+	if f.failAtPage > 0 && f.calls == f.failAtPage {
+		return nil, "", ErrSourceFailed
+	}
+	idx := 0
+	if cursor != "" {
+		if len(cursor) < 2 || cursor[0] != 'p' {
+			return nil, "", errors.New("invalid cursor")
+		}
+		n, err := strconv.Atoi(cursor[1:])
+		if err != nil {
+			return nil, "", errors.New("invalid cursor")
+		}
+		idx = n
+	}
+	if idx >= len(f.pages) {
+		return nil, "", nil
+	}
+	next := ""
+	if idx+1 < len(f.pages) {
+		next = "p" + strconv.Itoa(idx+1)
+	}
+	return f.pages[idx], next, nil
+}
+
+// failWriter fails with ErrDiskFull after allowWrites Write calls.
+type failWriter struct {
+	allowWrites int
+	writes      int
+}
+
+func (w *failWriter) Write(p []byte) (int, error) {
+	w.writes++
+	if w.writes > w.allowWrites {
+		return 0, ErrDiskFull
+	}
+	return len(p), nil
+}
+
+var _ io.Writer = (*failWriter)(nil)
+
+func newBuf() *bytes.Buffer {
+	return &bytes.Buffer{}
+}
+
+---FILE: export.go---
+package main
+
+import (
+	"encoding/csv"
+	"io"
+	"strconv"
+)
+
+// sanitizeCell prefixes dangerous spreadsheet formula starters with a single quote.
+func sanitizeCell(value string) string {
+	if value == "" {
+		return value
+	}
+	switch value[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + value
+	}
+	return value
+}
+
+// rowToCells converts one StatementRow into safe CSV columns.
+func rowToCells(r StatementRow) []string {
+	return []string{
+		sanitizeCell(r.Date),
+		sanitizeCell(r.Description),
+		strconv.FormatInt(r.AmountCents, 10),
+		strconv.FormatInt(r.BalanceCents, 10),
+	}
+}
+
+// ExportStatements streams all statement pages from src into w as CSV.
+// It returns the number of data rows written and any error encountered.
+func ExportStatements(src StatementSource, w io.Writer, pageSize int) (int, error) {
+	if pageSize <= 0 {
+		return 0, ErrBadPageSize
+	}
+
+	var allRows []StatementRow
+	cursor := ""
+	for {
+		rows, next, err := src.FetchPage(cursor, pageSize)
+		if err != nil {
+			return 0, err
+		}
+		allRows = append(allRows, rows...)
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+
+	cw := csv.NewWriter(w)
+	_ = cw.Write([]string{"date", "description", "amount_cents", "balance_cents"})
+	written := 0
+	for _, r := range allRows {
+		_ = cw.Write(rowToCells(r))
+		written++
+	}
+	return written, nil
+}
+
+---TESTS---
+Input: func() any { buf := newBuf(); src := &fakeSource{buf: buf, pages: [][]StatementRow{{{Date: "2026-03-01", Description: "Coffee", AmountCents: -450, BalanceCents: 9550}}}}; n, err := ExportStatements(src, buf, 2); return map[string]any{"n": n, "err": err != nil, "csv": buf.String()} }()
+Expected: {"csv": "date,description,amount_cents,balance_cents\n2026-03-01,Coffee,-450,9550\n", "err": false, "n": 1}
+Description: Small export flushes the header and row to the writer and returns 1
+
+Input: func() any { buf := newBuf(); src := &fakeSource{buf: buf, pages: [][]StatementRow{{{Date: "2026-03-01", Description: "A", AmountCents: 100, BalanceCents: 100}, {Date: "2026-03-02", Description: "B", AmountCents: 200, BalanceCents: 300}}, {{Date: "2026-03-03", Description: "C", AmountCents: 300, BalanceCents: 600}}}}; n, err := ExportStatements(src, buf, 2); return []any{n, err != nil, src.flushedAtReq[0] > 0, src.flushedAtReq[1] > src.flushedAtReq[0], src.cursors, src.limits} }()
+Expected: [3, false, true, true, ["", "p1"], [2, 2]]
+Description: Each page is written and flushed before the next page is requested, and cursor and pageSize are forwarded
+
+Input: func() any { buf := newBuf(); src := &fakeSource{pages: [][]StatementRow{{{Date: "2026-03-01", Description: "=SUM(A1:A2)", AmountCents: 100, BalanceCents: 100}, {Date: "2026-03-02", Description: "+cmd", AmountCents: 100, BalanceCents: 200}, {Date: "2026-03-03", Description: "-", AmountCents: 100, BalanceCents: 300}, {Date: "2026-03-04", Description: "@import", AmountCents: 100, BalanceCents: 400}, {Date: "2026-03-05", Description: "\t=1", AmountCents: 100, BalanceCents: 500}, {Date: "2026-03-06", Description: "\r=2", AmountCents: 100, BalanceCents: 600}}}}; n, err := ExportStatements(src, buf, 10); return []any{n, err != nil, buf.String()} }()
+Expected: [6, false, "date,description,amount_cents,balance_cents\n2026-03-01,'=SUM(A1:A2),100,100\n2026-03-02,'+cmd,100,200\n2026-03-03,'-,100,300\n2026-03-04,'@import,100,400\n2026-03-05,'\t=1,100,500\n2026-03-06,\"'\r=2\",100,600\n"]
+Description: Formula injection starters =, +, -, @, tab, and carriage return are prefixed with a single quote
+
+Input: func() any { buf := newBuf(); src := &fakeSource{pages: [][]StatementRow{{{Date: "2026-03-01", Description: "Tea, \"green\"\nline2", AmountCents: -300, BalanceCents: 700}}}}; n, err := ExportStatements(src, buf, 5); return []any{n, err != nil, buf.String()} }()
+Expected: [1, false, "date,description,amount_cents,balance_cents\n2026-03-01,\"Tea, \"\"green\"\"\nline2\",-300,700\n"]
+Description: Commas, double quotes, and newlines inside descriptions are escaped by csv.Writer
+
+Input: func() any { buf := newBuf(); src := &fakeSource{failAtPage: 2, pages: [][]StatementRow{{{Date: "2026-03-01", Description: "Salary", AmountCents: 5000, BalanceCents: 5000}, {Date: "2026-03-02", Description: "Rent", AmountCents: -2000, BalanceCents: 3000}}, {{Date: "2026-03-03", Description: "Never", AmountCents: 100, BalanceCents: 3100}}}}; n, err := ExportStatements(src, buf, 2); return []any{n, err == ErrSourceFailed, buf.String() != ""} }()
+Expected: [2, true, true]
+Description: Source error on page 2 stops cleanly, preserves page 1 in the writer, and returns 2 rows written
+
+Input: func() any { fw := &failWriter{allowWrites: 0}; src := &fakeSource{pages: [][]StatementRow{{{Date: "2026-03-01", Description: "Coffee", AmountCents: -450, BalanceCents: 9550}}}}; n, err := ExportStatements(src, fw, 2); _, errBad := ExportStatements(src, fw, 0); return []any{n, err == ErrDiskFull, errBad == ErrBadPageSize} }()
+Expected: [0, true, true]
+Description: Writer failure returns ErrDiskFull and invalid pageSize returns ErrBadPageSize
+
+Input: func() any { buf := newBuf(); src := &fakeSource{pages: nil}; n, err := ExportStatements(src, buf, 5); return []any{n, err != nil, buf.String()} }()
+Expected: [0, false, "date,description,amount_cents,balance_cents\n"]
+Description: Empty source writes and flushes the header row and returns 0 rows written
+
+---REFERENCE---
+package main
+
+import (
+	"encoding/csv"
+	"io"
+	"strconv"
+)
+
+// sanitizeCell prefixes dangerous spreadsheet formula starters with a single quote.
+func sanitizeCell(value string) string {
+	if value == "" {
+		return value
+	}
+	switch value[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + value
+	}
+	return value
+}
+
+// rowToCells converts one StatementRow into safe CSV columns.
+func rowToCells(r StatementRow) []string {
+	return []string{
+		sanitizeCell(r.Date),
+		sanitizeCell(r.Description),
+		strconv.FormatInt(r.AmountCents, 10),
+		strconv.FormatInt(r.BalanceCents, 10),
+	}
+}
+
+// ExportStatements streams all statement pages from src into w as CSV.
+// It returns the number of data rows written and any error encountered.
+func ExportStatements(src StatementSource, w io.Writer, pageSize int) (int, error) {
+	if pageSize <= 0 {
+		return 0, ErrBadPageSize
+	}
+
+	cw := csv.NewWriter(w)
+	if err := cw.Write([]string{"date", "description", "amount_cents", "balance_cents"}); err != nil {
+		return 0, err
+	}
+	cw.Flush()
+	if err := cw.Error(); err != nil {
+		return 0, err
+	}
+
+	written := 0
+	cursor := ""
+	for {
+		rows, next, err := src.FetchPage(cursor, pageSize)
+		if err != nil {
+			return written, err
+		}
+		for _, r := range rows {
+			if err := cw.Write(rowToCells(r)); err != nil {
+				return written, err
+			}
+			written++
+		}
+		cw.Flush()
+		if err := cw.Error(); err != nil {
+			return written, err
+		}
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	return written, nil
+}
