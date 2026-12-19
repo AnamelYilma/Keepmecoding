@@ -1,0 +1,388 @@
+---METADATA---
+track: 5
+level: 4
+type: Fix Bug
+topic: System Design
+title: Fix URL Shortener Encoding and Expiry in Go
+summary: A school portal's shortener returns backwards codes for multi-digit ids and keeps serving exam links at their exact expiry time. Fix Encode and Resolve in Go.
+editableLanguage: go
+editableFiles: shortener.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A school portal sends short links by SMS to parents so they can open term exam results on their phones.
+- Long links can break in text messages, so each link gets a short code or a custom alias.
+- Two bugs hit production. Multi-digit student link codes come out backwards, so parents open the wrong page or get an error.
+- Also, links set to expire at 12:00:00 still open at 12:00:00, letting old grade previews stay live past the cutoff.
+- URL = a web address, like "https://school.example/grades".
+- base62 = writing a uint64 number with 62 symbols ("0" to "9", "a" to "z", "A" to "Z").
+- alias = a readable short code chosen by staff, like "term-1".
+- collision = when two links try to use the same short code.
+- reserved word = a protected name like "api" or "admin" that cannot be used as an alias.
+- scheme = the start of a web address before "://", like "http" or "https".
+- expiry = the time when a short link stops working.
+- sentinel error = a package-level error value like ErrExpired that callers check with errors.Is.
+
+GOAL:
+- Fix Encode and Resolve in shortener.go so base62 codes are in the right digit order and expired links stop working at their exact expiry time.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Encode(125) returns "12" instead of "21", so Decode(Encode(125)) returns 64 instead of 125. Resolve also serves a link when now equals ExpiresAt.
+- Expected: Encode and Decode are exact inverses for every uint64 id (with Encode(0) = "0"). Resolve returns ErrExpired whenever now is at or after ExpiresAt.
+
+LEARN FIRST:
+- Reversing bytes = division gives digits from right to left (ones place first). Put them in a byte slice and swap from both ends before writing to strings.Builder.
+    package main
+
+    import (
+        "fmt"
+        "strings"
+    )
+
+    func main() {
+        raw := []byte{'c', 'b', 'a'}
+        for i, j := 0, len(raw)-1; i < j; i, j = i+1, j-1 {
+            raw[i], raw[j] = raw[j], raw[i]
+        }
+        var b strings.Builder
+        b.Write(raw)
+        fmt.Println(b.String()) // prints: abc
+    }
+- Time boundary = t.After(deadline) is false when t equals deadline. Use !t.Before(deadline) when "at or after" means expired.
+    package main
+
+    import (
+        "fmt"
+        "time"
+    )
+
+    func main() {
+        cutoff := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+        fmt.Println(cutoff.After(cutoff), !cutoff.Before(cutoff)) // prints: false true
+    }
+
+BUSINESS LOGIC:
+- Use the fixed 62-char alphabet "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ". Encode(0) returns "0".
+- Encode(id) and Decode(code) must be exact inverses for every uint64 >= 0 (for example Encode(125) = "21" and Decode("21") = 125).
+- Decode rejects empty strings and any character outside the alphabet with ErrBadCode.
+- Create allows only exact lowercase "http://" or "https://" URLs. Reject "javascript:" links, leading spaces, or uppercase "HTTPS://" so a bad link never runs script or breaks in a parent's browser.
+- Custom aliases must be 3 to 30 chars of letters, digits, "-" or "_", and cannot be reserved words like "api" or "admin" so internal portal paths stay protected.
+- Aliases are case-sensitive and must not collide with any existing code or alias.
+- When no alias is given, Create generates the next code from nextID and skips any id whose code is already taken by a custom alias so custom links are never overwritten.
+- Links may have an optional ExpiresAt time. Resolve returns ErrNotFound for unknown codes and ErrExpired when now is at or after ExpiresAt, so the portal can tell parents the exam window closed. Links with nil ExpiresAt never expire.
+
+WHERE TO WORK:
+- Edit: shortener.go, functions Encode and Resolve.
+- Reference: types.go has Alphabet, Link, the sentinel errors, and test helpers. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Trace Encode(125) step by step on paper. Notice which digit comes out of id % 62 first.
+2. Decide how to collect the characters and reverse them before returning from Encode.
+3. Read the expiry check in Resolve and test what happens when now equals *link.ExpiresAt.
+
+EDGE CASES TO WATCH:
+- Encode(0) -> "0", Encode(61) -> "Z", Encode(62) -> "10".
+- Encode(125) -> "21", Decode("21") -> 125, large id 9876543210 round-trips cleanly.
+- Decode("") or Decode("bad!") -> ErrBadCode.
+- Create with " javascript:alert(1)" or "HTTPS://school.example/a" -> ErrBadURL.
+- Alias length 3 ("a-1") and 30 chars -> ok; length 2 ("ab") and 31 chars -> ErrBadAlias.
+- Custom alias "100" stored before auto id 3844 -> next auto code skips "100" and returns "101".
+- Resolve when now == ExpiresAt -> ErrExpired.
+- Resolve when now is 1 second before ExpiresAt -> returns the stored URL.
+- Resolve for unknown code -> ErrNotFound.
+
+FINISH CHECKLIST:
+- Encode and Decode are exact inverses for 0, 125, and larger ids (tests 1 and 2).
+- Create enforces URL scheme, alias rules, and code/alias collisions (test 3).
+- Resolve returns ErrExpired at and after ExpiresAt, and ErrNotFound for unknown codes (test 4).
+
+HINTS:
+- Hint 1: Look at the loop in Encode. Writing id % 62 directly into strings.Builder puts the least-significant digit first.
+- Hint 2: Collect the digits into a []byte slice or write backwards, then reverse them so the most-significant digit comes first.
+- Hint 3: In Resolve, compare now.After(*link.ExpiresAt) with what should happen when now equals *link.ExpiresAt.
+
+---FILE: types.go (readonly)---
+package main
+
+import (
+	"errors"
+	"time"
+)
+
+const Alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+var (
+	ErrNotFound   = errors.New("short code not found")
+	ErrExpired    = errors.New("short link expired")
+	ErrAliasTaken = errors.New("alias already taken")
+	ErrBadAlias   = errors.New("invalid alias")
+	ErrBadURL     = errors.New("invalid url scheme")
+	ErrBadCode    = errors.New("invalid base62 code")
+)
+
+var reservedAliases = map[string]bool{
+	"api":    true,
+	"admin":  true,
+	"health": true,
+	"login":  true,
+}
+
+// Link holds a shortened school portal URL and its optional expiry time.
+type Link struct {
+	URL       string
+	ExpiresAt *time.Time
+}
+
+// at builds a fixed test time: 12:00 plus sec seconds, in UTC.
+func at(sec int) time.Time {
+	return time.Date(2026, 5, 1, 12, 0, sec, 0, time.UTC)
+}
+
+// fixedClock returns a clock function pinned to sec seconds.
+func fixedClock(sec int) func() time.Time {
+	t := at(sec)
+	return func() time.Time { return t }
+}
+
+type fakeClock struct {
+	t time.Time
+}
+
+func (c *fakeClock) now() time.Time { return c.t }
+
+---FILE: shortener.go---
+package main
+
+import (
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+)
+
+var aliasPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{3,30}$`)
+
+// Encode converts a non-negative id into a base62 string.
+func Encode(id uint64) string {
+	if id == 0 {
+		return "0"
+	}
+	const base = uint64(len(Alphabet))
+	var b strings.Builder
+	for id > 0 {
+		b.WriteByte(Alphabet[id%base])
+		id /= base
+	}
+	return b.String()
+}
+
+// Decode converts a base62 code back to its numeric id.
+func Decode(code string) (uint64, error) {
+	if code == "" {
+		return 0, ErrBadCode
+	}
+	const base = uint64(len(Alphabet))
+	var id uint64
+	for i := 0; i < len(code); i++ {
+		idx := strings.IndexByte(Alphabet, code[i])
+		if idx < 0 {
+			return 0, ErrBadCode
+		}
+		id = id*base + uint64(idx)
+	}
+	return id, nil
+}
+
+// Store holds shortened links in memory with an injected clock.
+type Store struct {
+	links  map[string]Link
+	nextID uint64
+	now    func() time.Time
+}
+
+// NewStore creates a Store starting auto-generated ids at startID.
+func NewStore(now func() time.Time, startID uint64) *Store {
+	return &Store{
+		links:  make(map[string]Link),
+		nextID: startID,
+		now:    now,
+	}
+}
+
+// Create validates rawURL and optional alias, stores the link, and returns its code.
+func (s *Store) Create(rawURL, alias string, expiresAt *time.Time) (string, error) {
+	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
+		return "", ErrBadURL
+	}
+
+	var code string
+	if alias != "" {
+		if !aliasPattern.MatchString(alias) || reservedAliases[alias] {
+			return "", ErrBadAlias
+		}
+		if _, exists := s.links[alias]; exists {
+			return "", ErrAliasTaken
+		}
+		code = alias
+	} else {
+		for {
+			candidate := Encode(s.nextID)
+			s.nextID++
+			if _, exists := s.links[candidate]; !exists {
+				code = candidate
+				break
+			}
+		}
+	}
+
+	s.links[code] = Link{URL: rawURL, ExpiresAt: expiresAt}
+	return code, nil
+}
+
+// Resolve returns the target URL for code, or ErrNotFound / ErrExpired.
+func (s *Store) Resolve(code string) (string, error) {
+	link, ok := s.links[code]
+	if !ok {
+		return "", ErrNotFound
+	}
+	if link.ExpiresAt != nil && s.now().After(*link.ExpiresAt) {
+		return "", ErrExpired
+	}
+	return link.URL, nil
+}
+
+// errIs is a helper for tests.
+func errIs(err, target error) bool {
+	return errors.Is(err, target)
+}
+
+---TESTS---
+Input: func() any { id, err := Decode("21"); zID, _ := Decode("Z"); bigID, _ := Decode(Encode(9876543210)); badID, badErr := Decode("bad!"); _, emptyErr := Decode(""); return []any{Encode(0), Encode(61), Encode(62), Encode(125), id, err == nil, zID, bigID, badID, errIs(badErr, ErrBadCode), errIs(emptyErr, ErrBadCode)} }()
+Expected: ["0", "Z", "10", "21", 125, true, 61, 9876543210, 0, true, true]
+Description: Encode and Decode are exact inverses for 0, 61, 62, 125, and large ids, and reject empty or invalid codes
+
+Input: func() any { s := NewStore(fixedClock(0), 3843); s.Create("https://school.example/skip", "100", nil); c1, e1 := s.Create("https://school.example/r1", "", nil); c2, e2 := s.Create("https://school.example/r2", "", nil); u2, r2 := s.Resolve(c2); return []any{c1, e1 == nil, c2, e2 == nil, u2, r2 == nil} }()
+Expected: ["ZZ", true, "101", true, "https://school.example/r2", true]
+Description: Sequential creates generate "ZZ", skip custom alias "100", generate "101", and resolve to stored URLs
+
+Input: func() any { s := NewStore(fixedClock(0), 3844); _, badURL := s.Create("javascript:alert(1)", "", nil); _, spaceURL := s.Create(" javascript:alert(1)", "", nil); _, upperURL := s.Create("HTTPS://school.example/a", "", nil); _, resAlias := s.Create("https://school.example/a", "api", nil); _, shortAlias := s.Create("https://school.example/a", "ab", nil); minAlias, eMin := s.Create("https://school.example/m", "a-1", nil); _, eMax := s.Create("https://school.example/x", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil); _, longAlias := s.Create("https://school.example/l", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil); gen, _ := s.Create("https://school.example/gen", "", nil); _, collide := s.Create("https://school.example/c", gen, nil); upper, eUpper := s.Create("https://school.example/u", "Exam1", nil); lower, eLower := s.Create("https://school.example/l", "exam1", nil); return []any{errIs(badURL, ErrBadURL), errIs(spaceURL, ErrBadURL), errIs(upperURL, ErrBadURL), errIs(resAlias, ErrBadAlias), errIs(shortAlias, ErrBadAlias), minAlias, eMin == nil, eMax == nil, errIs(longAlias, ErrBadAlias), errIs(collide, ErrAliasTaken), upper, eUpper == nil, lower, eLower == nil} }()
+Expected: [true, true, true, true, true, "a-1", true, true, true, true, "Exam1", true, "exam1", true]
+Description: Create rejects bad URL schemes, enforces 3 to 30 char alias rules and reserved words, and catches case-sensitive collisions with generated codes
+
+Input: func() any { clk := &fakeClock{t: at(5)}; s := NewStore(clk.now, 0); exp := at(10); code, _ := s.Create("https://school.example/grades", "term-1", &exp); u1, e1 := s.Resolve(code); clk.t = at(10); _, e2 := s.Resolve(code); _, e3 := s.Resolve("missing"); return []any{u1, e1 == nil, errIs(e2, ErrExpired), errIs(e3, ErrNotFound)} }()
+Expected: ["https://school.example/grades", true, true, true]
+Description: Active links resolve before ExpiresAt, return ErrExpired at exact ExpiresAt, and return ErrNotFound for unknown codes
+
+---REFERENCE---
+package main
+
+import (
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+)
+
+var aliasPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{3,30}$`)
+
+// Encode converts a non-negative id into a base62 string.
+func Encode(id uint64) string {
+	if id == 0 {
+		return "0"
+	}
+	const base = uint64(len(Alphabet))
+	var digits []byte
+	for id > 0 {
+		digits = append(digits, Alphabet[id%base])
+		id /= base
+	}
+	for i, j := 0, len(digits)-1; i < j; i, j = i+1, j-1 {
+		digits[i], digits[j] = digits[j], digits[i]
+	}
+	var b strings.Builder
+	b.Write(digits)
+	return b.String()
+}
+
+// Decode converts a base62 code back to its numeric id.
+func Decode(code string) (uint64, error) {
+	if code == "" {
+		return 0, ErrBadCode
+	}
+	const base = uint64(len(Alphabet))
+	var id uint64
+	for i := 0; i < len(code); i++ {
+		idx := strings.IndexByte(Alphabet, code[i])
+		if idx < 0 {
+			return 0, ErrBadCode
+		}
+		id = id*base + uint64(idx)
+	}
+	return id, nil
+}
+
+// Store holds shortened links in memory with an injected clock.
+type Store struct {
+	links  map[string]Link
+	nextID uint64
+	now    func() time.Time
+}
+
+// NewStore creates a Store starting auto-generated ids at startID.
+func NewStore(now func() time.Time, startID uint64) *Store {
+	return &Store{
+		links:  make(map[string]Link),
+		nextID: startID,
+		now:    now,
+	}
+}
+
+// Create validates rawURL and optional alias, stores the link, and returns its code.
+func (s *Store) Create(rawURL, alias string, expiresAt *time.Time) (string, error) {
+	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
+		return "", ErrBadURL
+	}
+
+	var code string
+	if alias != "" {
+		if !aliasPattern.MatchString(alias) || reservedAliases[alias] {
+			return "", ErrBadAlias
+		}
+		if _, exists := s.links[alias]; exists {
+			return "", ErrAliasTaken
+		}
+		code = alias
+	} else {
+		for {
+			candidate := Encode(s.nextID)
+			s.nextID++
+			if _, exists := s.links[candidate]; !exists {
+				code = candidate
+				break
+			}
+		}
+	}
+
+	s.links[code] = Link{URL: rawURL, ExpiresAt: expiresAt}
+	return code, nil
+}
+
+// Resolve returns the target URL for code, or ErrNotFound / ErrExpired.
+func (s *Store) Resolve(code string) (string, error) {
+	link, ok := s.links[code]
+	if !ok {
+		return "", ErrNotFound
+	}
+	if link.ExpiresAt != nil && !s.now().Before(*link.ExpiresAt) {
+		return "", ErrExpired
+	}
+	return link.URL, nil
+}
+
+// errIs is a helper for tests.
+func errIs(err, target error) bool {
+	return errors.Is(err, target)
+}
