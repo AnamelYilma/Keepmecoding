@@ -1,0 +1,284 @@
+---METADATA---
+track: 9
+level: 3
+type: Fix Bug
+topic: Deployment
+title: Fix Env Config Loader and Secret Redaction
+summary: A pharmacy delivery API crashes in production with missing settings and once leaked a database password into chat logs. Fix the config loader so all problems show up at start without ever printing secret values.
+editableLanguage: go
+editableFiles: config.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A pharmacy delivery API sends medicine orders from clinics to drivers.
+- Last week the server started with a missing API key and only crashed an hour later when a patient's order arrived.
+- When an engineer tried to fix a bad database address, the startup error printed the full password into a shared team chat.
+- environment variable = a named setting the server reads at start, like PORT=8080 or DATABASE_URL=..., set outside the code so the same code runs on a laptop and in production.
+- config = all the startup settings collected into one clean struct for the app.
+- fail fast = check all settings at start and stop with a clear message, instead of crashing later during a real order.
+- secret = a private value like a password or API key that must never appear in logs or errors.
+- default = a safe fallback value used when an optional setting is missing or blank.
+- redact = hide a secret value in logs or errors so passwords and keys never leak.
+
+GOAL:
+- Fix LoadConfig in config.go.
+- It answers one question: are all required server settings valid, and if not, what needs fixing without leaking secrets?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: when a secret setting like DATABASE_URL is invalid, the error message prints its raw value.
+- Expected: LoadConfig checks every setting, collects all problems into one error, and never includes the value of any secret key in the error text.
+
+LEARN FIRST:
+- errors.Join = combines multiple errors into one error value. If every error in the list is nil, it returns nil.
+    package main
+
+    import (
+        "errors"
+        "fmt"
+    )
+
+    func main() {
+        errA := errors.New("PORT is missing")
+        errB := errors.New("API_KEY is missing")
+        combined := errors.Join(errA, nil, errB)
+        fmt.Println(combined != nil, errors.Join(nil, nil) == nil) // prints: true true
+    }
+- strings.HasSuffix = checks whether a string ends with a given suffix, which is useful for spotting secret key names.
+    package main
+
+    import (
+        "fmt"
+        "strings"
+    )
+
+    func main() {
+        key := "SESSION_KEY"
+        fmt.Println(strings.HasSuffix(key, "_KEY"), strings.HasSuffix(key, "_TOKEN")) // prints: true false
+    }
+
+BUSINESS LOGIC:
+- Check every setting before returning so the person deploying sees all problems in one try. Fixing one missing key only to hit another on the next deploy wastes time during an outage.
+- PORT is required and must be a whole number from 1 to 65535 (after trimming spaces). Port 0 or 70000 cannot bind a real network socket.
+- DATABASE_URL is required, cannot be empty after trimming spaces, and must start with "postgres://". Wrong schemes fail later when the database driver connects.
+- PHARMACY_API_KEY is required, cannot be empty after trimming spaces, and must start with "sk_". Missing or wrong keys fail dispatch requests for every patient.
+- LOG_LEVEL is optional. If missing or empty after trimming spaces, default it to "info". Valid levels are "debug", "info", "warn", and "error".
+- Never print the value of a secret key in any error message. A key is secret if its exact uppercase name is DATABASE_URL or ends with _KEY, _SECRET, _TOKEN, or _PASSWORD (lowercase names like api_key do not match). Startup errors end up in logs and chat screenshots.
+
+WHERE TO WORK:
+- Edit: config.go, functions LoadConfig, isSecretKey, and formatFieldError.
+- Reference: types.go has the Config struct and validLogLevels. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Read formatFieldError in config.go and trace what happens when DATABASE_URL fails its prefix check.
+2. Ask which key names count as secrets, and write a helper to detect them.
+3. Make sure secret keys show a redacted placeholder instead of their real value, while non-secret keys like PORT can still show the bad value.
+4. Check that all four settings are still validated and joined with errors.Join.
+
+EDGE CASES TO WATCH:
+- Valid map with LOG_LEVEL omitted -> Config.LogLevel is "info" and err is nil.
+- PORT = "0", "65536", or "80.5" -> error naming PORT. PORT = "1", "08080", or "65535" -> valid.
+- DATABASE_URL = "mysql://user:fakepass@localhost/pharmacy" -> error naming DATABASE_URL, and "fakepass" is nowhere in err.Error().
+- PHARMACY_API_KEY = "bad_fake_key_999" -> error naming PHARMACY_API_KEY, and "bad_fake_key_999" is nowhere in err.Error().
+- Multiple bad keys at once -> err.Error() mentions every bad key.
+- Whitespace-only required key like PHARMACY_API_KEY = "   " -> treated as missing.
+
+FINISH CHECKLIST:
+- LoadConfig(env) returns a filled Config and nil error when all settings are valid (tests 1 and 5).
+- Missing or invalid settings are all reported together via errors.Join (tests 2 to 4).
+- Secret values never appear in err.Error() (test 3).
+
+HINTS:
+- Hint 1: Look at formatFieldError in config.go. Right now it prints the raw value for every key, even passwords and API keys.
+- Hint 2: Write a helper that spots secret key names by checking DATABASE_URL and the four secret suffixes (_KEY, _SECRET, _TOKEN, _PASSWORD).
+- Hint 3: Inside the error formatter, check whether the key is secret first. If so, drop the raw value and return only the key and reason.
+
+---FILE: types.go (readonly)---
+package main
+
+import "strings"
+
+// Config holds the validated startup settings for the pharmacy delivery API.
+type Config struct {
+	Port           int    `json:"port"`
+	DatabaseURL    string `json:"databaseUrl"`
+	PharmacyAPIKey string `json:"pharmacyApiKey"`
+	LogLevel       string `json:"logLevel"`
+}
+
+var validLogLevels = map[string]bool{
+	"debug": true,
+	"info":  true,
+	"warn":  true,
+	"error": true,
+}
+
+func has(s, sub string) bool {
+	return strings.Contains(s, sub)
+}
+
+---FILE: config.go---
+package main
+
+import (
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+func formatFieldError(key, val, reason string) error {
+	return fmt.Errorf("%s=%q: %s", key, val, reason)
+}
+
+// LoadConfig validates startup environment settings and returns Config or all errors at once.
+func LoadConfig(env map[string]string) (Config, error) {
+	var errs []error
+	var cfg Config
+
+	portRaw := strings.TrimSpace(env["PORT"])
+	if portRaw == "" {
+		errs = append(errs, errors.New("PORT: is required"))
+	} else {
+		port, err := strconv.Atoi(portRaw)
+		if err != nil || port < 1 || port > 65535 {
+			errs = append(errs, formatFieldError("PORT", portRaw, "must be a whole number from 1 to 65535"))
+		} else {
+			cfg.Port = port
+		}
+	}
+
+	dbURL := strings.TrimSpace(env["DATABASE_URL"])
+	if dbURL == "" {
+		errs = append(errs, errors.New("DATABASE_URL: is required"))
+	} else if !strings.HasPrefix(dbURL, "postgres://") {
+		errs = append(errs, formatFieldError("DATABASE_URL", dbURL, "must start with postgres://"))
+	} else {
+		cfg.DatabaseURL = dbURL
+	}
+
+	apiKey := strings.TrimSpace(env["PHARMACY_API_KEY"])
+	if apiKey == "" {
+		errs = append(errs, errors.New("PHARMACY_API_KEY: is required"))
+	} else if !strings.HasPrefix(apiKey, "sk_") {
+		errs = append(errs, formatFieldError("PHARMACY_API_KEY", apiKey, "must start with sk_"))
+	} else {
+		cfg.PharmacyAPIKey = apiKey
+	}
+
+	logLevel := strings.TrimSpace(env["LOG_LEVEL"])
+	if logLevel == "" {
+		cfg.LogLevel = "info"
+	} else if !validLogLevels[logLevel] {
+		errs = append(errs, formatFieldError("LOG_LEVEL", logLevel, "must be debug, info, warn, or error"))
+	} else {
+		cfg.LogLevel = logLevel
+	}
+
+	if len(errs) > 0 {
+		return Config{}, errors.Join(errs...)
+	}
+	return cfg, nil
+}
+
+---TESTS---
+Input: func() any { cfg, err := LoadConfig(map[string]string{"PORT": " 8080 ", "DATABASE_URL": "postgres://user:fakepass@localhost/pharmacy", "PHARMACY_API_KEY": "sk_test_fake_123"}); return []any{err == nil, cfg} }()
+Expected: [true, {"port": 8080, "databaseUrl": "postgres://user:fakepass@localhost/pharmacy", "pharmacyApiKey": "sk_test_fake_123", "logLevel": "info"}]
+Description: Valid settings are trimmed, PORT becomes an integer, and omitted LOG_LEVEL defaults to info
+
+Input: func() any { _, err := LoadConfig(map[string]string{"PORT": "0", "PHARMACY_API_KEY": "   "}); msg := err.Error(); return []any{has(msg, "PORT"), has(msg, "DATABASE_URL"), has(msg, "PHARMACY_API_KEY")} }()
+Expected: [true, true, true]
+Description: All missing or invalid keys are reported together in one error
+
+Input: func() any { _, err := LoadConfig(map[string]string{"PORT": "8080", "DATABASE_URL": "mysql://user:fakepass@localhost/pharmacy", "PHARMACY_API_KEY": "bad_fake_key_999"}); msg := err.Error(); return []any{has(msg, "DATABASE_URL"), has(msg, "PHARMACY_API_KEY"), has(msg, "fakepass"), has(msg, "bad_fake_key_999")} }()
+Expected: [true, true, false, false]
+Description: Invalid DATABASE_URL and PHARMACY_API_KEY name both keys without leaking either secret value
+
+Input: func() any { _, errBad := LoadConfig(map[string]string{"PORT": "65536", "DATABASE_URL": "postgres://user:fakepass@localhost/pharmacy", "PHARMACY_API_KEY": "sk_test_fake_123", "LOG_LEVEL": "loud"}); _, errMin := LoadConfig(map[string]string{"PORT": "1", "DATABASE_URL": "postgres://user:fakepass@localhost/pharmacy", "PHARMACY_API_KEY": "sk_test_fake_123"}); _, errMax := LoadConfig(map[string]string{"PORT": "65535", "DATABASE_URL": "postgres://user:fakepass@localhost/pharmacy", "PHARMACY_API_KEY": "sk_test_fake_123"}); return []any{errBad != nil && has(errBad.Error(), "PORT") && has(errBad.Error(), "LOG_LEVEL"), errMin == nil, errMax == nil} }()
+Expected: [true, true, true]
+Description: Port boundaries 1 and 65535 pass while 65536 and an unknown LOG_LEVEL both fail
+
+Input: func() any { cfgWarn, errWarn := LoadConfig(map[string]string{"PORT": "08080", "DATABASE_URL": "postgres://user:fakepass@localhost/pharmacy", "PHARMACY_API_KEY": "sk_test_fake_123", "LOG_LEVEL": " warn "}); cfgBlank, errBlank := LoadConfig(map[string]string{"PORT": "443", "DATABASE_URL": "postgres://user:fakepass@localhost/pharmacy", "PHARMACY_API_KEY": "sk_test_fake_123", "LOG_LEVEL": "   "}); _, errFloat := LoadConfig(map[string]string{"PORT": "80.5", "DATABASE_URL": "postgres://user:fakepass@localhost/pharmacy", "PHARMACY_API_KEY": "sk_test_fake_123"}); return []any{errWarn == nil && cfgWarn.Port == 8080 && cfgWarn.LogLevel == "warn", errBlank == nil && cfgBlank.LogLevel == "info", errFloat != nil && has(errFloat.Error(), "PORT")} }()
+Expected: [true, true, true]
+Description: Explicit LOG_LEVEL and leading-zero PORT pass, blank LOG_LEVEL defaults to info, and decimal PORT fails
+
+---REFERENCE---
+package main
+
+import (
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+func isSecretKey(key string) bool {
+	if key == "DATABASE_URL" {
+		return true
+	}
+	for _, suffix := range []string{"_KEY", "_SECRET", "_TOKEN", "_PASSWORD"} {
+		if strings.HasSuffix(key, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func formatFieldError(key, val, reason string) error {
+	if isSecretKey(key) {
+		return fmt.Errorf("%s=[redacted]: %s", key, reason)
+	}
+	return fmt.Errorf("%s=%q: %s", key, val, reason)
+}
+
+// LoadConfig validates startup environment settings and returns Config or all errors at once.
+func LoadConfig(env map[string]string) (Config, error) {
+	var errs []error
+	var cfg Config
+
+	portRaw := strings.TrimSpace(env["PORT"])
+	if portRaw == "" {
+		errs = append(errs, errors.New("PORT: is required"))
+	} else {
+		port, err := strconv.Atoi(portRaw)
+		if err != nil || port < 1 || port > 65535 {
+			errs = append(errs, formatFieldError("PORT", portRaw, "must be a whole number from 1 to 65535"))
+		} else {
+			cfg.Port = port
+		}
+	}
+
+	dbURL := strings.TrimSpace(env["DATABASE_URL"])
+	if dbURL == "" {
+		errs = append(errs, errors.New("DATABASE_URL: is required"))
+	} else if !strings.HasPrefix(dbURL, "postgres://") {
+		errs = append(errs, formatFieldError("DATABASE_URL", dbURL, "must start with postgres://"))
+	} else {
+		cfg.DatabaseURL = dbURL
+	}
+
+	apiKey := strings.TrimSpace(env["PHARMACY_API_KEY"])
+	if apiKey == "" {
+		errs = append(errs, errors.New("PHARMACY_API_KEY: is required"))
+	} else if !strings.HasPrefix(apiKey, "sk_") {
+		errs = append(errs, formatFieldError("PHARMACY_API_KEY", apiKey, "must start with sk_"))
+	} else {
+		cfg.PharmacyAPIKey = apiKey
+	}
+
+	logLevel := strings.TrimSpace(env["LOG_LEVEL"])
+	if logLevel == "" {
+		cfg.LogLevel = "info"
+	} else if !validLogLevels[logLevel] {
+		errs = append(errs, formatFieldError("LOG_LEVEL", logLevel, "must be debug, info, warn, or error"))
+	} else {
+		cfg.LogLevel = logLevel
+	}
+
+	if len(errs) > 0 {
+		return Config{}, errors.Join(errs...)
+	}
+	return cfg, nil
+}
