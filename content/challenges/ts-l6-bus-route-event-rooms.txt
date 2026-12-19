@@ -1,0 +1,222 @@
+---METADATA---
+track: 8
+level: 6
+type: Build Logic
+topic: Real-time
+title: Typed Event Rooms for Bus Tracking
+summary: Build a typed event emitter with rooms for a live bus map so listeners only get their route updates, empty rooms are cleaned up, and unsubscribing mid-broadcast never skips anyone.
+editableLanguage: typescript
+editableFiles: src/emitter.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A city transit app shows a live map of buses. Riders pick a route like "route-42" to see GPS updates and delay alerts.
+- Each screen subscribes to one route room. When the rider closes the map, it unsubscribes.
+- Sometimes a one-time alert unsubscribes itself as soon as it fires. If the emitter loops over a live list while items are removed, the next listener on the screen gets skipped.
+- And if empty route rooms are never deleted, the server keeps thousands of dead rooms in memory all week.
+- event map = a TypeScript type that maps each event name to the data shape (payload) it carries.
+- listener = a callback function that runs whenever a matching event is sent.
+- room = a named group (here a bus route) so updates for "route-42" do not go to "route-7".
+- emit = sending an event and its payload to every listener in that room.
+- unsubscribe = a cleanup function returned by subscribe that stops future updates for that listener.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Build RoomEmitter in src/emitter.ts with subscribe, emit, listenerCount and roomCount.
+- The question RoomEmitter answers: which listeners belong to this route and event, and how do we notify all of them safely even if one unsubscribes during delivery?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: subscribe returns an empty function, emit returns 0, and both count methods return 0.
+- Expected: subscribe registers a typed listener and returns an unsubscribe function that is safe to call twice. emit notifies a snapshot of listeners in that room and returns how many ran. Empty rooms are deleted when the last listener leaves.
+
+LEARN FIRST:
+- generic event map = a type parameter `<Events extends Record<string, unknown>>` where each key is an event name and its value is the payload type for that event.
+    type HomeEvents = { temp: number; alert: string };
+
+    function logEvent<Events extends Record<string, unknown>, K extends keyof Events>(
+      name: K,
+      payload: Events[K]
+    ): string {
+      return String(name) + ":" + String(payload);
+    }
+
+    console.log(logEvent<HomeEvents, "temp">("temp", 22)); // prints: temp:22
+
+BUSINESS LOGIC:
+- Each room holds its own map from event name to a Set of listener functions. Subscribing to "route-42" never triggers for "route-7".
+- Subscribing the same listener function twice to the same room and event keeps it once. A map screen should not draw the same bus icon twice.
+- subscribe returns an unsubscribe function. Calling that function more than once must be safe and do nothing on extra calls.
+- Empty room names are ignored. subscribe with "" returns a no-op function and creates no room. emit with "" returns 0.
+- emit copies the listener list before looping. If a listener unsubscribes itself or adds a new listener during emit, the current loop still runs over the exact snapshot from before the loop started.
+- When the last listener for an event leaves, delete that event key. When a room has no events left, delete the room so roomCount stays accurate and memory stays clean.
+
+TARGET BOUNDARY:
+- Edit: src/emitter.ts, class RoomEmitter and its methods subscribe, emit, listenerCount and roomCount.
+- Reference: src/types.ts has BusEvents and Listener. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- TypeScript checks event names and payload types at compile time using `Events`.
+- Unsubscribing inside a listener during emit never skips the next listener in that room.
+- A listener added during emit does not run for the event already in progress.
+- roomCount drops to 0 as soon as the last listener unsubscribes.
+
+HOW TO APPROACH THIS:
+1. Choose a two-level Map: room name to a Map of event name to a Set of listeners.
+2. Write subscribe first. Return a closure that removes the listener and cleans up empty sets and empty rooms.
+3. Write emit next. Copy the Set into a fresh array before looping so changes during delivery cannot shift or extend the loop.
+4. Write listenerCount and roomCount by reading the maps directly.
+
+EDGE CASES & CONSTRAINTS:
+- Two listeners on "route-42" for "location" -> emit delivers to both and returns 2.
+- Listeners on "route-42" and "route-7" -> emit on "route-42" only runs "route-42" listeners.
+- Listener A calls its unsubscribe inside emit, while Listener B is also subscribed -> both A and B run for that emit, and A does not run on the next emit. This is the main trap.
+- Listener A subscribes Listener C during emit -> C does not run during that emit, and runs on the next emit.
+- Last listener unsubscribes (and calls unsubscribe a second time) -> roomCount becomes 0, no error.
+- Empty room "" or unknown room -> emit returns 0, roomCount stays 0.
+
+FINISH CHECKLIST:
+- subscribe(room, event, listener) registers the listener and returns an unsubscribe function safe to call twice (tests 1 to 6).
+- emit(room, event, payload) calls a snapshot of listeners and returns the count called (tests 1 to 6).
+- listenerCount(room, event?) returns the count for one event or the whole room (tests 1, 4, 5).
+- roomCount() returns the number of non-empty rooms (tests 1, 4, 6).
+
+HINTS:
+- Hint 1: Store listeners in a two-level Map: room name to event name to a Set of listeners. Cast at the boundary inside subscribe and emit.
+- Hint 2: `[...set]` makes a shallow array copy of a Set in one expression. Loop over that copy in `emit`.
+- Hint 3: In the unsubscribe closure, check if the room and event set still exist, then delete the listener. Also delete the event key if empty, and the room if it has no events left.
+
+---FILE: src/types.ts (readonly)---
+export type Listener<T> = (payload: T) => void;
+
+export interface BusEvents {
+  location: { busId: string; lat: number; lng: number };
+  delay: { busId: string; minutes: number };
+}
+
+---FILE: src/emitter.ts---
+import type { Listener } from "./types";
+
+export class RoomEmitter<Events extends Record<string, unknown>> {
+  subscribe<K extends keyof Events>(
+    room: string,
+    event: K,
+    listener: Listener<Events[K]>
+  ): () => void {
+    // TODO: add listener to room/event and return an idempotent unsubscribe function.
+    return () => {};
+  }
+
+  emit<K extends keyof Events>(room: string, event: K, payload: Events[K]): number {
+    // TODO: copy the current listeners before looping, call each, return count.
+    return 0;
+  }
+
+  listenerCount(room: string, event?: keyof Events): number {
+    // TODO: return listener count for one event or total in room.
+    return 0;
+  }
+
+  roomCount(): number {
+    // TODO: return how many non-empty rooms exist.
+    return 0;
+  }
+}
+
+---TESTS---
+Input: const e = new RoomEmitter<BusEvents>(); const seen: string[] = []; e.subscribe("route-42", "location", (p) => seen.push("a:" + p.busId)); e.subscribe("route-42", "location", (p) => seen.push("b:" + p.busId)); const n = e.emit("route-42", "location", { busId: "B1", lat: 1, lng: 2 }); [n, seen, e.listenerCount("route-42", "location"), e.roomCount()]
+Expected: [2, ["a:B1", "b:B1"], 2, 1]
+Description: Subscribing two listeners to one route room delivers the typed payload to both
+
+Input: const e = new RoomEmitter<BusEvents>(); const seen: string[] = []; e.subscribe("route-42", "delay", (p) => seen.push("42:" + p.minutes)); e.subscribe("route-7", "delay", (p) => seen.push("7:" + p.minutes)); const n = e.emit("route-42", "delay", { busId: "B1", minutes: 5 }); [n, seen, e.roomCount()]
+Expected: [1, ["42:5"], 2]
+Description: Emitting to one route room never notifies listeners in another route room
+
+Input: const e = new RoomEmitter<BusEvents>(); const seen: string[] = []; let unsubA = () => {}; unsubA = e.subscribe("route-42", "delay", () => { seen.push("A"); unsubA(); }); e.subscribe("route-42", "delay", () => { seen.push("B"); }); const n1 = e.emit("route-42", "delay", { busId: "B1", minutes: 3 }); const n2 = e.emit("route-42", "delay", { busId: "B1", minutes: 4 }); [n1, n2, seen]
+Expected: [2, 1, ["A", "B", "B"]]
+Description: The trap: unsubscribing inside emit does not skip the next listener and stops future deliveries
+
+Input: const e = new RoomEmitter<BusEvents>(); const seen: string[] = []; e.subscribe("route-42", "delay", () => { seen.push("A"); e.subscribe("route-42", "delay", () => seen.push("C")); }); const n1 = e.emit("route-42", "delay", { busId: "B1", minutes: 1 }); const n2 = e.emit("route-42", "delay", { busId: "B1", minutes: 2 }); [n1, n2, seen, e.listenerCount("route-42")]
+Expected: [1, 2, ["A", "A", "C"], 3]
+Description: A listener added during emit does not run for the current event and runs on the next one
+
+Input: const e = new RoomEmitter<BusEvents>(); const fn = () => {}; const u1 = e.subscribe("route-42", "delay", fn); const u2 = e.subscribe("route-42", "delay", fn); const c1 = e.listenerCount("route-42"); u1(); u1(); const c2 = e.listenerCount("route-42"); [c1, c2, e.roomCount()]
+Expected: [1, 0, 0]
+Description: Duplicate listener registration is deduplicated, double unsubscribe is safe, and empty rooms are removed
+
+Input: const e = new RoomEmitter<BusEvents>(); const u = e.subscribe("", "delay", () => {}); u(); [e.emit("", "delay", { busId: "B1", minutes: 1 }), e.emit("missing", "delay", { busId: "B1", minutes: 1 }), e.roomCount()]
+Expected: [0, 0, 0]
+Description: Empty or unknown rooms emit 0 and never create rooms
+
+---REFERENCE---
+import type { Listener } from "./types";
+
+export class RoomEmitter<Events extends Record<string, unknown>> {
+  private rooms = new Map<string, Map<keyof Events, Set<Listener<unknown>>>>();
+
+  subscribe<K extends keyof Events>(
+    room: string,
+    event: K,
+    listener: Listener<Events[K]>
+  ): () => void {
+    if (room === "") return () => {};
+    let eventMap = this.rooms.get(room);
+    if (!eventMap) {
+      eventMap = new Map();
+      this.rooms.set(room, eventMap);
+    }
+    let listeners = eventMap.get(event);
+    if (!listeners) {
+      listeners = new Set();
+      eventMap.set(event, listeners);
+    }
+    const wrapped = listener as Listener<unknown>;
+    listeners.add(wrapped);
+
+    return () => {
+      const currentRoom = this.rooms.get(room);
+      if (!currentRoom) return;
+      const currentSet = currentRoom.get(event);
+      if (!currentSet) return;
+      currentSet.delete(wrapped);
+      if (currentSet.size === 0) {
+        currentRoom.delete(event);
+      }
+      if (currentRoom.size === 0) {
+        this.rooms.delete(room);
+      }
+    };
+  }
+
+  emit<K extends keyof Events>(room: string, event: K, payload: Events[K]): number {
+    if (room === "") return 0;
+    const eventMap = this.rooms.get(room);
+    if (!eventMap) return 0;
+    const listeners = eventMap.get(event);
+    if (!listeners || listeners.size === 0) return 0;
+
+    const snapshot = [...listeners];
+    for (const listener of snapshot) {
+      (listener as Listener<Events[K]>)(payload);
+    }
+    return snapshot.length;
+  }
+
+  listenerCount(room: string, event?: keyof Events): number {
+    const eventMap = this.rooms.get(room);
+    if (!eventMap) return 0;
+    if (event !== undefined) {
+      return eventMap.get(event)?.size ?? 0;
+    }
+    let total = 0;
+    for (const set of eventMap.values()) {
+      total += set.size;
+    }
+    return total;
+  }
+
+  roomCount(): number {
+    return this.rooms.size;
+  }
+}
