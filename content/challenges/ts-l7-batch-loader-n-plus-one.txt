@@ -1,0 +1,284 @@
+---METADATA---
+track: 6
+level: 7
+type: Fix Bug
+topic: Database
+title: Fix the Batch Loader for Orders
+summary: The orders page sends one database query per order, and the new batch loader mixes up restaurant names. Fix it so a whole page costs one query and every order shows the right restaurant.
+editableLanguage: typescript
+editableFiles: src/loader.ts
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A food delivery app has a "My orders" page. Each order shows the name of the restaurant it came from.
+- The page sends one database query per order. A user with 40 orders causes 40 queries, and at lunch time the page becomes slow for everyone.
+- A teammate started a batch loader to fix this, but it has bugs. Names get swapped between orders.
+- Worse, when the database is down, every order says "Unknown restaurant" and nobody notices the outage.
+- query = one question sent to the database. Each one costs a trip over the network.
+- N+1 problem = one query for the list, then one extra query for each of the N items in it.
+- batch loader = a helper that collects many "load this one id" calls and answers them all with one query.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix createLoader and attachRestaurants. The question: can one query answer every load on the page, and give each caller its own row?
+- tick = the current run of normal code, before JavaScript goes back to handle waiting promises.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: attachRestaurants makes one query per order. When several ids share a batch, names land on the wrong orders.
+- Current: repeated ids are sent many times. When the database fails, every order quietly shows "Unknown restaurant".
+- Expected: a whole page of orders costs one query, and each id is sent once.
+- Expected: each load gets the row with its own id, or null if there is none. A database error reaches every caller as an error.
+
+LEARN FIRST:
+- Microtask = a small job JavaScript runs right after the current normal code ends.
+- Promise.resolve().then(fn) puts fn in that queue. Every call made before fn runs can still join the same batch.
+- An await pauses your function. Waiting microtasks run first, so a batch can be sent before your next line.
+    const waiting: string[] = [];
+    function addToast(text: string): void {
+      if (waiting.length === 0) {
+        Promise.resolve().then(() => {
+          console.log("show: " + waiting.join(", "));
+          waiting.length = 0;
+        });
+      }
+      waiting.push(text);
+    }
+    async function demo(): Promise<void> {
+      addToast("saved");
+      addToast("synced");
+      console.log("normal code done");
+      await Promise.resolve();
+      addToast("late");
+    }
+    demo();
+    // prints: normal code done
+    // prints: show: saved, synced
+    // prints: show: late
+
+BUSINESS LOGIC:
+- All loads started in the same tick share one query. 40 orders on one page should cost 1 trip to the database, not 40.
+- Send each id only once, even if 10 orders come from the same restaurant. Repeated ids make the query bigger for nothing.
+- The database sends rows back sorted by name, not in the order you asked. Matching by position puts the wrong restaurant on an order, and users call support.
+- An id with no row gives null, and the page shows "Unknown restaurant". A restaurant can close and be deleted while old orders still point to it.
+- If the query fails, every waiting load must fail with that same error. "Unknown restaurant" during an outage hides the real problem.
+- No orders means zero queries.
+
+TARGET BOUNDARY:
+- Edit: src/loader.ts, createLoader (with its inner load and flush) and attachRestaurants.
+- Reference: src/types.ts has Restaurant, Order, OrderView and Loader. Do not change it.
+- Reference: src/repo.ts has FakeRestaurantRepo. It counts queries and records the ids of each one. makeRepo and ordersFor build test data. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- Every promise from load settles exactly once: with a row, with null, or with an error. A promise that never settles freezes the page.
+- A caller gets the row whose id equals the id it asked for. Never a neighbour's row.
+- The number of queries follows the number of ticks with loads, not the number of loads.
+
+HOW TO APPROACH THIS:
+1. Start with attachRestaurants. When the second load starts, has the first batch already been sent? Why?
+2. Then read flush. Look at the ids it sends. What if three orders share one restaurant?
+3. List what flush knows about each row and each waiter. Which field links them safely? Not the position.
+4. Last, follow the error path. Where does a failed query go today, and who should hear about it?
+
+EDGE CASES & CONSTRAINTS:
+- Orders for r1, r2, r3 -> 3 correct names, 1 query.
+- Orders for r1, r2, r1, r1 -> 1 query with ids ["r1", "r2"].
+- Order for "r404" next to an order for r2 -> "Unknown restaurant" and "Addis Grill".
+- No orders -> [], 0 queries.
+- load("r1") and load("r2") in the same tick -> each gets its own row, even though the database returns r2 first.
+- Query fails with Error("db down") -> every waiting load rejects with "db down".
+
+FINISH CHECKLIST:
+- createLoader(fetchMany, idOf) returns { load }. load(id) resolves to the row with that id or null, and rejects if the query fails (tests 3, 5, 6).
+- flush, inside createLoader, sends one query per batch with unique ids and settles every waiter (tests 2, 3, 5, 6).
+- attachRestaurants(orders, loader) returns { orderId, restaurantName } for each order, in order, from one batch (tests 1 to 4).
+
+HINTS:
+- Hint 1: Look at the await inside the for loop in attachRestaurants. Each await lets the batch flush before the next load joins.
+- Hint 2: Start every load before you await any of them. In flush, match rows to waiters by id, not by index. A Set can drop repeated ids.
+- Hint 3: The order in flush is: make the ids unique, fetch, build a lookup by id, then settle each waiter. On a failed fetch, each waiter needs the error.
+
+---FILE: src/types.ts (readonly)---
+export interface Restaurant {
+  id: string;
+  name: string;
+}
+
+export interface Order {
+  id: string;
+  restaurantId: string;
+}
+
+export interface OrderView {
+  orderId: string;
+  restaurantName: string;
+}
+
+export interface Loader<V> {
+  load(id: string): Promise<V | null>;
+}
+
+---FILE: src/repo.ts (readonly)---
+import type { Order, Restaurant } from "./types";
+
+// FakeRestaurantRepo pretends to be the restaurants table. It counts queries.
+export class FakeRestaurantRepo {
+  queries = 0;
+  askedIds: string[][] = [];
+  fail = false;
+
+  constructor(private readonly rows: Restaurant[]) {}
+
+  // One query: SELECT id, name FROM restaurants WHERE id IN (...)
+  // Like a real database without ORDER BY id, rows come back sorted by name,
+  // and ids that do not exist are skipped.
+  async findByIds(ids: string[]): Promise<Restaurant[]> {
+    this.queries++;
+    this.askedIds.push([...ids]);
+    await Promise.resolve(); // a real query takes time
+    if (this.fail) throw new Error("db down");
+    return this.rows
+      .filter((r) => ids.includes(r.id))
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  }
+}
+
+export function makeRepo(): FakeRestaurantRepo {
+  return new FakeRestaurantRepo([
+    { id: "r1", name: "Zebra Sushi" },
+    { id: "r2", name: "Addis Grill" },
+    { id: "r3", name: "Mama Pasta" },
+  ]);
+}
+
+// ordersFor("r1", "r2") -> [{ id: "o1", restaurantId: "r1" }, { id: "o2", restaurantId: "r2" }]
+export function ordersFor(...restaurantIds: string[]): Order[] {
+  return restaurantIds.map((restaurantId, i) => ({ id: `o${i + 1}`, restaurantId }));
+}
+
+---FILE: src/loader.ts---
+import type { Loader, Order, OrderView, Restaurant } from "./types";
+
+type Waiter<V> = {
+  id: string;
+  resolve: (row: V | null) => void;
+  reject: (err: unknown) => void;
+};
+
+// createLoader collects load(id) calls made in the same tick and answers
+// them with one fetchMany call.
+export function createLoader<V>(
+  fetchMany: (ids: string[]) => Promise<V[]>,
+  idOf: (row: V) => string,
+): Loader<V> {
+  let queue: Waiter<V>[] = [];
+
+  async function flush(): Promise<void> {
+    // Take the batch first, so loads that arrive during the await start a new one.
+    const batch = queue;
+    queue = [];
+    const ids = batch.map((w) => w.id);
+    try {
+      const rows = await fetchMany(ids);
+      batch.forEach((w, i) => w.resolve(rows[i] ?? null));
+    } catch {
+      // Show "Unknown restaurant" instead of breaking the page.
+      batch.forEach((w) => w.resolve(null));
+    }
+  }
+
+  function load(id: string): Promise<V | null> {
+    return new Promise((resolve, reject) => {
+      queue.push({ id, resolve, reject });
+      if (queue.length === 1) Promise.resolve().then(flush);
+    });
+  }
+
+  return { load };
+}
+
+// attachRestaurants adds the restaurant name to every order on the page.
+export async function attachRestaurants(orders: Order[], loader: Loader<Restaurant>): Promise<OrderView[]> {
+  const views: OrderView[] = [];
+  for (const order of orders) {
+    const restaurant = await loader.load(order.restaurantId);
+    views.push({ orderId: order.id, restaurantName: restaurant ? restaurant.name : "Unknown restaurant" });
+  }
+  return views;
+}
+
+---TESTS---
+Input: (async () => { const repo = makeRepo(); const l = createLoader((ids) => repo.findByIds(ids), (r) => r.id); const views = await attachRestaurants(ordersFor("r1", "r2", "r3"), l); return [views, repo.queries] })()
+Expected: [[{ "orderId": "o1", "restaurantName": "Zebra Sushi" }, { "orderId": "o2", "restaurantName": "Addis Grill" }, { "orderId": "o3", "restaurantName": "Mama Pasta" }], 1]
+Description: Three orders get their three restaurant names from one query
+
+Input: (async () => { const repo = makeRepo(); const l = createLoader((ids) => repo.findByIds(ids), (r) => r.id); const views = await attachRestaurants(ordersFor("r1", "r2", "r1", "r1"), l); return [views.map((v) => v.restaurantName), repo.queries, repo.askedIds] })()
+Expected: [["Zebra Sushi", "Addis Grill", "Zebra Sushi", "Zebra Sushi"], 1, [["r1", "r2"]]]
+Description: Repeated restaurant ids are sent to the database only once
+
+Input: (async () => { const repo = makeRepo(); const l = createLoader((ids) => repo.findByIds(ids), (r) => r.id); const views = await attachRestaurants(ordersFor("r404", "r2"), l); return views.map((v) => v.restaurantName) })()
+Expected: ["Unknown restaurant", "Addis Grill"]
+Description: A missing restaurant shows Unknown restaurant and does not shift the names of other orders
+
+Input: (async () => { const repo = makeRepo(); const l = createLoader((ids) => repo.findByIds(ids), (r) => r.id); const views = await attachRestaurants([], l); return [views, repo.queries] })()
+Expected: [[], 0]
+Description: An empty order list makes zero queries
+
+Input: (async () => { const repo = makeRepo(); const l = createLoader((ids) => repo.findByIds(ids), (r) => r.id); const both = await Promise.all([l.load("r1"), l.load("r2")]); return [both, repo.queries] })()
+Expected: [[{ "id": "r1", "name": "Zebra Sushi" }, { "id": "r2", "name": "Addis Grill" }], 1]
+Description: The trap: rows come back sorted by name, but each load still gets the row with its own id
+
+Input: (async () => { const repo = makeRepo(); repo.fail = true; const l = createLoader((ids) => repo.findByIds(ids), (r) => r.id); const out = await Promise.all([l.load("r1"), l.load("r2")].map((p) => p.then(() => "ok", (e) => e.message))); return [out, repo.queries] })()
+Expected: [["db down", "db down"], 1]
+Description: A failed query rejects every waiting load with the real error instead of hiding it
+
+---REFERENCE---
+import type { Loader, Order, OrderView, Restaurant } from "./types";
+
+type Waiter<V> = {
+  id: string;
+  resolve: (row: V | null) => void;
+  reject: (err: unknown) => void;
+};
+
+// createLoader collects load(id) calls made in the same tick and answers
+// them with one fetchMany call.
+export function createLoader<V>(
+  fetchMany: (ids: string[]) => Promise<V[]>,
+  idOf: (row: V) => string,
+): Loader<V> {
+  let queue: Waiter<V>[] = [];
+
+  async function flush(): Promise<void> {
+    // Take the batch first, so loads that arrive during the await start a new one.
+    const batch = queue;
+    queue = [];
+    const ids = [...new Set(batch.map((w) => w.id))];
+    try {
+      const rows = await fetchMany(ids);
+      const byId = new Map(rows.map((row) => [idOf(row), row] as const));
+      for (const w of batch) w.resolve(byId.get(w.id) ?? null);
+    } catch (err) {
+      for (const w of batch) w.reject(err);
+    }
+  }
+
+  function load(id: string): Promise<V | null> {
+    return new Promise((resolve, reject) => {
+      queue.push({ id, resolve, reject });
+      if (queue.length === 1) Promise.resolve().then(flush);
+    });
+  }
+
+  return { load };
+}
+
+// attachRestaurants adds the restaurant name to every order on the page.
+export async function attachRestaurants(orders: Order[], loader: Loader<Restaurant>): Promise<OrderView[]> {
+  const restaurants = await Promise.all(orders.map((o) => loader.load(o.restaurantId)));
+  return orders.map((order, i) => {
+    const restaurant = restaurants[i];
+    return { orderId: order.id, restaurantName: restaurant ? restaurant.name : "Unknown restaurant" };
+  });
+}
