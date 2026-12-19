@@ -1,0 +1,384 @@
+---METADATA---
+track: 7
+level: 10
+type: Fix Bug
+topic: Rate Limiting
+title: Fix Go Sliding Window Rate Limiter
+summary: A bank OTP service runs across four API servers, but a noisy caller blocks other users, blocked retries keep counting, and boundary buckets vanish early. Fix the Go sliding-window limiter.
+editableLanguage: go
+editableFiles: traffic_gate.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A bank app runs four API servers that send SMS login codes. All four servers share one rate-limit store so bots cannot flood a phone number with texts.
+- Right now, a blocked caller's retries still increment the counter, the oldest active bucket gets deleted one slice too early, and one noisy caller blocks every other user.
+- rate limiter = a guard that counts recent requests and blocks callers that pass their allowed limit.
+- sub-window = a smaller time slice inside the full window (for example, ten 1-second buckets in a 10-second window).
+- shared store = one central `KeyedLimiter` that all API servers call together.
+- mutex = a Go lock (`sync.Mutex`) that lets only one goroutine read or update the shared map at a time.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix `SubWindowCounter`, `CheckTrafficLimit`, and `KeyedLimiter` in `traffic_gate.go`.
+- The question `KeyedLimiter.Check` answers: across all API servers, how many codes has this phone key requested in the sliding window, and can this request proceed?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: `PruneExpired` deletes `key <= minKey`, `CheckTrafficLimit` records a hit even when rejected, invalid configs are not guarded, and `KeyedLimiter` shares one counter across all keys.
+- Expected: `PruneExpired` deletes only `key < minKey`, negative timestamps use floor division, rejected requests never increment the counter, invalid configs or blank keys return `Allowed: false` safely, and `KeyedLimiter` isolates keys.
+
+LEARN FIRST:
+- Floor division for negative numbers = in Go, `/` rounds toward zero (`-1500 / 1000 == -1`), not down (`-2`). When `nowMs < windowMs`, `nowMs - windowMs` is negative, so use a `floorDiv` helper for bucket keys.
+    package main
+
+    import "fmt"
+
+    func floorDiv(a, b int64) int64 {
+    	q := a / b
+    	if a%b != 0 && (a < 0) != (b < 0) {
+    		q--
+    	}
+    	return q
+    }
+
+    func main() {
+    	fmt.Println(-1500/1000, floorDiv(-1500, 1000)) // prints: -1 -2
+    }
+
+BUSINESS LOGIC:
+- `CheckTrafficLimit(counter, config, nowMs)` returns `GateDecision{Allowed: false, CurrentCount: 0, ResetMs: 0}` if `config.WindowMs <= 0`, `config.SubWindowMs <= 0`, or `config.MaxRequests <= 0`. Invalid config must never divide by zero.
+- `PruneExpired(nowMs, windowMs, subWindowMs)` computes `minKey = floorDiv(nowMs - windowMs, subWindowMs)` and deletes only buckets with `key < minKey`. Keeping `key == minKey` preserves the boundary slice that still overlaps the window.
+- `GetWindowCount(nowMs, windowMs, subWindowMs)` prunes expired buckets first, then sums buckets from `minKey` to `maxKey = floorDiv(nowMs, subWindowMs)` inclusive.
+- In `CheckTrafficLimit`, read `currentCount` first. If `currentCount >= config.MaxRequests`, return `Allowed: false` with `currentCount` and `config.WindowMs` without calling `RecordHit`. Blocked retries must not keep a caller locked out forever.
+- `KeyedLimiter.Check(key, config, nowMs)` rejects blank `key` (`strings.TrimSpace(key) == ""`) with `GateDecision{Allowed: false, CurrentCount: 0, ResetMs: 0}`.
+- `KeyedLimiter` keeps a separate `*SubWindowCounter` per `key` and guards its map and counters with `sync.Mutex`. Exhausting one key must never affect another key, even under concurrent goroutines.
+
+TARGET BOUNDARY:
+- Edit: `traffic_gate.go`, `SubWindowCounter` methods, `CheckTrafficLimit`, and `KeyedLimiter.Check`.
+- Reference: `clock.go` has `GateConfig`, `GateDecision`, and `runConcurrentChecks`. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- Total allowed hits for a key in any sliding window never exceed `config.MaxRequests`.
+- Rejected requests never increase `CurrentCount`.
+- One key hitting its limit never blocks another key.
+- Concurrent goroutines sharing one `KeyedLimiter` never race or exceed `config.MaxRequests`.
+- `nowMs` is always injected; never call `time.Now()`.
+
+HOW TO APPROACH THIS:
+1. Check `PruneExpired` first: compare `key <= minKey` against the boundary rule `key < minKey`, and check negative division with `floorDiv`.
+2. Check `CheckTrafficLimit`: validate `config`, then check `currentCount >= config.MaxRequests` before calling `RecordHit`.
+3. Check `KeyedLimiter.Check`: validate `key`, keep the `l.mu` lock, look up or create the per-key `*SubWindowCounter`, and call `CheckTrafficLimit`.
+4. Test concurrent callers with `runConcurrentChecks` to verify only `MaxRequests` pass.
+
+EDGE CASES & CONSTRAINTS:
+- First request -> `Allowed: true, CurrentCount: 1, ResetMs: 10000`.
+- 5 allowed requests then 2 blocked retries -> both blocked retries return `Allowed: false, CurrentCount: 5`.
+- Boundary bucket at `1000` (window 10000, sub 1000) -> still active at `nowMs = 11000`, pruned at `nowMs = 12000`.
+- Sliding transition: 3 hits at `5000` + 2 hits at `9000` (max 5) -> blocked at `12000`, allowed at `16000` with `CurrentCount: 3`.
+- Per-key isolation: `"bot"` blocked at 2, `"alice"` still gets `Allowed: true, CurrentCount: 1`.
+- Invalid config (`SubWindowMs: 0`) or blank key `"  "` -> `Allowed: false, CurrentCount: 0, ResetMs: 0`.
+- 10 concurrent goroutines for `"phone_1"` with `MaxRequests: 3` -> exactly 3 allowed.
+
+FINISH CHECKLIST:
+- `SubWindowCounter` prunes strictly `key < minKey` and sums `[minKey, maxKey]` using `floorDiv` (tests 1 to 4).
+- `CheckTrafficLimit` validates config and never records rejected hits (tests 1, 2, 7).
+- `KeyedLimiter.Check` isolates keys and is safe under `sync.Mutex` (tests 5, 6, 8).
+
+HINTS:
+- Hint 1: Look at `PruneExpired` and `CheckTrafficLimit` line by line: which bucket is deleted too early, and when is `RecordHit` called?
+- Hint 2: Look at `KeyedLimiter.Check`: it currently ignores `key` and uses one `shared` counter for every caller.
+- Hint 3: Guard `config` and `key` first, use `floorDiv` and keep the boundary bucket in `PruneExpired`, check the limit before calling `RecordHit`, and look up a per-key counter in `KeyedLimiter.Check`.
+
+---FILE: clock.go (readonly)---
+package main
+
+import "sync"
+
+type GateConfig struct {
+	WindowMs    int64 `json:"windowMs"`
+	SubWindowMs int64 `json:"subWindowMs"`
+	MaxRequests int   `json:"maxRequests"`
+}
+
+type GateDecision struct {
+	Allowed      bool  `json:"allowed"`
+	CurrentCount int   `json:"currentCount"`
+	ResetMs      int64 `json:"resetMs"`
+}
+
+// runConcurrentChecks launches n goroutines against one KeyedLimiter and counts allowed calls.
+func runConcurrentChecks(l *KeyedLimiter, key string, cfg GateConfig, nowMs int64, n int) int {
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	allowed := 0
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			d := l.Check(key, cfg, nowMs)
+			if d.Allowed {
+				mu.Lock()
+				allowed++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	return allowed
+}
+
+---FILE: traffic_gate.go---
+package main
+
+import (
+	"strings"
+	"sync"
+)
+
+type SubWindowCounter struct {
+	buckets map[int64]int
+}
+
+func NewSubWindowCounter() *SubWindowCounter {
+	return &SubWindowCounter{
+		buckets: make(map[int64]int),
+	}
+}
+
+func (c *SubWindowCounter) RecordHit(timestampMs, subWindowMs int64) {
+	if c.buckets == nil {
+		c.buckets = make(map[int64]int)
+	}
+	key := timestampMs / subWindowMs
+	c.buckets[key] = c.buckets[key] + 1
+}
+
+func (c *SubWindowCounter) PruneExpired(nowMs, windowMs, subWindowMs int64) {
+	if c.buckets == nil {
+		return
+	}
+	minTime := nowMs - windowMs
+	minKey := minTime / subWindowMs
+	for key := range c.buckets {
+		if key <= minKey {
+			delete(c.buckets, key)
+		}
+	}
+}
+
+func (c *SubWindowCounter) GetWindowCount(nowMs, windowMs, subWindowMs int64) int {
+	c.PruneExpired(nowMs, windowMs, subWindowMs)
+	if c.buckets == nil {
+		return 0
+	}
+	minTime := nowMs - windowMs
+	minKey := minTime / subWindowMs
+	maxKey := nowMs / subWindowMs
+
+	total := 0
+	for k := minKey; k <= maxKey; k++ {
+		total += c.buckets[k]
+	}
+	return total
+}
+
+func CheckTrafficLimit(
+	counter *SubWindowCounter,
+	config GateConfig,
+	nowMs int64,
+) GateDecision {
+	counter.RecordHit(nowMs, config.SubWindowMs)
+	currentCount := counter.GetWindowCount(nowMs, config.WindowMs, config.SubWindowMs)
+
+	if currentCount > config.MaxRequests {
+		return GateDecision{
+			Allowed:      false,
+			CurrentCount: currentCount,
+			ResetMs:      config.WindowMs,
+		}
+	}
+
+	return GateDecision{
+		Allowed:      true,
+		CurrentCount: currentCount,
+		ResetMs:      config.WindowMs,
+	}
+}
+
+type KeyedLimiter struct {
+	mu       sync.Mutex
+	counters map[string]*SubWindowCounter
+	shared   *SubWindowCounter
+}
+
+func NewKeyedLimiter() *KeyedLimiter {
+	return &KeyedLimiter{
+		counters: make(map[string]*SubWindowCounter),
+		shared:   NewSubWindowCounter(),
+	}
+}
+
+func (l *KeyedLimiter) Check(key string, config GateConfig, nowMs int64) GateDecision {
+	_ = strings.TrimSpace
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return CheckTrafficLimit(l.shared, config, nowMs)
+}
+
+---TESTS---
+Input: CheckTrafficLimit(NewSubWindowCounter(), GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 5}, 1000)
+Expected: {"allowed": true, "currentCount": 1, "resetMs": 10000}
+Description: First request within the window is allowed with currentCount 1
+
+Input: func() any { c := NewSubWindowCounter(); cfg := GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 5}; for i := 0; i < 5; i++ { CheckTrafficLimit(c, cfg, 1000) }; return []any{CheckTrafficLimit(c, cfg, 1000), CheckTrafficLimit(c, cfg, 1000)} }()
+Expected: [{"allowed": false, "currentCount": 5, "resetMs": 10000}, {"allowed": false, "currentCount": 5, "resetMs": 10000}]
+Description: Rejected retries above MaxRequests do not increment currentCount
+
+Input: func() any { c := NewSubWindowCounter(); cfg := GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 5}; for i := 0; i < 5; i++ { CheckTrafficLimit(c, cfg, 1000) }; return []any{CheckTrafficLimit(c, cfg, 11000).Allowed, CheckTrafficLimit(c, cfg, 12000)} }()
+Expected: [false, {"allowed": true, "currentCount": 1, "resetMs": 10000}]
+Description: Boundary bucket at 1000 stays active at 11000 and expires at 12000
+
+Input: func() any { c := NewSubWindowCounter(); cfg := GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 5}; for i := 0; i < 3; i++ { CheckTrafficLimit(c, cfg, 5000) }; for i := 0; i < 2; i++ { CheckTrafficLimit(c, cfg, 9000) }; return []any{CheckTrafficLimit(c, cfg, 12000), CheckTrafficLimit(c, cfg, 16000)} }()
+Expected: [{"allowed": false, "currentCount": 5, "resetMs": 10000}, {"allowed": true, "currentCount": 3, "resetMs": 10000}]
+Description: Sliding window carries recent sub-windows across boundaries and drops expired ones
+
+Input: func() any { l := NewKeyedLimiter(); cfg := GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 3}; d1 := l.Check("phone_1", cfg, 2000); d2 := l.Check("phone_1", cfg, 2500); d3 := l.Check("phone_1", cfg, 3000); d4 := l.Check("phone_1", cfg, 3500); return []any{d1.CurrentCount, d2.CurrentCount, d3.CurrentCount, d4} }()
+Expected: [1, 2, 3, {"allowed": false, "currentCount": 3, "resetMs": 10000}]
+Description: Shared KeyedLimiter across servers enforces combined per-key limit
+
+Input: func() any { l := NewKeyedLimiter(); cfg := GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 2}; l.Check("bot", cfg, 1000); l.Check("bot", cfg, 1000); return []any{l.Check("bot", cfg, 1000).Allowed, l.Check("alice", cfg, 1000)} }()
+Expected: [false, {"allowed": true, "currentCount": 1, "resetMs": 10000}]
+Description: Exhausting one key does not block another key in KeyedLimiter
+
+Input: func() any { l := NewKeyedLimiter(); return []any{CheckTrafficLimit(NewSubWindowCounter(), GateConfig{WindowMs: 10000, SubWindowMs: 0, MaxRequests: 5}, 1000), CheckTrafficLimit(NewSubWindowCounter(), GateConfig{WindowMs: 0, SubWindowMs: 1000, MaxRequests: 5}, 1000), CheckTrafficLimit(NewSubWindowCounter(), GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 0}, 1000), l.Check("  ", GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 5}, 1000)} }()
+Expected: [{"allowed": false, "currentCount": 0, "resetMs": 0}, {"allowed": false, "currentCount": 0, "resetMs": 0}, {"allowed": false, "currentCount": 0, "resetMs": 0}, {"allowed": false, "currentCount": 0, "resetMs": 0}]
+Description: Invalid config or blank key returns Allowed false without dividing by zero
+
+Input: runConcurrentChecks(NewKeyedLimiter(), "phone_9", GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 3}, 1000, 10)
+Expected: 3
+Description: Concurrent goroutines for the same key allow at most MaxRequests calls
+
+Input: func() any { c := NewSubWindowCounter(); c.RecordHit(-1500, 1000); c.RecordHit(-500, 1000); return c.GetWindowCount(500, 1000, 1000) }()
+Expected: 1
+Description: Negative timestamps use floor division so older sub-windows are pruned and recent ones remain
+
+---REFERENCE---
+package main
+
+import (
+	"strings"
+	"sync"
+)
+
+func floorDiv(a, b int64) int64 {
+	q := a / b
+	if a%b != 0 && (a < 0) != (b < 0) {
+		q--
+	}
+	return q
+}
+
+type SubWindowCounter struct {
+	buckets map[int64]int
+}
+
+func NewSubWindowCounter() *SubWindowCounter {
+	return &SubWindowCounter{
+		buckets: make(map[int64]int),
+	}
+}
+
+func (c *SubWindowCounter) RecordHit(timestampMs, subWindowMs int64) {
+	if subWindowMs <= 0 {
+		return
+	}
+	if c.buckets == nil {
+		c.buckets = make(map[int64]int)
+	}
+	key := floorDiv(timestampMs, subWindowMs)
+	c.buckets[key] = c.buckets[key] + 1
+}
+
+func (c *SubWindowCounter) PruneExpired(nowMs, windowMs, subWindowMs int64) {
+	if c.buckets == nil || subWindowMs <= 0 {
+		return
+	}
+	minKey := floorDiv(nowMs-windowMs, subWindowMs)
+	for key := range c.buckets {
+		if key < minKey {
+			delete(c.buckets, key)
+		}
+	}
+}
+
+func (c *SubWindowCounter) GetWindowCount(nowMs, windowMs, subWindowMs int64) int {
+	c.PruneExpired(nowMs, windowMs, subWindowMs)
+	if c.buckets == nil || subWindowMs <= 0 {
+		return 0
+	}
+	minKey := floorDiv(nowMs-windowMs, subWindowMs)
+	maxKey := floorDiv(nowMs, subWindowMs)
+
+	total := 0
+	for k := minKey; k <= maxKey; k++ {
+		total += c.buckets[k]
+	}
+	return total
+}
+
+func CheckTrafficLimit(
+	counter *SubWindowCounter,
+	config GateConfig,
+	nowMs int64,
+) GateDecision {
+	if counter == nil || config.WindowMs <= 0 || config.SubWindowMs <= 0 || config.MaxRequests <= 0 {
+		return GateDecision{Allowed: false, CurrentCount: 0, ResetMs: 0}
+	}
+
+	currentCount := counter.GetWindowCount(nowMs, config.WindowMs, config.SubWindowMs)
+	if currentCount >= config.MaxRequests {
+		return GateDecision{
+			Allowed:      false,
+			CurrentCount: currentCount,
+			ResetMs:      config.WindowMs,
+		}
+	}
+
+	counter.RecordHit(nowMs, config.SubWindowMs)
+	return GateDecision{
+		Allowed:      true,
+		CurrentCount: currentCount + 1,
+		ResetMs:      config.WindowMs,
+	}
+}
+
+type KeyedLimiter struct {
+	mu       sync.Mutex
+	counters map[string]*SubWindowCounter
+}
+
+func NewKeyedLimiter() *KeyedLimiter {
+	return &KeyedLimiter{
+		counters: make(map[string]*SubWindowCounter),
+	}
+}
+
+func (l *KeyedLimiter) Check(key string, config GateConfig, nowMs int64) GateDecision {
+	if strings.TrimSpace(key) == "" || config.WindowMs <= 0 || config.SubWindowMs <= 0 || config.MaxRequests <= 0 {
+		return GateDecision{Allowed: false, CurrentCount: 0, ResetMs: 0}
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.counters == nil {
+		l.counters = make(map[string]*SubWindowCounter)
+	}
+	c, ok := l.counters[key]
+	if !ok {
+		c = NewSubWindowCounter()
+		l.counters[key] = c
+	}
+	return CheckTrafficLimit(c, config, nowMs)
+}
