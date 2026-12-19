@@ -1,0 +1,235 @@
+---METADATA---
+track: 1
+level: 6
+type: Build Logic
+topic: Authorization
+title: Role Hierarchy and Route Access Guard
+summary: Build a role-based access guard for a school newspaper app so admins inherit lower permissions, unknown roles are denied, and writers can edit only their own drafts.
+editableLanguage: typescript
+editableFiles: src/route-guard.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A school newspaper app has three staff levels: viewers (students), editors (section leads), and admins (faculty advisors).
+- Today the route check is empty, so anyone can publish or delete articles, or nobody can get in at all.
+- A student should also be allowed to edit their own draft article, but only on routes that turn on the owner rule.
+- RBAC = role-based access control. What a user may do depends on the roles on their account.
+- permission = one action a user can do, like `read`, `write`, `delete`, or `publish`.
+- route = one page or action in the app, like "edit draft" or "publish front page".
+- role hierarchy = higher roles inherit every permission from lower roles (admin inherits editor, editor inherits viewer).
+- owner rule = a route setting (`allowOwner`) that lets the creator of a record access it even without the role permission.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Build `resolveUserPermissions`, `hasPermission`, and `evaluateRouteAccess` in `src/route-guard.ts`.
+- The question `evaluateRouteAccess` answers: should this request be allowed into this route, and if not, why was it blocked?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: `resolveUserPermissions` returns an empty set, `hasPermission` returns `false`, and `evaluateRouteAccess` always returns `unauthenticated`.
+- Expected: logged-out users get `unauthenticated`. Logged-in users get all direct and inherited permissions from their roles.
+- Expected: unknown roles grant zero permissions. The owner rule only applies when `policy.allowOwner` is `true`.
+
+LEARN FIRST:
+- Visited set = a `Set` that remembers which roles you already walked. It stops infinite loops if two roles ever point to each other.
+    const graph: Record<string, string[]> = { a: ["b"], b: ["a", "c"], c: [] };
+    function collectNodes(start: string): string[] {
+      const visited = new Set<string>();
+      const out: string[] = [];
+      function walk(node: string) {
+        if (visited.has(node)) return;
+        visited.add(node);
+        out.push(node);
+        for (const next of graph[node] ?? []) walk(next);
+      }
+      walk(start);
+      return out;
+    }
+    console.log(collectNodes("a").join(",")); // prints: a,b,c
+
+BUSINESS LOGIC:
+- Deny by default for logged-out users. A visitor with no identity must never reach any protected route. If `user` is `null` or `undefined`, return `{ allowed: false, reason: "unauthenticated" }` right away, even when `allowOwner` is `true` or no permission is required.
+- Admin inherits editor, and editor inherits viewer. So an `admin` has `delete`, `publish`, `write`, and `read`.
+- Unknown roles must never crash or grant access. If a role string is not in `ROLE_HIERARCHY`, skip it safely.
+- Apply the owner rule only when allowed. If `policy.allowOwner` is `true`, `resource` is present, and `resource.ownerId === user.id`, allow access.
+- When `policy.allowOwner` is `false` or omitted, owning the record does not bypass `requiredPermission`. A route like "publish front page" must still require the `publish` permission.
+- If `policy.requiredPermission` is set and the user lacks it, return `{ allowed: false, reason: "insufficient_permissions" }`.
+
+TARGET BOUNDARY:
+- Edit: `src/route-guard.ts`, functions `resolveUserPermissions`, `hasPermission`, and `evaluateRouteAccess` (keep `ROLE_HIERARCHY`).
+- Reference: `src/types.ts` has `Role`, `Permission`, `UserContext`, `ResourceContext`, `RoutePolicy`, and `AccessDecision`. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- An unauthenticated request is never allowed, under any policy.
+- An unknown or empty role list resolves to an empty permission set and never throws.
+- Role inheritance stops cleanly even if a future config introduces a cycle.
+- Owner bypass never runs when `policy.allowOwner` is false or missing.
+
+HOW TO APPROACH THIS:
+1. Start with `resolveUserPermissions`: create one set for permissions and one set for visited roles, then walk each role and its `inherits` list.
+2. Write `hasPermission` as a direct lookup in the resolved set.
+3. In `evaluateRouteAccess`, check authentication first, then the owner rule, then the required permission.
+4. Return `{ allowed: true }` only after all checks pass.
+
+EDGE CASES & CONSTRAINTS:
+- `user` is `null` or `undefined` -> `{ allowed: false, reason: "unauthenticated" }`.
+- `roles: ["admin"]`, `requiredPermission: "read"` -> `{ allowed: true }`.
+- `roles: ["viewer"]`, `requiredPermission: "write"`, `ownerId === user.id`, `allowOwner: true` -> `{ allowed: true }`.
+- `roles: ["viewer"]`, `requiredPermission: "write"`, `ownerId === user.id`, `allowOwner: false` -> `{ allowed: false, reason: "insufficient_permissions" }`.
+- `roles: ["guest" as Role]` or `roles: []` -> empty permission set, denied for any `requiredPermission`.
+- `roles: ["viewer", "editor"]` -> collects permissions from every role in the list.
+- `allowOwner: true` with `resource: null` -> owner bypass does not apply, falls back to `requiredPermission`.
+
+FINISH CHECKLIST:
+- `resolveUserPermissions(roles)` gathers direct and inherited permissions and skips unknown roles (tests 1, 5, 6, 7).
+- `hasPermission(userPermissions, required)` checks membership in the resolved set (test 6).
+- `evaluateRouteAccess(user, resource, policy)` enforces auth, owner rule, and permission checks (tests 1 to 7).
+
+HINTS:
+- Hint 1: Handle a missing user before anything else, so a logged-out request can never reach the owner or permission checks.
+- Hint 2: Inside `resolveUserPermissions`, skip a role if you already visited it or if it is missing from `ROLE_HIERARCHY`.
+- Hint 3: In `evaluateRouteAccess`, the order of checks is: user present -> owner bypass (only if `policy.allowOwner` and `resource`) -> `requiredPermission` check -> allow.
+
+---FILE: src/types.ts (readonly)---
+export type Role = 'admin' | 'editor' | 'viewer';
+export type Permission = 'read' | 'write' | 'delete' | 'publish';
+
+export interface UserContext {
+  id: string;
+  roles: Role[];
+}
+
+export interface ResourceContext {
+  ownerId: string;
+}
+
+export interface RoutePolicy {
+  requiredPermission?: Permission;
+  allowOwner?: boolean;
+}
+
+export type AccessDecision =
+  | { allowed: true }
+  | { allowed: false; reason: 'unauthenticated' | 'insufficient_permissions' };
+
+---FILE: src/route-guard.ts---
+import { Role, Permission, UserContext, ResourceContext, RoutePolicy, AccessDecision } from './types';
+
+export const ROLE_HIERARCHY: Record<Role, { permissions: Permission[]; inherits?: Role[] }> = {
+  viewer: { permissions: ['read'] },
+  editor: { permissions: ['write'], inherits: ['viewer'] },
+  admin: { permissions: ['delete', 'publish'], inherits: ['editor'] },
+};
+
+export function resolveUserPermissions(roles: Role[]): Set<Permission> {
+  // TODO: Walk each role and its inherited roles without revisiting roles.
+  return new Set();
+}
+
+export function hasPermission(userPermissions: Set<Permission>, required: Permission): boolean {
+  // TODO: Return true when required is in userPermissions.
+  return false;
+}
+
+export function evaluateRouteAccess(
+  user: UserContext | null | undefined,
+  resource: ResourceContext | null | undefined,
+  policy: RoutePolicy
+): AccessDecision {
+  // TODO: Enforce authentication, optional owner rule, and required permission.
+  return { allowed: false, reason: 'unauthenticated' };
+}
+
+---TESTS---
+Input: [evaluateRouteAccess({ id: "u1", roles: ["admin"] }, null, { requiredPermission: "read" }), evaluateRouteAccess({ id: "u1", roles: ["admin"] }, null, { requiredPermission: "publish" })]
+Expected: [{ "allowed": true }, { "allowed": true }]
+Description: Admin inherits viewer read permission and also holds publish permission
+
+Input: evaluateRouteAccess({ id: "u2", roles: ["viewer"] }, null, { requiredPermission: "write" })
+Expected: { "allowed": false, "reason": "insufficient_permissions" }
+Description: Viewer lacks write permission and is denied by default
+
+Input: [evaluateRouteAccess({ id: "u3", roles: ["viewer"] }, { ownerId: "u3" }, { requiredPermission: "write", allowOwner: true }), evaluateRouteAccess({ id: "u3", roles: ["viewer"] }, { ownerId: "u3" }, { requiredPermission: "write", allowOwner: false })]
+Expected: [{ "allowed": true }, { "allowed": false, "reason": "insufficient_permissions" }]
+Description: Owner rule allows the resource owner only when allowOwner is enabled
+
+Input: [evaluateRouteAccess(null, null, { requiredPermission: "read" }), evaluateRouteAccess(undefined, { ownerId: "u1" }, { allowOwner: true })]
+Expected: [{ "allowed": false, "reason": "unauthenticated" }, { "allowed": false, "reason": "unauthenticated" }]
+Description: Unauthenticated users are always denied with unauthenticated
+
+Input: [resolveUserPermissions(["unknown" as Role]).size, evaluateRouteAccess({ id: "u4", roles: ["unknown" as Role] }, null, { requiredPermission: "read" })]
+Expected: [0, { "allowed": false, "reason": "insufficient_permissions" }]
+Description: Unknown role grants no permissions and is denied without crashing
+
+Input: const perms = resolveUserPermissions(["editor"]); [hasPermission(perms, "read"), hasPermission(perms, "write"), hasPermission(perms, "delete"), hasPermission(perms, "publish")]
+Expected: [true, true, false, false]
+Description: Editor inherits read from viewer and has write, but not delete or publish
+
+Input: [resolveUserPermissions([]).size, evaluateRouteAccess({ id: "u5", roles: ["viewer", "editor"] }, null, { requiredPermission: "write" }), evaluateRouteAccess({ id: "u5", roles: ["viewer"] }, null, { requiredPermission: "write", allowOwner: true })]
+Expected: [0, { "allowed": true }, { "allowed": false, "reason": "insufficient_permissions" }]
+Description: Empty roles grant nothing, multiple roles combine permissions, and allowOwner with null resource falls back to permission check
+
+---REFERENCE---
+import { Role, Permission, UserContext, ResourceContext, RoutePolicy, AccessDecision } from './types';
+
+export const ROLE_HIERARCHY: Record<Role, { permissions: Permission[]; inherits?: Role[] }> = {
+  viewer: { permissions: ['read'] },
+  editor: { permissions: ['write'], inherits: ['viewer'] },
+  admin: { permissions: ['delete', 'publish'], inherits: ['editor'] },
+};
+
+export function resolveUserPermissions(roles: Role[]): Set<Permission> {
+  const permissions = new Set<Permission>();
+  const visitedRoles = new Set<Role>();
+
+  function collect(role: Role): void {
+    if (visitedRoles.has(role)) return;
+    visitedRoles.add(role);
+
+    const config = ROLE_HIERARCHY[role];
+    if (!config) return;
+
+    for (const p of config.permissions) {
+      permissions.add(p);
+    }
+    if (config.inherits) {
+      for (const parent of config.inherits) {
+        collect(parent);
+      }
+    }
+  }
+
+  for (const r of roles) {
+    collect(r);
+  }
+
+  return permissions;
+}
+
+export function hasPermission(userPermissions: Set<Permission>, required: Permission): boolean {
+  return userPermissions.has(required);
+}
+
+export function evaluateRouteAccess(
+  user: UserContext | null | undefined,
+  resource: ResourceContext | null | undefined,
+  policy: RoutePolicy
+): AccessDecision {
+  if (!user) {
+    return { allowed: false, reason: 'unauthenticated' };
+  }
+
+  if (policy.allowOwner && resource && resource.ownerId === user.id) {
+    return { allowed: true };
+  }
+
+  if (policy.requiredPermission) {
+    const permissions = resolveUserPermissions(user.roles);
+    if (!hasPermission(permissions, policy.requiredPermission)) {
+      return { allowed: false, reason: 'insufficient_permissions' };
+    }
+  }
+
+  return { allowed: true };
+}
