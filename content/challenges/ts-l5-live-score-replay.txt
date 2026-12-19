@@ -1,0 +1,183 @@
+---METADATA---
+track: 8
+level: 5
+type: Build Logic
+topic: Real-time
+title: Replay Missed Live Score Updates
+summary: A live football app loses goals when fans go through a tunnel. Build a fixed-size event buffer that replays missed updates or asks the phone to reload.
+editableLanguage: typescript
+editableFiles: src/replay.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- Fans watch a live football match feed on their phone. When a fan rides through a subway tunnel, the connection drops for 20 seconds.
+- When the phone reconnects, it sends the last event id it saw. If the server replays only the missed goals and cards, the feed stays smooth.
+- If the server kept every event forever, memory would grow without limit. So the server keeps only the last N events in a fixed-size ring buffer.
+- reconnect = the phone comes back online after losing its network connection.
+- event id = a whole number (1, 2, 3...) that marks the exact order of each score update.
+- head = the array index where the next new event will be written.
+- ring buffer = a fixed-size list that overwrites the oldest item when full.
+- Last-Event-ID = the id of the newest event the phone already received before disconnecting.
+- resync = telling the phone to reload the full match state because replay cannot bridge the gap.
+
+GOAL:
+- Build createScoreBuffer. It stores the newest events up to capacity and answers one question on reconnect: which events did this fan miss, or must the phone resync?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: push returns a dummy event and replayAfter always asks for a resync, so fans never catch up smoothly.
+- Expected: push assigns increasing ids starting at 1 and overwrites the oldest slot when full. replayAfter returns missed events in order, or resync when it cannot bridge the gap.
+
+LEARN FIRST:
+- Discriminated union = one type with a few shapes. A shared "kind" field tells TypeScript which fields exist on each branch.
+    type SyncReply =
+      | { kind: "ok"; items: string[] }
+      | { kind: "reset" };
+    function describe(reply: SyncReply): string {
+      if (reply.kind === "reset") return "reload all";
+      return "got " + reply.items.length;
+    }
+    console.log(describe({ kind: "ok", items: ["a", "b"] })); // prints: got 2
+    console.log(describe({ kind: "reset" })); // prints: reload all
+- Ring buffer wrap-around = when head reaches the end of a fixed array, modulo ("%") wraps it back to 0. modulo = the remainder after division. To read oldest to newest, start at "(head - count + cap) % cap".
+    const cap = 3;
+    const slots = ["D", "B", "C"];
+    const head = 1;
+    const count = 3;
+    const start = (head - count + cap) % cap;
+    const order: string[] = [];
+    for (let i = 0; i < count; i++) {
+      order.push(slots[(start + i) % cap]);
+    }
+    console.log(order.join(",")); // prints: B,C,D
+
+BUSINESS LOGIC:
+- Each pushed event gets the next whole number id starting at 1. Increasing ids let the phone and server agree on exact event order.
+- The buffer holds at most capacity events. Once full, each new event overwrites the oldest one so memory stays bounded.
+- If lastEventId is still in the buffer, return every event after it in oldest-to-newest order so the feed catches up. If lastEventId equals the newest id, return an empty events array because nothing was missed.
+- If lastEventId was already overwritten (too old), return { kind: "resync" }. Skipping missed goals would leave the fan with a wrong score.
+- If the buffer is empty, or lastEventId is 0 or less, not a whole number, or larger than the newest id, return { kind: "resync" }. A server restart or bad id means we cannot prove nothing was missed.
+
+WHERE TO WORK:
+- Edit: src/replay.ts, function createScoreBuffer (with push and replayAfter).
+- Reference: src/types.ts has ScoreEvent, ReplayResult, and ScoreBuffer. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Track the fixed array of slots, the write index head, the item count, and the next id.
+2. In push, write to slots[head], move head forward with wrap-around, and grow count up to capacity.
+3. In replayAfter, reject empty buffers and invalid ids before reading any slots.
+4. Walk the stored items from oldest to newest, find lastEventId, and return everything after it or resync.
+
+EDGE CASES TO WATCH:
+- Empty buffer -> { kind: "resync" }.
+- lastEventId equals the newest event id -> { kind: "replay", events: [] }.
+- lastEventId equals the oldest event still in the buffer -> replay all newer events in order.
+- lastEventId was overwritten by newer events -> { kind: "resync" }.
+- lastEventId is 0, -1, 1.5, or larger than the newest id -> { kind: "resync" }.
+
+FINISH CHECKLIST:
+- push(minute, text) assigns ids 1, 2, 3... and overwrites the oldest slot when full (tests 1 to 5).
+- replayAfter(lastEventId) returns { kind: "replay", events } in order for valid ids (tests 1, 2).
+- replayAfter returns { kind: "resync" } for overwritten, future, invalid, or empty-buffer cases (tests 3, 4, 5).
+
+HINTS:
+- Hint 1: Keep four local variables inside createScoreBuffer: the fixed slots array, head, count, and nextId.
+- Hint 2: When the buffer wraps, the oldest item sits count steps behind head. Add capacity before using "%" so the index never goes negative.
+- Hint 3: In replayAfter, reject empty buffers and non-positive or non-integer ids first. Walk count slots from the oldest index to build the ordered list, find lastEventId, and return everything after it.
+
+---FILE: src/types.ts (readonly)---
+export interface ScoreEvent {
+  id: number;
+  minute: number;
+  text: string;
+}
+
+export type ReplayResult =
+  | { kind: "replay"; events: ScoreEvent[] }
+  | { kind: "resync" };
+
+export interface ScoreBuffer {
+  push: (minute: number, text: string) => ScoreEvent;
+  replayAfter: (lastEventId: number) => ReplayResult;
+}
+
+---FILE: src/replay.ts---
+import type { ReplayResult, ScoreBuffer, ScoreEvent } from "./types";
+
+export function createScoreBuffer(capacity: number): ScoreBuffer {
+  // TODO: store up to capacity events in a ring buffer and replay missed ones.
+  function push(minute: number, text: string): ScoreEvent {
+    return { id: 0, minute, text };
+  }
+
+  function replayAfter(_lastEventId: number): ReplayResult {
+    return { kind: "resync" };
+  }
+
+  return { push, replayAfter };
+}
+
+---TESTS---
+Input: const b = createScoreBuffer(4); b.push(12, "Kickoff"); b.push(24, "Goal Home"); b.push(41, "Yellow Card"); b.replayAfter(1)
+Expected: { "kind": "replay", "events": [{ "id": 2, "minute": 24, "text": "Goal Home" }, { "id": 3, "minute": 41, "text": "Yellow Card" }] }
+Description: Replays missed events in order after lastEventId when buffer has not wrapped
+
+Input: const b = createScoreBuffer(3); b.push(5, "A"); b.push(10, "B"); b.push(15, "C"); b.push(20, "D"); b.push(25, "E"); [b.replayAfter(3), b.replayAfter(5)]
+Expected: [{ "kind": "replay", "events": [{ "id": 4, "minute": 20, "text": "D" }, { "id": 5, "minute": 25, "text": "E" }] }, { "kind": "replay", "events": [] }]
+Description: After wrap-around, oldest kept id replays newer events and newest id replays an empty list
+
+Input: const b = createScoreBuffer(3); b.push(5, "A"); b.push(10, "B"); b.push(15, "C"); b.push(20, "D"); [b.replayAfter(1), b.replayAfter(2)]
+Expected: [{ "kind": "resync" }, { "kind": "replay", "events": [{ "id": 3, "minute": 15, "text": "C" }, { "id": 4, "minute": 20, "text": "D" }] }]
+Description: Overwritten id 1 returns resync while oldest kept id 2 replays newer events
+
+Input: const b = createScoreBuffer(3); b.push(5, "A"); b.push(10, "B"); [b.replayAfter(1), b.replayAfter(99), b.replayAfter(0), b.replayAfter(-1), b.replayAfter(1.5)]
+Expected: [{ "kind": "replay", "events": [{ "id": 2, "minute": 10, "text": "B" }] }, { "kind": "resync" }, { "kind": "resync" }, { "kind": "resync" }, { "kind": "resync" }]
+Description: Valid id replays missed event while future, zero, negative, and non-integer ids return resync
+
+Input: const b = createScoreBuffer(3); b.replayAfter(1)
+Expected: { "kind": "resync" }
+Description: Empty buffer returns resync
+
+---REFERENCE---
+import type { ReplayResult, ScoreBuffer, ScoreEvent } from "./types";
+
+export function createScoreBuffer(capacity: number): ScoreBuffer {
+  const size = Math.max(1, capacity);
+  const slots: (ScoreEvent | undefined)[] = new Array(size).fill(undefined);
+  let head = 0;
+  let count = 0;
+  let nextId = 1;
+
+  function push(minute: number, text: string): ScoreEvent {
+    const event: ScoreEvent = { id: nextId++, minute, text };
+    slots[head] = event;
+    head = (head + 1) % size;
+    if (count < size) {
+      count++;
+    }
+    return event;
+  }
+
+  function replayAfter(lastEventId: number): ReplayResult {
+    if (count === 0 || !Number.isInteger(lastEventId) || lastEventId < 1) {
+      return { kind: "resync" };
+    }
+    const start = (head - count + size) % size;
+    const ordered: ScoreEvent[] = [];
+    for (let i = 0; i < count; i++) {
+      const item = slots[(start + i) % size];
+      if (item) {
+        ordered.push(item);
+      }
+    }
+    const idx = ordered.findIndex((e) => e.id === lastEventId);
+    if (idx === -1) {
+      return { kind: "resync" };
+    }
+    return { kind: "replay", events: ordered.slice(idx + 1) };
+  }
+
+  return { push, replayAfter };
+}
