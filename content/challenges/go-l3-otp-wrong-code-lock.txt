@@ -1,0 +1,348 @@
+---METADATA---
+track: 1
+level: 3
+type: Fix Bug
+topic: Verification
+title: Fix the SMS Code Lock in Go
+summary: A bank app should lock SMS login for 15 minutes after 5 wrong codes, but the lock never happens and used codes still work. Fix the Go service so guesses are counted and remembered.
+editableLanguage: go
+editableFiles: otp.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A bank app logs customers in with a 6-digit code sent by SMS. The server keeps a small record per phone number.
+- A security test found two holes. A script guessed codes for an hour and was never stopped. A code that already logged in worked a second time.
+- lock = for 15 minutes this phone gets no new code and no guess is checked.
+- cooldown = the 60 seconds a user must wait between two SMS codes.
+- wrong streak = how many wrong codes in a row this phone has sent since its last good login.
+
+GOAL:
+- Fix Send and Check in otp.go so wrong guesses are really counted, 5 in a row lock the phone, and a good code works only once.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Check answers "wrong" forever and never locks. A correct code can log in again and again.
+- Current: even after you fix the counting, asking for a new SMS wipes the wrong streak.
+- Expected: the 5th wrong code in a row returns ErrLocked and locks the phone for 15 minutes. A new SMS does not reset the streak.
+- Expected: a correct code returns nil once. After that, Check returns ErrNoCode until a new code is sent.
+
+LEARN FIRST:
+- Map values are copies = "v := m[key]" gives you a copy of the struct. Changing v does not change the map until you write it back.
+- Map of pointers = map[string]*cup. Now v points at the same struct the map holds, so a change through v is seen in the map.
+    package main
+
+    import "fmt"
+
+    type cup struct{ coffees int }
+
+    func main() {
+        cards := map[string]cup{"ana": {coffees: 2}}
+        c := cards["ana"]
+        c.coffees++
+        fmt.Println(cards["ana"].coffees) // prints: 2
+
+        cards["ana"] = c
+        fmt.Println(cards["ana"].coffees) // prints: 3
+
+        shared := map[string]*cup{"ben": {coffees: 1}}
+        p := shared["ben"]
+        p.coffees++
+        fmt.Println(shared["ben"].coffees) // prints: 2
+    }
+
+BUSINESS LOGIC:
+- Every wrong code adds 1 to the wrong streak, and the new number must be saved. A count that is never saved is no limit at all.
+- The 5th wrong code in a row returns ErrLocked and sets a lock that ends 15 minutes later. Five guesses out of 1,000,000 codes gives a thief almost no chance.
+- While locked, Send and Check both return ErrLocked. Exactly at the end time the lock is over.
+- A new SMS must keep the wrong streak. If resend wiped it, a script could guess 4 times, ask for a new code, and repeat forever.
+- When the lock starts, the streak goes back to 0 and the code is thrown away. After the lock the user starts clean with a new SMS.
+- A correct code resets the streak and is used up. An old SMS on a lost phone must not log anyone in again.
+- Any input that is not the code counts as wrong, even an empty string. Do not give guessers a free way to probe.
+- Codes are compared with subtle.ConstantTimeCompare. It takes the same time for a near miss and a far miss, so timing tells a guesser nothing. Keep it.
+
+WHERE TO WORK:
+- Edit: otp.go, methods Send and Check. You may change the map type if you prefer pointers.
+- Reference: support.go has the error values, CooldownError, a fake clock and test helpers. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Run test 3 in your head. After the first wrong guess, what is s.phones[phone].wrong? Why?
+2. Find every place where Check changes the record. Ask of each one: is this change ever stored?
+3. Pick one fix for the copy problem and use it in every branch, so you do not miss one.
+4. Then read Send as an attacker. Which line gives a guesser a fresh start for free?
+
+EDGE CASES TO WATCH:
+- Send, then Check with the right code -> nil. Check again -> ErrNoCode.
+- 5 wrong codes in a row -> wrong, wrong, wrong, wrong, locked. Then the right code -> locked.
+- 4 wrong codes, wait 60 seconds, Send a new code, 1 wrong code -> locked.
+- Lock started at time 0 -> Send at 14:59 is ErrLocked, Send at exactly 15:00 works.
+- Send twice 59 seconds apart -> CooldownError with 1 second left.
+- Check("") on a live code -> ErrWrongCode, and it counts.
+- Check on a phone that never got a code -> ErrNoCode.
+
+FINISH CHECKLIST:
+- Check(phone, input) saves every change: the streak, the lock, and the used-up code (tests 1, 3, 4, 5).
+- Send(phone, code) keeps the wrong streak when it stores a new code (test 4).
+- The cooldown already works. Keep it working (test 2).
+
+HINTS:
+- Hint 1: Check reads the record into st. Follow st to the end of each branch. Does it ever go back into s.phones?
+- Hint 2: There are two ways to fix it: write the struct back into the map, or store pointers in the map. Either way, every branch that changes the record must reach the map.
+- Hint 3: Fix Check first and run test 3. Then look at the line in Send that touches the streak, and ask whether a new SMS should change it.
+
+---FILE: support.go (readonly)---
+package main
+
+import (
+	"errors"
+	"fmt"
+	"time"
+)
+
+var (
+	ErrNoCode    = errors.New("no live code for this phone")
+	ErrWrongCode = errors.New("wrong code")
+	ErrLocked    = errors.New("too many wrong codes, try again later")
+)
+
+// CooldownError says how long the user must wait before a new SMS.
+type CooldownError struct {
+	Wait time.Duration
+}
+
+func (e *CooldownError) Error() string {
+	return fmt.Sprintf("wait %s before asking for a new code", e.Wait)
+}
+
+// fakeClock is a clock the tests move by hand.
+type fakeClock struct{ t time.Time }
+
+func newClock() *fakeClock {
+	return &fakeClock{t: time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)}
+}
+
+func (c *fakeClock) Now() time.Time { return c.t }
+
+func (c *fakeClock) Advance(sec int) { c.t = c.t.Add(time.Duration(sec) * time.Second) }
+
+// Test helpers.
+
+// result turns an error into a short word, so tests are easy to read.
+func result(err error) string {
+	var cd *CooldownError
+	switch {
+	case err == nil:
+		return "ok"
+	case errors.Is(err, ErrWrongCode):
+		return "wrong"
+	case errors.Is(err, ErrLocked):
+		return "locked"
+	case errors.Is(err, ErrNoCode):
+		return "no_code"
+	case errors.As(err, &cd):
+		return fmt.Sprintf("wait %ds", int(cd.Wait/time.Second))
+	}
+	return err.Error()
+}
+
+// guesses sends each input to Check in order and collects the results.
+func guesses(s *OTPService, phone string, inputs ...string) []string {
+	out := []string{}
+	for _, in := range inputs {
+		out = append(out, result(s.Check(phone, in)))
+	}
+	return out
+}
+
+---FILE: otp.go---
+package main
+
+import (
+	"crypto/subtle"
+	"sync"
+	"time"
+)
+
+const (
+	resendCooldown = 60 * time.Second
+	maxWrong       = 5
+	lockTime       = 15 * time.Minute
+)
+
+// phoneState is what the server remembers about one phone number.
+type phoneState struct {
+	code        string // "" means no live code
+	sentAt      time.Time
+	wrong       int // wrong codes in a row since the last good login
+	lockedUntil time.Time
+}
+
+// OTPService stores SMS login codes. Sending the SMS itself happens elsewhere.
+type OTPService struct {
+	mu     sync.Mutex
+	now    func() time.Time
+	phones map[string]phoneState
+}
+
+func NewOTPService(now func() time.Time) *OTPService {
+	return &OTPService{now: now, phones: map[string]phoneState{}}
+}
+
+// Send stores a new code for phone, unless the phone is locked or must wait.
+func (s *OTPService) Send(phone, code string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	st := s.phones[phone]
+	if now.Before(st.lockedUntil) {
+		return ErrLocked
+	}
+	if !st.sentAt.IsZero() {
+		if wait := st.sentAt.Add(resendCooldown).Sub(now); wait > 0 {
+			return &CooldownError{Wait: wait}
+		}
+	}
+	st.code = code
+	st.sentAt = now
+	st.wrong = 0
+	s.phones[phone] = st
+	return nil
+}
+
+// Check judges one code typed on the login screen.
+func (s *OTPService) Check(phone, input string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	st := s.phones[phone]
+	if now.Before(st.lockedUntil) {
+		return ErrLocked
+	}
+	if st.code == "" {
+		return ErrNoCode
+	}
+	if subtle.ConstantTimeCompare([]byte(st.code), []byte(input)) == 1 {
+		st.code = ""
+		st.wrong = 0
+		return nil
+	}
+	st.wrong++
+	if st.wrong >= maxWrong {
+		st.code = ""
+		st.wrong = 0
+		st.lockedUntil = now.Add(lockTime)
+		return ErrLocked
+	}
+	return ErrWrongCode
+}
+
+---TESTS---
+Input: func() any { s := NewOTPService(newClock().Now); first := result(s.Send("+15550001", "482913")); return []any{first, guesses(s, "+15550001", "482913", "482913"), guesses(s, "+15550999", "482913")} }()
+Expected: ["ok", ["ok", "no_code"], ["no_code"]]
+Description: A correct code logs in once, the same code fails the second time, and an unknown phone has no code
+
+Input: func() any { c := newClock(); s := NewOTPService(c.Now); a := result(s.Send("+15550001", "482913")); c.Advance(59); b := result(s.Send("+15550001", "111111")); c.Advance(1); d := result(s.Send("+15550001", "111111")); return []any{a, b, d} }()
+Expected: ["ok", "wait 1s", "ok"]
+Description: Cooldown boundary: a resend at 59 seconds must wait 1 second, at exactly 60 seconds it works
+
+Input: func() any { s := NewOTPService(newClock().Now); _ = s.Send("+15550001", "482913"); return guesses(s, "+15550001", "", "000000", "111111", "222222", "333333", "482913") }()
+Expected: ["wrong", "wrong", "wrong", "wrong", "locked", "locked"]
+Description: Five wrong codes in a row lock the phone, and then even the right code is refused
+
+Input: func() any { c := newClock(); s := NewOTPService(c.Now); _ = s.Send("+15550001", "482913"); first := guesses(s, "+15550001", "000000", "111111", "222222", "333333"); c.Advance(60); sent := result(s.Send("+15550001", "777777")); return []any{first, sent, guesses(s, "+15550001", "444444")} }()
+Expected: [["wrong", "wrong", "wrong", "wrong"], "ok", ["locked"]]
+Description: The trap: asking for a new SMS does not reset the wrong streak, so the 5th wrong code still locks
+
+Input: func() any { c := newClock(); s := NewOTPService(c.Now); _ = s.Send("+15550001", "482913"); _ = guesses(s, "+15550001", "1", "2", "3", "4", "5"); c.Advance(15*60 - 1); early := result(s.Send("+15550001", "555555")); c.Advance(1); late := result(s.Send("+15550001", "555555")); return []any{early, late, guesses(s, "+15550001", "555555")} }()
+Expected: ["locked", "ok", ["ok"]]
+Description: Lock boundary: one second before 15 minutes the phone is still locked, at exactly 15 minutes a new code works
+
+---REFERENCE---
+package main
+
+import (
+	"crypto/subtle"
+	"sync"
+	"time"
+)
+
+const (
+	resendCooldown = 60 * time.Second
+	maxWrong       = 5
+	lockTime       = 15 * time.Minute
+)
+
+// phoneState is what the server remembers about one phone number.
+type phoneState struct {
+	code        string // "" means no live code
+	sentAt      time.Time
+	wrong       int // wrong codes in a row since the last good login
+	lockedUntil time.Time
+}
+
+// OTPService stores SMS login codes. Sending the SMS itself happens elsewhere.
+// The map holds pointers, so a change made through st is a change to the stored record.
+type OTPService struct {
+	mu     sync.Mutex
+	now    func() time.Time
+	phones map[string]*phoneState
+}
+
+func NewOTPService(now func() time.Time) *OTPService {
+	return &OTPService{now: now, phones: map[string]*phoneState{}}
+}
+
+// Send stores a new code for phone, unless the phone is locked or must wait.
+func (s *OTPService) Send(phone, code string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	st, ok := s.phones[phone]
+	if !ok {
+		st = &phoneState{}
+		s.phones[phone] = st
+	}
+	if now.Before(st.lockedUntil) {
+		return ErrLocked
+	}
+	if !st.sentAt.IsZero() {
+		if wait := st.sentAt.Add(resendCooldown).Sub(now); wait > 0 {
+			return &CooldownError{Wait: wait}
+		}
+	}
+	// The wrong streak stays: a new SMS must not give a guesser fresh tries.
+	st.code = code
+	st.sentAt = now
+	return nil
+}
+
+// Check judges one code typed on the login screen.
+func (s *OTPService) Check(phone, input string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	st, ok := s.phones[phone]
+	if !ok {
+		return ErrNoCode
+	}
+	if now.Before(st.lockedUntil) {
+		return ErrLocked
+	}
+	if st.code == "" {
+		return ErrNoCode
+	}
+	if subtle.ConstantTimeCompare([]byte(st.code), []byte(input)) == 1 {
+		st.code = ""
+		st.wrong = 0
+		return nil
+	}
+	st.wrong++
+	if st.wrong >= maxWrong {
+		st.code = ""
+		st.wrong = 0
+		st.lockedUntil = now.Add(lockTime)
+		return ErrLocked
+	}
+	return ErrWrongCode
+}
