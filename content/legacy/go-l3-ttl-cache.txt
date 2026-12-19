@@ -1,0 +1,193 @@
+---METADATA---
+track: 6
+level: 3
+type: Build Logic
+topic: Caching
+title: Build an In-Memory TTL Cache in Go
+summary: Implement Set, Get, and Size on a Go MemoryCache struct with millisecond expiry, lazy deletion on read, and an injected clock.
+editableLanguage: go
+editableFiles: solution.go
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A bus timetable service caches route arrival times in memory to keep responses fast during rush hour.
+- If expired entries stay in the cache, riders see old departure times and miss their bus.
+- TTL (time-to-live) = how many milliseconds an entry is allowed to stay fresh before it expires.
+- lazy eviction = deleting an expired entry when Get or Size inspects it, instead of running a background goroutine.
+
+GOAL:
+- Write Set, Get, and Size on MemoryCache.
+- Together they answer: is this key still fresh at nowMs, and how many fresh entries remain?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Set does nothing, Get always returns "", false, and Size always returns 0.
+- Expected: Set saves a value with its expiry time. Get returns (value, true) while fresh, or deletes it and returns ("", false) once expired. Size deletes expired items and counts fresh ones.
+
+LEARN FIRST:
+- Deleting from a Go map = delete(m, key) removes a key, and it is safe to call inside a for range loop over that map.
+    package main
+
+    import "fmt"
+
+    func main() {
+        scores := map[string]int{"a": 10, "b": 2}
+        for k, v := range scores {
+            if v < 5 {
+                delete(scores, k)
+            }
+        }
+        fmt.Println(len(scores)) // prints: 1
+    }
+- Comma-ok lookup = "val, ok := m[key]" tells you if the key was present, even when the stored value is an empty string.
+
+BUSINESS LOGIC:
+- An entry set at nowMs with ttlMs expires at nowMs + ttlMs. If ttlMs is 0 or less, delete any existing key and do not store it so stale values are never served.
+- At the exact expiry moment (nowMs >= expiresAt), the entry is expired. Serving at the exact boundary creates off-by-one stale reads.
+- Delete expired keys during Get and Size so dead keys do not waste memory.
+- Overwriting an existing key replaces both its value and its expiry time.
+
+WHERE TO WORK:
+- Edit: solution.go, methods Set, Get, and Size on MemoryCache.
+- Reference: cacheEntry and NewMemoryCache are in the same file. Keep all exported names and signatures unchanged.
+
+HOW TO APPROACH THIS:
+1. In Set, handle non-positive ttlMs by deleting any existing key, otherwise store the value with its expiry timestamp.
+2. In Get, use comma-ok to check if the key exists, then compare nowMs against expiresAt. Delete and return "", false if expired.
+3. In Size, range over c.store, delete expired keys, and count the fresh ones.
+
+EDGE CASES TO WATCH:
+- Key read before expiry (nowMs < expiresAt) -> returns (value, true).
+- Key read at exact boundary (nowMs == expiresAt) -> returns ("", false) and deletes the entry.
+- Non-existent key -> returns ("", false).
+- Overwriting a key -> refreshes both value and expiresAt.
+- ttlMs <= 0 -> deletes any prior entry and Get returns ("", false).
+
+FINISH CHECKLIST:
+- Set and Get return fresh entries and reject expired ones, including at the exact boundary (tests 1 and 2).
+- Missing keys return false and overwrites refresh the TTL (test 3).
+- Size counts only fresh entries and removes expired ones (test 4).
+- Non-positive ttlMs never leaves stale data behind (test 4 and 5).
+- Storing an empty string with a positive TTL still returns true (test 5).
+
+HINTS:
+- Hint 1: Guard against a nil map before reading or writing, and handle non-positive TTLs by removing any old entry.
+- Hint 2: In Get, check whether the key exists first, then compare nowMs to its expiry time and delete it if expired.
+- Hint 3: In Size, range over the map, delete any entry whose expiry time has been reached at nowMs, and count the rest.
+
+---FILE: solution.go---
+package main
+
+type cacheEntry struct {
+	value     string
+	expiresAt int64
+}
+
+type MemoryCache struct {
+	store map[string]cacheEntry
+}
+
+func NewMemoryCache() *MemoryCache {
+	return &MemoryCache{
+		store: make(map[string]cacheEntry),
+	}
+}
+
+func (c *MemoryCache) Set(key, value string, ttlMs, nowMs int64) {
+	// TODO: store value with expiration
+}
+
+func (c *MemoryCache) Get(key string, nowMs int64) (string, bool) {
+	// TODO: return value if unexpired, or empty string and false if expired
+	return "", false
+}
+
+func (c *MemoryCache) Size(nowMs int64) int {
+	// TODO: return count of currently valid entries
+	return 0
+}
+
+---TESTS---
+Input: func() any { c := NewMemoryCache(); c.Set("route:42", "3m", 1000, 100); val, ok := c.Get("route:42", 500); return []any{val, ok} }()
+Expected: ["3m", true]
+Description: Retrieving a key before TTL expiration returns the stored value and true
+
+Input: func() any { c := NewMemoryCache(); c.Set("route:42", "3m", 1000, 100); v1, ok1 := c.Get("route:42", 1100); v2, ok2 := c.Get("route:42", 1200); return []any{v1, ok1, v2, ok2} }()
+Expected: ["", false, "", false]
+Description: Key is expired at the exact boundary (nowMs == expiresAt) and after expiry
+
+Input: func() any { c := NewMemoryCache(); c.Set("a", "old", 500, 0); c.Set("a", "new", 500, 400); vMiss, okMiss := c.Get("missing", 450); vHit, okHit := c.Get("a", 600); return []any{vMiss, okMiss, vHit, okHit} }()
+Expected: ["", false, "new", true]
+Description: Missing keys return empty string and false, and overwriting refreshes the TTL
+
+Input: func() any { c := NewMemoryCache(); c.Set("a", "1", 500, 0); c.Set("b", "2", 2000, 0); c.Set("c", "3", 0, 100); s := c.Size(1000); _, okA := c.Get("a", 500); _, okC := c.Get("c", 100); return []any{s, okA, okC} }()
+Expected: [1, false, false]
+Description: Size counts only non-expired entries, removes expired ones, and zero TTL expires immediately
+
+Input: func() any { c := NewMemoryCache(); c.Set("empty", "", 1000, 0); c.Set("neg", "old", 500, 0); c.Set("neg", "new", -50, 100); vEmpty, okEmpty := c.Get("empty", 500); vNeg, okNeg := c.Get("neg", 100); return []any{vEmpty, okEmpty, vNeg, okNeg} }()
+Expected: ["", true, "", false]
+Description: Empty string values still return true while fresh, and negative TTL expires immediately
+
+---REFERENCE---
+package main
+
+type cacheEntry struct {
+	value     string
+	expiresAt int64
+}
+
+type MemoryCache struct {
+	store map[string]cacheEntry
+}
+
+func NewMemoryCache() *MemoryCache {
+	return &MemoryCache{
+		store: make(map[string]cacheEntry),
+	}
+}
+
+func (c *MemoryCache) Set(key, value string, ttlMs, nowMs int64) {
+	if c.store == nil {
+		c.store = make(map[string]cacheEntry)
+	}
+	if ttlMs <= 0 {
+		delete(c.store, key)
+		return
+	}
+	c.store[key] = cacheEntry{
+		value:     value,
+		expiresAt: nowMs + ttlMs,
+	}
+}
+
+func (c *MemoryCache) Get(key string, nowMs int64) (string, bool) {
+	if c.store == nil {
+		return "", false
+	}
+	entry, exists := c.store[key]
+	if !exists {
+		return "", false
+	}
+	if nowMs >= entry.expiresAt {
+		delete(c.store, key)
+		return "", false
+	}
+	return entry.value, true
+}
+
+func (c *MemoryCache) Size(nowMs int64) int {
+	if c.store == nil {
+		return 0
+	}
+	count := 0
+	for k, entry := range c.store {
+		if nowMs < entry.expiresAt {
+			count++
+		} else {
+			delete(c.store, k)
+		}
+	}
+	return count
+}
