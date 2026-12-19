@@ -1,0 +1,385 @@
+---METADATA---
+track: 1
+level: 8
+type: Fix Bug
+topic: Authentication
+title: Fix Refresh Token Reuse Detection in Go
+summary: A bank app's refresh token store lets a stolen token keep working. Fix the Go code so each token works once, a reused token blocks the whole login, and two requests at the same moment cannot both win.
+editableLanguage: go
+editableFiles: tokens.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A mobile bank app keeps customers logged in with refresh tokens. The server must notice when a token is copied by malware.
+- A security tester copied a customer's refresh token and used it next to the real app. Both kept working for a week. The tester could move money the whole time.
+- refresh token = a long-lived ticket the app trades for a new one. The trade is called Rotate.
+- rotation = each token works once. Rotate retires the old token and gives back a new one.
+- family = all tokens that came from one login. Each Token keeps the id of its family.
+- reuse = a retired token is sent again. The server cannot tell the thief from the customer, so it blocks the whole family.
+- goroutine = a light thread in Go. The server runs each request in its own goroutine.
+- race = two goroutines touch the same data at the same time, and the result depends on who is faster.
+- sentinel error = a fixed error value, like ErrExpired, that callers compare with errors.Is.
+- mutex = a lock. Only one goroutine can hold it. Others wait at Lock until it is free.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix Rotate and check in tokens.go. The Store is shared by every request goroutine, so it holds a sync.Mutex.
+- Rotate answers one question: may this token be traded right now? If not, it returns a sentinel error.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: a rotated token still works, so the same token can be traded again and again.
+- Current: when reuse is noticed, only the old token is deleted. The newest token in the thief's hands keeps working.
+- Current: two Rotate calls with the same token at the same moment can both succeed.
+- Expected: a token works once. Reuse revokes the whole family. Of two calls at the same moment, at most one wins.
+
+LEARN FIRST:
+- Check then act = read a value, decide, then change it. With goroutines, the check and the change must sit inside one lock.
+- If you unlock between them, another goroutine can pass the same check before you change anything.
+    package main
+
+    import (
+        "fmt"
+        "sync"
+    )
+
+    type Shelf struct {
+        mu   sync.Mutex
+        left int
+    }
+
+    // Take checks and changes under one lock, so two buyers
+    // can never both see "1 left".
+    func (s *Shelf) Take() bool {
+        s.mu.Lock()
+        defer s.mu.Unlock()
+        if s.left == 0 {
+            return false
+        }
+        s.left--
+        return true
+    }
+
+    func main() {
+        shelf := &Shelf{left: 1}
+        results := make(chan bool, 3)
+        var wg sync.WaitGroup
+        for i := 0; i < 3; i++ {
+            wg.Add(1)
+            go func() {
+                defer wg.Done()
+                results <- shelf.Take()
+            }()
+        }
+        wg.Wait()
+        close(results)
+        sold := 0
+        for ok := range results {
+            if ok {
+                sold++
+            }
+        }
+        fmt.Println("sold:", sold, "left:", shelf.left) // prints: sold: 1 left: 0
+    }
+
+BUSINESS LOGIC:
+- A token works once. After a good Rotate, the old token must be marked Used in the map. A thief who copied it a minute ago must not be able to trade it.
+- A Used token that comes back means theft. Revoke its whole family and send back ErrReused. The thief may already hold the newest token, so deleting only the old one protects nothing.
+- A token of a revoked family sends back ErrRevoked. The customer simply logs in again and gets a new family.
+- Other families are never touched. A theft on the phone must not log the customer out of the laptop.
+- A token is expired when now is equal to or later than ExpiresAt. The check order is: unknown, revoked, used, expired. Reuse is found even on an old token.
+- Two Rotate calls with the same token at the same moment are a theft signal too. One may win, the other must see the token as Used and revoke the family.
+
+TARGET BOUNDARY:
+- Edit: tokens.go, the method Rotate and the helper check. Login, Active, and NewStore are correct.
+- Reference: types.go has Token, the error values, and the test helpers seqIDs, at, errIs, and raceRotate. Do not change it.
+- raceRotate makes the second request arrive exactly while the first is making its new id. That is the gap a race needs.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- Every read and write of tokens and revoked happens while s.mu is held.
+- A token is traded at most once, even when many goroutines send it at the same time.
+- After a family is revoked, Active is false for every token in it.
+- A sync.Mutex cannot be locked twice by the same goroutine. A second Lock waits forever. So exactly one function in each call path takes the lock.
+
+HOW TO APPROACH THIS:
+1. Run test 1 in your head. After Rotate sets Used, read the map again. Is Used true there? Ask whether t is the map entry or a copy of it.
+2. Look at the reuse branch in check. Which tokens of the family can still be used after it runs?
+3. Mark where the lock is taken and released in Rotate. Could a second goroutine run check between those points?
+4. Decide which function owns the lock, so that check runs inside it and never locks by itself.
+
+EDGE CASES & CONSTRAINTS:
+- TTL 60s. Login at second 0, Rotate at second 59 -> new token, nil error.
+- Rotate at exactly second 60 -> ErrExpired.
+- Rotate "rt_1" twice -> second call ErrReused. Then Rotate "rt_2" -> ErrRevoked.
+- Rotate("") or an id never issued -> ErrUnknownToken.
+- Phone family revoked -> laptop family still rotates.
+- Two Rotate calls with "rt_1" at the same moment -> exactly 1 success, 1 ErrReused, and no new token is active.
+
+FINISH CHECKLIST:
+- Rotate(tok, now) returns the new token id or a sentinel error, and saves Used in the map (tests 1, 2, 3, 6).
+- check(tok, now) applies the order unknown, revoked, used, expired, and revokes the family on reuse (tests 2 to 5).
+- The lock covers the whole check and change, so test 6 gives 1 success and 1 reuse.
+
+HINTS:
+- Hint 1: Start with test 1. Right after Rotate, print s.tokens[t1].Used. Then look at where the variable t comes from.
+- Hint 2: A struct read from a map is a copy. Changing the copy does not change the map. Also ask: what does Active read to know a family is blocked?
+- Hint 3: The order in Rotate is: lock once with a deferred unlock, run check, mark the old token Used and save it, then make and store the next token.
+
+---FILE: types.go (readonly)---
+package main
+
+import (
+	"errors"
+	"fmt"
+	"time"
+)
+
+var (
+	ErrUnknownToken = errors.New("unknown refresh token")
+	ErrExpired      = errors.New("refresh token expired")
+	ErrReused       = errors.New("refresh token reused, family revoked")
+	ErrRevoked      = errors.New("token family revoked")
+)
+
+// Token is one refresh token. Every token from the same login shares a Family.
+type Token struct {
+	UserID    string
+	Family    string
+	ExpiresAt time.Time
+	Used      bool
+}
+
+// Test helpers.
+
+// at builds a fixed test time: second sec after 09:00 UTC.
+func at(sec int) time.Time {
+	return time.Date(2026, 1, 1, 9, 0, sec, 0, time.UTC)
+}
+
+func seconds(n int) time.Duration { return time.Duration(n) * time.Second }
+
+func errIs(err, target error) bool { return errors.Is(err, target) }
+
+// seqIDs gives "rt_1", "rt_2", ... so tests know every id.
+func seqIDs() func() string {
+	n := 0
+	return func() string {
+		n++
+		return fmt.Sprintf("rt_%d", n)
+	}
+}
+
+// raceRotate plays two requests that send the same token at the same moment.
+// The second request arrives while the first is making its new id.
+// If the first call does not hold s.mu there, the second runs its whole
+// Rotate right then. If it does hold s.mu, the second must wait, so it runs
+// after the first returns. No sleeps, so the result is always the same.
+// It returns how many calls succeeded, how many got ErrReused, and whether
+// any new token is still active.
+func raceRotate(s *Store, tok string, now time.Time) []any {
+	makeID := s.newID
+	ranSecond := false
+	var secondTok string
+	var secondErr error
+	s.newID = func() string {
+		if !ranSecond && s.mu.TryLock() {
+			s.mu.Unlock()
+			ranSecond = true
+			secondTok, secondErr = s.Rotate(tok, now)
+		}
+		return makeID()
+	}
+	firstTok, firstErr := s.Rotate(tok, now)
+	if !ranSecond {
+		ranSecond = true
+		secondTok, secondErr = s.Rotate(tok, now)
+	}
+	wins, reused, active := 0, 0, false
+	for _, r := range []struct {
+		tok string
+		err error
+	}{{firstTok, firstErr}, {secondTok, secondErr}} {
+		if r.err == nil {
+			wins++
+			active = active || s.Active(r.tok, now)
+		}
+		if errors.Is(r.err, ErrReused) {
+			reused++
+		}
+	}
+	return []any{wins, reused, active}
+}
+
+---FILE: tokens.go---
+package main
+
+import (
+	"sync"
+	"time"
+)
+
+// Store keeps refresh tokens in memory. Every request goroutine shares it.
+type Store struct {
+	mu      sync.Mutex
+	tokens  map[string]Token
+	revoked map[string]bool // family id -> revoked
+	ttl     time.Duration
+	newID   func() string
+}
+
+// NewStore makes an empty store. newID makes token ids.
+func NewStore(ttl time.Duration, newID func() string) *Store {
+	return &Store{tokens: map[string]Token{}, revoked: map[string]bool{}, ttl: ttl, newID: newID}
+}
+
+// Login starts a new family and returns its first token.
+// The first token id is also the family id.
+func (s *Store) Login(userID string, now time.Time) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := s.newID()
+	s.tokens[id] = Token{UserID: userID, Family: id, ExpiresAt: now.Add(s.ttl)}
+	return id
+}
+
+// Rotate trades tok for a new token in the same family.
+func (s *Store) Rotate(tok string, now time.Time) (string, error) {
+	t, err := s.check(tok, now)
+	if err != nil {
+		return "", err
+	}
+	next := s.newID()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t.Used = true
+	s.tokens[next] = Token{UserID: t.UserID, Family: t.Family, ExpiresAt: now.Add(s.ttl)}
+	return next, nil
+}
+
+// check finds tok and makes sure it may be traded now.
+func (s *Store) check(tok string, now time.Time) (Token, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.tokens[tok]
+	switch {
+	case !ok:
+		return Token{}, ErrUnknownToken
+	case s.revoked[t.Family]:
+		return Token{}, ErrRevoked
+	case t.Used:
+		delete(s.tokens, tok) // throw the stolen copy away
+		return Token{}, ErrReused
+	case !now.Before(t.ExpiresAt):
+		return Token{}, ErrExpired
+	}
+	return t, nil
+}
+
+// Active reports whether tok could be traded right now.
+func (s *Store) Active(tok string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.tokens[tok]
+	return ok && !t.Used && !s.revoked[t.Family] && now.Before(t.ExpiresAt)
+}
+
+---TESTS---
+Input: func() any { s := NewStore(seconds(60), seqIDs()); t1 := s.Login("ana", at(0)); t2, err := s.Rotate(t1, at(10)); return []any{t2, err == nil, s.Active(t1, at(10)), s.Active(t2, at(10))} }()
+Expected: ["rt_2", true, false, true]
+Description: A good rotate gives a new token and the old one is retired in the map
+
+Input: func() any { s := NewStore(seconds(60), seqIDs()); t1 := s.Login("ana", at(0)); t2, _ := s.Rotate(t1, at(10)); _, e1 := s.Rotate(t1, at(20)); _, e2 := s.Rotate(t2, at(30)); return []any{errIs(e1, ErrReused), errIs(e2, ErrRevoked), s.Active(t2, at(30))} }()
+Expected: [true, true, false]
+Description: The trap: reusing a retired token revokes the whole family, so the newest token stops working too
+
+Input: func() any { s := NewStore(seconds(60), seqIDs()); a := s.Login("ana", at(0)); b := s.Login("ben", at(0)); _, e1 := s.Rotate(a, at(59)); _, e2 := s.Rotate(b, at(60)); return []any{e1 == nil, errIs(e2, ErrExpired)} }()
+Expected: [true, true]
+Description: A token works one second before ExpiresAt and is expired at exactly ExpiresAt
+
+Input: func() any { s := NewStore(seconds(60), seqIDs()); s.Login("ana", at(0)); _, e1 := s.Rotate("", at(1)); _, e2 := s.Rotate("rt_999", at(1)); return []any{errIs(e1, ErrUnknownToken), errIs(e2, ErrUnknownToken)} }()
+Expected: [true, true]
+Description: Empty and unknown tokens give ErrUnknownToken
+
+Input: func() any { s := NewStore(seconds(60), seqIDs()); phone := s.Login("ana", at(0)); laptop := s.Login("ana", at(0)); _, _ = s.Rotate(phone, at(5)); _, e1 := s.Rotate(phone, at(6)); next, e2 := s.Rotate(laptop, at(7)); return []any{errIs(e1, ErrReused), e2 == nil, s.Active(next, at(7))} }()
+Expected: [true, true, true]
+Description: Reuse on the phone revokes only the phone family, the laptop keeps working
+
+Input: func() any { s := NewStore(seconds(60), seqIDs()); t1 := s.Login("ana", at(0)); return raceRotate(s, t1, at(10)) }()
+Expected: [1, 1, false]
+Description: Two rotates of the same token at the same moment give one success and one reuse, and the family is revoked
+
+---REFERENCE---
+package main
+
+import (
+	"sync"
+	"time"
+)
+
+// Store keeps refresh tokens in memory. Every request goroutine shares it.
+type Store struct {
+	mu      sync.Mutex
+	tokens  map[string]Token
+	revoked map[string]bool // family id -> revoked
+	ttl     time.Duration
+	newID   func() string
+}
+
+// NewStore makes an empty store. newID makes token ids.
+func NewStore(ttl time.Duration, newID func() string) *Store {
+	return &Store{tokens: map[string]Token{}, revoked: map[string]bool{}, ttl: ttl, newID: newID}
+}
+
+// Login starts a new family and returns its first token.
+// The first token id is also the family id.
+func (s *Store) Login(userID string, now time.Time) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := s.newID()
+	s.tokens[id] = Token{UserID: userID, Family: id, ExpiresAt: now.Add(s.ttl)}
+	return id
+}
+
+// Rotate trades tok for a new token in the same family. The lock covers
+// the check and the change, so two calls with one token cannot both win.
+func (s *Store) Rotate(tok string, now time.Time) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, err := s.check(tok, now)
+	if err != nil {
+		return "", err
+	}
+	t.Used = true
+	s.tokens[tok] = t // t is a copy, so write it back
+	next := s.newID()
+	s.tokens[next] = Token{UserID: t.UserID, Family: t.Family, ExpiresAt: now.Add(s.ttl)}
+	return next, nil
+}
+
+// check finds tok and makes sure it may be traded now.
+// The caller must hold s.mu.
+func (s *Store) check(tok string, now time.Time) (Token, error) {
+	t, ok := s.tokens[tok]
+	switch {
+	case !ok:
+		return Token{}, ErrUnknownToken
+	case s.revoked[t.Family]:
+		return Token{}, ErrRevoked
+	case t.Used:
+		s.revoked[t.Family] = true // the thief may hold the newest token
+		return Token{}, ErrReused
+	case !now.Before(t.ExpiresAt):
+		return Token{}, ErrExpired
+	}
+	return t, nil
+}
+
+// Active reports whether tok could be traded right now.
+func (s *Store) Active(tok string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.tokens[tok]
+	return ok && !t.Used && !s.revoked[t.Family] && now.Before(t.ExpiresAt)
+}
