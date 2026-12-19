@@ -1,0 +1,433 @@
+---METADATA---
+track: 8
+level: 10
+type: Fix Bug
+topic: Distributed Systems
+title: Fix Go Webhook Idempotency and Leases
+summary: A pharmacy app sends duplicate refill SMS alerts when partner lab webhooks retry or fail mid-run. Fix the Go idempotency registry and dispatcher so leases, boundaries, and error cleanup stay safe.
+editableLanguage: go
+editableFiles: event_pipeline.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A pharmacy portal receives "prescription ready" webhooks from partner labs. When a lab sends an event, a worker texts the patient and records the pickup code.
+- Partner labs retry webhooks on slow networks, and several workers pull from the same queue. Right now, a failed text leaves the event locked, an expired lease cannot be taken at the exact expiry millisecond, and a late release can wipe a completed record.
+- webhook = an automatic HTTP message a partner server sends when an event happens.
+- idempotency = processing the same event twice produces the same result as processing it once.
+- lease = a timed lock (`ExpiresAtMs`) held by one worker while it runs the handler.
+- mutex = a Go lock (`sync.Mutex`) that lets only one goroutine read or write a shared map at a time.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix `IdempotencyRegistry` and `ProcessWebhookEvent` in `event_pipeline.go`.
+- The question `ProcessWebhookEvent` answers: should this worker run the handler, replay the saved result, or return `LOCKED`?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: expired leases stay blocked at `nowMs == ExpiresAtMs`, bad inputs are accepted, `ReleaseLease` can delete `COMPLETED` records, and handler errors leave leases stuck.
+- Expected: `nowMs >= ExpiresAtMs` allows takeover, bad inputs return `false`, `COMPLETED` records stay safe, and failed handlers release their lease.
+
+LEARN FIRST:
+- Guard shared maps with `sync.Mutex` = lock before touching the map and `defer mu.Unlock()` so concurrent goroutines never corrupt it. Never hold the lock while calling an external handler.
+    package main
+
+    import (
+    	"fmt"
+    	"sync"
+    )
+
+    type Counter struct {
+    	mu     sync.Mutex
+    	counts map[string]int
+    }
+
+    func (c *Counter) Inc(k string) int {
+    	c.mu.Lock()
+    	defer c.mu.Unlock()
+    	c.counts[k]++
+    	return c.counts[k]
+    }
+
+    func main() {
+    	c := &Counter{counts: make(map[string]int)}
+    	fmt.Println(c.Inc("sms")) // prints: 1
+    }
+
+BUSINESS LOGIC:
+- If an event is already `StatusCompleted`, `ProcessWebhookEvent` returns `DispatchResult{Status: "DUPLICATE", EventID: event.ID, Response: existing.Result}` without running the handler again. Patients must never get two refill SMS alerts.
+- `AcquireLease(eventID, leaseDurationMs, nowMs)` returns `false` when `eventID` is blank or `leaseDurationMs <= 0`. Broken inputs must not create stuck records.
+- `AcquireLease` returns `false` when the event is `StatusCompleted` or when it is `StatusProcessing` and `nowMs < existing.ExpiresAtMs`. At `nowMs == existing.ExpiresAtMs`, the lease has expired and a new worker can take over.
+- `ProcessWebhookEvent` acquires a 5000 ms lease (`DefaultLeaseMs = 5000`) before calling `handler(event)` without holding the mutex.
+- If `handler(event)` returns an error, `ProcessWebhookEvent` must call `registry.ReleaseLease(event.ID)` and return that error. Releasing immediately lets the next retry run without waiting 5000 ms.
+- `ReleaseLease(eventID)` deletes the record only if its status is not `StatusCompleted`. A late release must never erase a completed event's saved response.
+- Every method on `IdempotencyRegistry` locks `r.mu` while reading or modifying `r.records`.
+
+TARGET BOUNDARY:
+- Edit: `event_pipeline.go`, `IdempotencyRegistry` methods and `ProcessWebhookEvent`.
+- Reference: `types.go` has `EventStatus`, `WebhookEvent`, `DispatchResult`, `LeaseRecord`, `EventHandler`, and `DefaultLeaseMs`. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- A `StatusCompleted` event never runs its handler again and is never deleted by `ReleaseLease`.
+- At most one concurrent worker acquires an active lease for the same `eventID`.
+- A failed handler never leaves a dangling `StatusProcessing` lease behind.
+- `nowMs` is always injected; never call `time.Now()`.
+
+HOW TO APPROACH THIS:
+1. Check `AcquireLease`: reject blank `eventID` or `leaseDurationMs <= 0`, and check `nowMs < existing.ExpiresAtMs` for active leases.
+2. Check `ReleaseLease`: refuse to delete `StatusCompleted` records.
+3. Check `ProcessWebhookEvent`: when `handler(event)` returns an error, call `registry.ReleaseLease(event.ID)` before returning.
+4. Keep the `r.mu` lock in every registry method so concurrent goroutines stay safe.
+
+EDGE CASES & CONSTRAINTS:
+- First delivery -> `Status: "PROCESSED"` with handler response.
+- Repeat delivery -> `Status: "DUPLICATE"` with saved response, handler called once total.
+- Active lease at `nowMs = 5999` (expires at 6000) -> `Status: "LOCKED"`.
+- Exact expiry at `nowMs = 6000` -> lease is taken over, `Status: "PROCESSED"`.
+- Handler returns an error -> lease is released, immediate retry succeeds with `Status: "PROCESSED"`.
+- `ReleaseLease` called on a completed event -> record remains `StatusCompleted`.
+- `AcquireLease("", 5000, 1000)` or `AcquireLease("e1", 0, 1000)` -> returns `false`.
+- 8 concurrent goroutines calling `ProcessWebhookEvent` for the same event -> exactly 1 `PROCESSED`, 7 `LOCKED` or `DUPLICATE`.
+
+FINISH CHECKLIST:
+- `IdempotencyRegistry` methods are mutex-safe and enforce boundary, validation, and `StatusCompleted` protection (tests 1 to 8).
+- `ProcessWebhookEvent` replays `DUPLICATE`, blocks with `LOCKED`, and releases on error (tests 1 to 8).
+
+HINTS:
+- Hint 1: Check the comparison in `AcquireLease` when `nowMs` equals `ExpiresAtMs`.
+- Hint 2: Check what `ReleaseLease` does when `existing.Status == StatusCompleted`, and what `ProcessWebhookEvent` skips when `err != nil`.
+- Hint 3: Fix `AcquireLease` first for bad inputs and the expiry boundary. Then protect completed records in `ReleaseLease`, and release the lease on error in `ProcessWebhookEvent`.
+
+---FILE: types.go (readonly)---
+package main
+
+import (
+	"errors"
+	"sync"
+)
+
+var ErrSMSDown = errors.New("sms gateway down")
+
+type EventStatus string
+
+const (
+	StatusPending    EventStatus = "PENDING"
+	StatusProcessing EventStatus = "PROCESSING"
+	StatusCompleted  EventStatus = "COMPLETED"
+	StatusFailed     EventStatus = "FAILED"
+)
+
+const DefaultLeaseMs int64 = 5000
+
+type WebhookEvent struct {
+	ID        string                 `json:"id"`
+	EventType string                 `json:"eventType"`
+	Payload   map[string]interface{} `json:"payload"`
+}
+
+type DispatchResult struct {
+	Status   string      `json:"status"`
+	EventID  string      `json:"eventId"`
+	Response interface{} `json:"response,omitempty"`
+}
+
+type LeaseRecord struct {
+	Status      EventStatus `json:"status"`
+	ExpiresAtMs int64       `json:"expiresAtMs"`
+	Result      interface{} `json:"result,omitempty"`
+}
+
+type EventHandler func(event WebhookEvent) (interface{}, error)
+
+// runConcurrentDispatch launches n goroutines for the same event and counts PROCESSED results.
+func runConcurrentDispatch(reg *IdempotencyRegistry, ev WebhookEvent, n int) int {
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	processed := 0
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := ProcessWebhookEvent(reg, ev, 1000, func(e WebhookEvent) (interface{}, error) {
+				return "ok", nil
+			})
+			if err == nil && res.Status == "PROCESSED" {
+				mu.Lock()
+				processed++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	return processed
+}
+
+---FILE: event_pipeline.go---
+package main
+
+import (
+	"strings"
+	"sync"
+)
+
+type IdempotencyRegistry struct {
+	mu      sync.Mutex
+	records map[string]LeaseRecord
+}
+
+func NewIdempotencyRegistry() *IdempotencyRegistry {
+	return &IdempotencyRegistry{
+		records: make(map[string]LeaseRecord),
+	}
+}
+
+func (r *IdempotencyRegistry) AcquireLease(eventID string, leaseDurationMs, nowMs int64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.records == nil {
+		r.records = make(map[string]LeaseRecord)
+	}
+	_ = strings.TrimSpace
+	existing, exists := r.records[eventID]
+	if exists {
+		if existing.Status == StatusCompleted {
+			return false
+		}
+		if existing.Status == StatusProcessing && nowMs <= existing.ExpiresAtMs {
+			return false
+		}
+	}
+
+	r.records[eventID] = LeaseRecord{
+		Status:      StatusProcessing,
+		ExpiresAtMs: nowMs + leaseDurationMs,
+	}
+	return true
+}
+
+func (r *IdempotencyRegistry) MarkCompleted(eventID string, result interface{}) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.records == nil {
+		r.records = make(map[string]LeaseRecord)
+	}
+	r.records[eventID] = LeaseRecord{
+		Status:      StatusCompleted,
+		ExpiresAtMs: 0,
+		Result:      result,
+	}
+}
+
+func (r *IdempotencyRegistry) ReleaseLease(eventID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.records == nil {
+		return
+	}
+	delete(r.records, eventID)
+}
+
+func (r *IdempotencyRegistry) GetRecord(eventID string) (LeaseRecord, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.records == nil {
+		return LeaseRecord{}, false
+	}
+	rec, ok := r.records[eventID]
+	return rec, ok
+}
+
+func ProcessWebhookEvent(
+	registry *IdempotencyRegistry,
+	event WebhookEvent,
+	nowMs int64,
+	handler EventHandler,
+) (DispatchResult, error) {
+	existing, exists := registry.GetRecord(event.ID)
+	if exists && existing.Status == StatusCompleted {
+		return DispatchResult{
+			Status:   "DUPLICATE",
+			EventID:  event.ID,
+			Response: existing.Result,
+		}, nil
+	}
+
+	acquired := registry.AcquireLease(event.ID, DefaultLeaseMs, nowMs)
+	if !acquired {
+		return DispatchResult{
+			Status:  "LOCKED",
+			EventID: event.ID,
+		}, nil
+	}
+
+	res, err := handler(event)
+	if err != nil {
+		return DispatchResult{}, err
+	}
+
+	registry.MarkCompleted(event.ID, res)
+	return DispatchResult{
+		Status:   "PROCESSED",
+		EventID:  event.ID,
+		Response: res,
+	}, nil
+}
+
+---TESTS---
+Input: func() any { reg := NewIdempotencyRegistry(); res, err := ProcessWebhookEvent(reg, WebhookEvent{ID: "evt_1", EventType: "rx.ready", Payload: nil}, 1000, func(e WebhookEvent) (interface{}, error) { return map[string]bool{"sent": true}, nil }); return []any{err == nil, res} }()
+Expected: [true, {"status": "PROCESSED", "eventId": "evt_1", "response": {"sent": true}}]
+Description: First webhook delivery runs the handler and returns PROCESSED
+
+Input: func() any { reg := NewIdempotencyRegistry(); calls := 0; ev := WebhookEvent{ID: "evt_1", EventType: "rx.ready"}; _, _ = ProcessWebhookEvent(reg, ev, 1000, func(e WebhookEvent) (interface{}, error) { calls++; return map[string]int{"code": 42}, nil }); res, _ := ProcessWebhookEvent(reg, ev, 1100, func(e WebhookEvent) (interface{}, error) { calls++; return map[string]int{"code": 99}, nil }); return []any{res, calls} }()
+Expected: [{"status": "DUPLICATE", "eventId": "evt_1", "response": {"code": 42}}, 1]
+Description: Duplicate delivery returns DUPLICATE with the saved response and does not call handler again
+
+Input: func() any { reg := NewIdempotencyRegistry(); reg.AcquireLease("evt_2", 5000, 1000); res, err := ProcessWebhookEvent(reg, WebhookEvent{ID: "evt_2", EventType: "rx.ready"}, 5999, func(e WebhookEvent) (interface{}, error) { return nil, nil }); return []any{err == nil, res} }()
+Expected: [true, {"status": "LOCKED", "eventId": "evt_2"}]
+Description: Active lease at nowMs 5999 blocks a second worker and returns LOCKED
+
+Input: func() any { reg := NewIdempotencyRegistry(); reg.AcquireLease("evt_2", 5000, 1000); res, err := ProcessWebhookEvent(reg, WebhookEvent{ID: "evt_2", EventType: "rx.ready"}, 6000, func(e WebhookEvent) (interface{}, error) { return map[string]bool{"takeover": true}, nil }); return []any{err == nil, res} }()
+Expected: [true, {"status": "PROCESSED", "eventId": "evt_2", "response": {"takeover": true}}]
+Description: Exact expiry boundary nowMs == ExpiresAtMs (6000) allows a new worker to take over
+
+Input: func() any { reg := NewIdempotencyRegistry(); ev := WebhookEvent{ID: "evt_3", EventType: "rx.ready"}; _, err := ProcessWebhookEvent(reg, ev, 1000, func(e WebhookEvent) (interface{}, error) { return nil, ErrSMSDown }); retry, err2 := ProcessWebhookEvent(reg, ev, 1050, func(e WebhookEvent) (interface{}, error) { return map[string]bool{"ok": true}, nil }); return []any{err != nil, err2 == nil, retry} }()
+Expected: [true, true, {"status": "PROCESSED", "eventId": "evt_3", "response": {"ok": true}}]
+Description: Handler error releases the lease immediately so the next retry succeeds
+
+Input: func() any { reg := NewIdempotencyRegistry(); ev := WebhookEvent{ID: "evt_4", EventType: "rx.ready"}; _, _ = ProcessWebhookEvent(reg, ev, 1000, func(e WebhookEvent) (interface{}, error) { return "done", nil }); reg.ReleaseLease("evt_4"); canAcq := reg.AcquireLease("evt_4", 5000, 2000); dup, _ := ProcessWebhookEvent(reg, ev, 2100, func(e WebhookEvent) (interface{}, error) { return "new", nil }); return []any{canAcq, dup} }()
+Expected: [false, {"status": "DUPLICATE", "eventId": "evt_4", "response": "done"}]
+Description: ReleaseLease and AcquireLease cannot erase or overwrite a StatusCompleted record
+
+Input: func() any { reg := NewIdempotencyRegistry(); _, ok := reg.GetRecord("missing"); return []any{reg.AcquireLease("", 5000, 1000), reg.AcquireLease("  ", 5000, 1000), reg.AcquireLease("evt_5", 0, 1000), reg.AcquireLease("evt_5", -5, 1000), ok} }()
+Expected: [false, false, false, false, false]
+Description: Invalid eventID or non-positive leaseDurationMs is rejected and missing keys return false
+
+Input: runConcurrentDispatch(NewIdempotencyRegistry(), WebhookEvent{ID: "evt_6", EventType: "rx.ready"}, 8)
+Expected: 1
+Description: Concurrent goroutines for the same event only allow one worker to process it
+
+---REFERENCE---
+package main
+
+import (
+	"strings"
+	"sync"
+)
+
+type IdempotencyRegistry struct {
+	mu      sync.Mutex
+	records map[string]LeaseRecord
+}
+
+func NewIdempotencyRegistry() *IdempotencyRegistry {
+	return &IdempotencyRegistry{
+		records: make(map[string]LeaseRecord),
+	}
+}
+
+func (r *IdempotencyRegistry) AcquireLease(eventID string, leaseDurationMs, nowMs int64) bool {
+	if strings.TrimSpace(eventID) == "" || leaseDurationMs <= 0 {
+		return false
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.records == nil {
+		r.records = make(map[string]LeaseRecord)
+	}
+	existing, exists := r.records[eventID]
+	if exists {
+		if existing.Status == StatusCompleted {
+			return false
+		}
+		if existing.Status == StatusProcessing && nowMs < existing.ExpiresAtMs {
+			return false
+		}
+	}
+
+	r.records[eventID] = LeaseRecord{
+		Status:      StatusProcessing,
+		ExpiresAtMs: nowMs + leaseDurationMs,
+	}
+	return true
+}
+
+func (r *IdempotencyRegistry) MarkCompleted(eventID string, result interface{}) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.records == nil {
+		r.records = make(map[string]LeaseRecord)
+	}
+	r.records[eventID] = LeaseRecord{
+		Status:      StatusCompleted,
+		ExpiresAtMs: 0,
+		Result:      result,
+	}
+}
+
+func (r *IdempotencyRegistry) ReleaseLease(eventID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.records == nil {
+		return
+	}
+	existing, exists := r.records[eventID]
+	if exists && existing.Status != StatusCompleted {
+		delete(r.records, eventID)
+	}
+}
+
+func (r *IdempotencyRegistry) GetRecord(eventID string) (LeaseRecord, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.records == nil {
+		return LeaseRecord{}, false
+	}
+	rec, ok := r.records[eventID]
+	return rec, ok
+}
+
+func ProcessWebhookEvent(
+	registry *IdempotencyRegistry,
+	event WebhookEvent,
+	nowMs int64,
+	handler EventHandler,
+) (DispatchResult, error) {
+	existing, exists := registry.GetRecord(event.ID)
+	if exists && existing.Status == StatusCompleted {
+		return DispatchResult{
+			Status:   "DUPLICATE",
+			EventID:  event.ID,
+			Response: existing.Result,
+		}, nil
+	}
+
+	acquired := registry.AcquireLease(event.ID, DefaultLeaseMs, nowMs)
+	if !acquired {
+		return DispatchResult{
+			Status:  "LOCKED",
+			EventID: event.ID,
+		}, nil
+	}
+
+	res, err := handler(event)
+	if err != nil {
+		registry.ReleaseLease(event.ID)
+		return DispatchResult{}, err
+	}
+
+	registry.MarkCompleted(event.ID, res)
+	return DispatchResult{
+		Status:   "PROCESSED",
+		EventID:  event.ID,
+		Response: res,
+	}, nil
+}
