@@ -1,0 +1,116 @@
+---METADATA---
+track: 7
+level: 4
+type: Build Logic
+topic: Security
+title: Compare API Keys Safely in Go
+summary: Check parcel locker API keys in Go using constant-time byte comparison so response times cannot leak secret prefixes.
+editableLanguage: go
+editableFiles: solution.go
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A parcel locker service lets couriers open locker banks using a secret API key.
+- Standard "==" stops at the first byte that differs. Attackers can send many requests and measure tiny response-time differences to guess the key byte by byte.
+- timing attack = guessing a secret by measuring how long a comparison takes to fail.
+- constant-time comparison = checking every byte in the same amount of work so an early mismatch looks the same as a late one.
+
+GOAL:
+- Write TimingSafeEqual using Go's standard crypto/subtle package so two tokens are compared in constant time.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: TimingSafeEqual always returns false, blocking every courier request.
+- Expected: TimingSafeEqual returns true only when both strings have the exact same bytes, using crypto/subtle.ConstantTimeCompare. Unit tests only check boolean results and edge cases, because tests cannot reliably measure nanosecond timing. Using crypto/subtle.ConstantTimeCompare is required by the rules and checked by review.
+
+LEARN FIRST:
+- crypto/subtle.ConstantTimeCompare = Go's standard library function that compares two byte slices in constant time and returns 1 if equal, or 0 if not.
+    a := []byte("abc")
+    b := []byte("abc")
+    c := []byte("axc")
+    fmt.Println(subtle.ConstantTimeCompare(a, b) == 1, subtle.ConstantTimeCompare(a, c) == 1) // prints: true false
+- Byte slice conversion = []byte(s) turns a Go string into a slice of bytes so crypto/subtle can inspect it.
+    raw := []byte("hi")
+    fmt.Println(len(raw)) // prints: 2
+
+BUSINESS LOGIC:
+- Use Go's standard crypto/subtle.ConstantTimeCompare instead of writing a custom loop or using "==". Standard crypto helpers are tested against compiler tricks that might optimize away a hand-rolled loop.
+- ConstantTimeCompare returns 1 for equal slices and 0 for any difference or length mismatch.
+- Two empty strings "" and "" are equal and return true.
+- VerifyToken delegates directly to TimingSafeEqual so all token checks use the same safe path.
+
+WHERE TO WORK:
+- Edit: solution.go, function TimingSafeEqual (and keep VerifyToken working).
+- Keep both function names and signatures unchanged.
+
+HOW TO APPROACH THIS:
+1. Import crypto/subtle in solution.go.
+2. Convert both input strings into byte slices.
+3. Pass both byte slices to subtle.ConstantTimeCompare and check whether the result equals 1.
+
+EDGE CASES TO WATCH:
+- Identical tokens -> true.
+- Same length, differ at the last character -> false.
+- Different lengths, such as "test_secret" vs "test_secret_longer" -> false.
+- Empty strings "" and "" -> true.
+
+FINISH CHECKLIST:
+- TimingSafeEqual(a, b) returns true for identical or empty strings and false for any mismatch (tests 1 to 5).
+- VerifyToken(expectedToken, providedToken) uses TimingSafeEqual to accept valid tokens and reject wrong ones (test 4).
+
+HINTS:
+- Hint 1: Go's standard library already provides constant-time comparison in the crypto/subtle package.
+- Hint 2: subtle.ConstantTimeCompare expects []byte arguments, not string arguments.
+- Hint 3: The order is: convert both strings to byte slices, compare them with the standard constant-time helper, and turn its integer result into a bool.
+
+---FILE: solution.go---
+package main
+
+// TimingSafeEqual compares two strings in constant time.
+func TimingSafeEqual(a, b string) bool {
+	// TODO: Compare both tokens in constant time using crypto/subtle
+	return false
+}
+
+// VerifyToken checks whether providedToken matches expectedToken.
+func VerifyToken(expectedToken, providedToken string) bool {
+	return TimingSafeEqual(expectedToken, providedToken)
+}
+
+---TESTS---
+Input: TimingSafeEqual("test_secret_123", "test_secret_123")
+Expected: true
+Description: Identical tokens return true
+
+Input: TimingSafeEqual("test_secret_123", "test_secret_999")
+Expected: false
+Description: Tokens differing at the end return false
+
+Input: TimingSafeEqual("test_secret", "test_secret_longer")
+Expected: false
+Description: Tokens of different lengths return false
+
+Input: []any{TimingSafeEqual("", ""), VerifyToken("test_secret_123", "test_secret_123"), VerifyToken("test_secret_123", "wrong")}
+Expected: [true, true, false]
+Description: Empty strings match and VerifyToken accepts matching tokens while rejecting wrong ones
+
+Input: []any{TimingSafeEqual("Xest_secret_123", "test_secret_123"), TimingSafeEqual("caf\u00e9", "caf\u00e9"), TimingSafeEqual("caf\u00e9", "cafe\u0301")}
+Expected: [false, true, false]
+Description: Tokens differing at the first byte or in UTF-8 byte sequence return false while matching UTF-8 strings return true
+
+---REFERENCE---
+package main
+
+import "crypto/subtle"
+
+// TimingSafeEqual compares two strings in constant time.
+func TimingSafeEqual(a, b string) bool {
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+// VerifyToken checks whether providedToken matches expectedToken.
+func VerifyToken(expectedToken, providedToken string) bool {
+	return TimingSafeEqual(expectedToken, providedToken)
+}
