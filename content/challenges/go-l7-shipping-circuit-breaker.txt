@@ -1,0 +1,378 @@
+---METADATA---
+track: 8
+level: 7
+type: Fix Bug
+topic: External APIs
+title: Fix Shipping API Circuit Breaker
+summary: A shop checkout hangs for 10 seconds per customer when the shipping rates service is down, and its circuit breaker fails to reset or block extra trial calls. Fix the Go circuit breaker so it trips, cools down, and recovers safely.
+editableLanguage: go
+editableFiles: breaker.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A shop checkout calls an external shipping rates API to show delivery prices.
+- When the shipping API goes down, every checkout waits 10 seconds for a timeout. Workers fill up and the whole shop freezes.
+- A circuit breaker sits in front of the API, but three bugs leave it broken. It trips after non-consecutive errors, lets multiple trial calls through at once, and never refreshes its cool-down after a failed retry.
+- circuit breaker = a guard that stops calling a failing service for a while, like a house fuse, so your app fails fast instead of waiting on timeouts.
+- closed = normal mode where every call goes through to the service.
+- open = blocked mode where calls fail fast without touching the service.
+- half-open = recovery test mode where one trial call checks if the service is back.
+- cool-down = the wait time while the breaker stays open before it allows one trial call.
+- fail fast = return an error right away without calling the external service.
+- sentinel error = a fixed package error value (like ErrOpen) that callers check with errors.Is.
+- injected clock = a time function passed in by the caller so tests can move time forward without waiting.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix breaker.go: the Call method on Breaker so all three states (closed, open, half-open) follow the rules.
+- The question Breaker.Call answers: should this request call the shipping service right now, or fail fast with ErrOpen?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: a success in closed state does not clear past failures, so scattered errors trip the breaker.
+- Current: when the cool-down ends, multiple requests enter half-open at the same time instead of only one trial call.
+- Current: when a half-open trial call fails, the cool-down timer is not reset, so the next call retries right away.
+- Expected: only N failures in a row open the breaker. Only one trial call runs in half-open, and a failed trial starts a fresh cool-down.
+
+LEARN FIRST:
+- mutex = a lock (sync.Mutex) that lets only one goroutine read or change shared fields at a time.
+- Unlock before slow work = hold a mutex only while reading or changing shared fields, never while calling an external function.
+    package main
+
+    import (
+    	"fmt"
+    	"sync"
+    )
+
+    type Gate struct {
+    	mu    sync.Mutex
+    	calls int
+    }
+
+    func (g *Gate) Run(fn func() string) string {
+    	g.mu.Lock()
+    	g.calls++
+    	g.mu.Unlock()
+    	return fn()
+    }
+
+    func main() {
+    	g := &Gate{}
+    	out := g.Run(func() string {
+    		g.mu.Lock()
+    		n := g.calls
+    		g.mu.Unlock()
+    		return fmt.Sprintf("call #%d", n)
+    	})
+    	fmt.Println(out)
+    }
+    // prints: call #1
+
+BUSINESS LOGIC:
+- In closed state, every call goes through to fn. A success (nil error) resets the failure count to 0. Only N failures in a row open the breaker, so normal hiccups do not shut down checkout.
+- When the Nth failure in a row happens, the breaker moves to open and records openedAt from the injected clock.
+- In open state, calls fail fast with ErrOpen without calling fn, until now() reaches openedAt + cooldown.
+- Once now() is at or after openedAt + cooldown, the next call moves the breaker to half-open and runs as the single trial call.
+- While that trial call is running, any other call that arrives must fail fast with ErrOpen. Testing a shaky service with 50 concurrent checkouts would overload it before it recovers.
+- If the trial call succeeds, the breaker moves back to closed and resets failures to 0.
+- If the trial call fails, the breaker moves back to open and sets a fresh openedAt using the injected clock.
+- Never hold the mutex while calling fn. External API calls are slow and holding the lock would block every other checkout.
+- If fn panics during a half-open trial, still clear the trial flag and reopen the breaker so it never gets stuck.
+
+TARGET BOUNDARY:
+- Edit: breaker.go, method Call on Breaker.
+- Reference: types.go has State, ErrOpen, FakeClock and errIs. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- While open before cooldown ends, fn is never called and Call always returns ErrOpen.
+- In half-open, at most one trial call runs fn at a time; concurrent calls fail fast with ErrOpen.
+- Holding the mutex during fn would deadlock if fn or another goroutine touches the breaker. deadlock = two pieces of code waiting on each other forever so the app freezes.
+- Time always comes from b.now(), never time.Now().
+
+HOW TO APPROACH THIS:
+1. Read Call from top to bottom and list the three bugs against the state rules.
+2. Check what happens to b.failures when fn returns nil in closed state.
+3. Check how half-open prevents a second caller from running fn while the first trial call is still in flight.
+4. Check what happens to b.openedAt when a half-open trial call returns an error.
+
+EDGE CASES & CONSTRAINTS:
+- 2 failures, 1 success, 1 failure with threshold 3 -> still closed, failures is 1.
+- 3 failures in a row with threshold 3 -> state is open, 4th call returns ErrOpen without calling fn.
+- Call at openedAt + cooldown - 1s -> still open, returns ErrOpen.
+- Call at exactly openedAt + cooldown -> enters half-open and runs fn.
+- Concurrent call while half-open trial is running -> returns ErrOpen without deadlocking.
+- Half-open trial fails at t=50 -> state is open, call at t=55 (cooldown 10s) still returns ErrOpen.
+- Half-open trial succeeds -> state is closed, failures is 0.
+
+FINISH CHECKLIST:
+- Call resets failures on success in closed state (test 2).
+- Call transitions open to half-open at cooldown and blocks concurrent callers during the trial (tests 3 and 4).
+- Call sets a fresh openedAt when a half-open trial fails, and closes on success (tests 5 and 6).
+- Mutex is never held while fn runs (tested by calling Call from inside fn in test 4).
+- With threshold 1, the first failure returns the original error and opens the breaker (test 7).
+
+HINTS:
+- Hint 1: Trace what happens in Call with threshold 3 after two errors, one nil, and one error. Look at the success branch.
+- Hint 2: Use the probing boolean field on Breaker to track whether a half-open trial is running, and clear it when the trial finishes.
+- Hint 3: Split Call into three phases: lock to check state and reserve a half-open slot, unlock to call fn, then lock again to record the result.
+
+---FILE: types.go (readonly)---
+package main
+
+import (
+	"errors"
+	"time"
+)
+
+// State represents the current mode of the circuit breaker.
+type State string
+
+const (
+	StateClosed   State = "closed"
+	StateOpen     State = "open"
+	StateHalfOpen State = "half-open"
+)
+
+// ErrOpen is returned when the breaker blocks a call without calling fn.
+var ErrOpen = errors.New("circuit breaker is open")
+
+// FakeClock gives tests full control over time without real sleeps.
+type FakeClock struct {
+	t time.Time
+}
+
+func newClock() *FakeClock {
+	return &FakeClock{t: time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)}
+}
+
+func (c *FakeClock) Now() time.Time {
+	return c.t
+}
+
+func (c *FakeClock) Advance(d time.Duration) {
+	c.t = c.t.Add(d)
+}
+
+func errIs(err, target error) bool {
+	return errors.Is(err, target)
+}
+
+func errMsg(s string) error {
+	return errors.New(s)
+}
+
+func sec(n int) time.Duration {
+	return time.Duration(n) * time.Second
+}
+
+---FILE: breaker.go---
+package main
+
+import (
+	"sync"
+	"time"
+)
+
+// Breaker guards calls to an external service and fails fast during outages.
+type Breaker struct {
+	mu        sync.Mutex
+	state     State
+	failures  int
+	threshold int
+	cooldown  time.Duration
+	openedAt  time.Time
+	probing   bool
+	now       func() time.Time
+}
+
+// NewBreaker creates a closed Breaker with the given failure threshold, cool-down, and clock.
+func NewBreaker(threshold int, cooldown time.Duration, now func() time.Time) *Breaker {
+	return &Breaker{
+		state:     StateClosed,
+		threshold: threshold,
+		cooldown:  cooldown,
+		now:       now,
+	}
+}
+
+// State returns the current breaker state.
+func (b *Breaker) State() State {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.state
+}
+
+// Call runs fn if the breaker allows it, or returns ErrOpen right away.
+func (b *Breaker) Call(fn func() error) error {
+	b.mu.Lock()
+	if b.state == StateOpen {
+		if b.now().Before(b.openedAt.Add(b.cooldown)) {
+			b.mu.Unlock()
+			return ErrOpen
+		}
+		b.state = StateHalfOpen
+	}
+	b.mu.Unlock()
+
+	err := fn()
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.state == StateHalfOpen {
+		if err != nil {
+			b.state = StateOpen
+			return err
+		}
+		b.state = StateClosed
+		b.failures = 0
+		return nil
+	}
+
+	if err != nil {
+		b.failures++
+		if b.failures >= b.threshold {
+			b.state = StateOpen
+			b.openedAt = b.now()
+		}
+		return err
+	}
+
+	return nil
+}
+
+---TESTS---
+Input: func() any { c := newClock(); b := NewBreaker(3, sec(10), c.Now); calls := 0; fail := func() error { calls++; return errMsg("timeout") }; _ = b.Call(fail); _ = b.Call(fail); _ = b.Call(fail); err := b.Call(fail); return []any{b.State(), errIs(err, ErrOpen), calls} }()
+Expected: ["open", true, 3]
+Description: Three failures in a row open the breaker and the fourth call fails fast without calling fn
+
+Input: func() any { c := newClock(); b := NewBreaker(3, sec(10), c.Now); fail := func() error { return errMsg("down") }; ok := func() error { return nil }; _ = b.Call(fail); _ = b.Call(fail); _ = b.Call(ok); _ = b.Call(fail); return b.State() }()
+Expected: "closed"
+Description: A success in closed state resets the consecutive failure count so one later failure does not trip it
+
+Input: func() any { c := newClock(); b := NewBreaker(2, sec(10), c.Now); fail := func() error { return errMsg("down") }; _ = b.Call(fail); _ = b.Call(fail); c.Advance(sec(9)); early := b.Call(func() error { return nil }); c.Advance(sec(1)); late := b.Call(func() error { return nil }); return []any{errIs(early, ErrOpen), late == nil, b.State()} }()
+Expected: [true, true, "closed"]
+Description: Exact boundary: 9s still returns ErrOpen, 10s allows one trial call that closes the breaker
+
+Input: func() any { c := newClock(); b := NewBreaker(2, sec(10), c.Now); fail := func() error { return errMsg("down") }; _ = b.Call(fail); _ = b.Call(fail); c.Advance(sec(10)); var innerErr error; innerCalls := 0; outerErr := b.Call(func() error { innerErr = b.Call(func() error { innerCalls++; return nil }); return nil }); return []any{outerErr == nil, errIs(innerErr, ErrOpen), innerCalls, b.State()} }()
+Expected: [true, true, 0, "closed"]
+Description: Only one trial call runs in half-open; a concurrent call during the trial fails fast without deadlocking
+
+Input: func() any { c := newClock(); b := NewBreaker(2, sec(10), c.Now); fail := func() error { return errMsg("down") }; _ = b.Call(fail); _ = b.Call(fail); c.Advance(sec(10)); _ = b.Call(fail); c.Advance(sec(5)); next := b.Call(func() error { return nil }); return []any{b.State(), errIs(next, ErrOpen)} }()
+Expected: ["open", true]
+Description: A failed half-open trial reopens the breaker with a fresh cool-down so a call 5s later still fails fast
+
+Input: func() any { c := newClock(); b := NewBreaker(2, sec(10), c.Now); fail := func() error { return errMsg("down") }; _ = b.Call(fail); _ = b.Call(fail); c.Advance(sec(10)); _ = b.Call(fail); c.Advance(sec(10)); err := b.Call(func() error { return nil }); _ = b.Call(fail); return []any{err == nil, b.State()} }()
+Expected: [true, "closed"]
+Description: After a fresh cool-down and a passing trial, the breaker closes with failure count reset to 0
+
+Input: func() any { c := newClock(); b := NewBreaker(1, sec(10), c.Now); boom := errMsg("gateway 502"); err1 := b.Call(func() error { return boom }); err2 := b.Call(func() error { return nil }); return []any{errIs(err1, boom), errIs(err2, ErrOpen), b.State()} }()
+Expected: [true, true, "open"]
+Description: Threshold 1 returns the original error on the first failure, opens the breaker, and fails fast on the next call
+
+---REFERENCE---
+package main
+
+import (
+	"sync"
+	"time"
+)
+
+// Breaker guards calls to an external service and fails fast during outages.
+type Breaker struct {
+	mu        sync.Mutex
+	state     State
+	failures  int
+	threshold int
+	cooldown  time.Duration
+	openedAt  time.Time
+	probing   bool
+	now       func() time.Time
+}
+
+// NewBreaker creates a closed Breaker with the given failure threshold, cool-down, and clock.
+func NewBreaker(threshold int, cooldown time.Duration, now func() time.Time) *Breaker {
+	return &Breaker{
+		state:     StateClosed,
+		threshold: threshold,
+		cooldown:  cooldown,
+		now:       now,
+	}
+}
+
+// State returns the current breaker state.
+func (b *Breaker) State() State {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.state
+}
+
+// Call runs fn if the breaker allows it, or returns ErrOpen right away.
+func (b *Breaker) Call(fn func() error) error {
+	b.mu.Lock()
+	isProbe := false
+	switch b.state {
+	case StateOpen:
+		if b.now().Before(b.openedAt.Add(b.cooldown)) {
+			b.mu.Unlock()
+			return ErrOpen
+		}
+		b.state = StateHalfOpen
+		b.probing = true
+		isProbe = true
+	case StateHalfOpen:
+		if b.probing {
+			b.mu.Unlock()
+			return ErrOpen
+		}
+		b.probing = true
+		isProbe = true
+	}
+	b.mu.Unlock()
+
+	completed := false
+	defer func() {
+		if !completed && isProbe {
+			b.mu.Lock()
+			b.probing = false
+			b.state = StateOpen
+			b.openedAt = b.now()
+			b.mu.Unlock()
+		}
+	}()
+
+	err := fn()
+	completed = true
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if isProbe {
+		b.probing = false
+		if err != nil {
+			b.state = StateOpen
+			b.openedAt = b.now()
+			return err
+		}
+		b.state = StateClosed
+		b.failures = 0
+		return nil
+	}
+
+	if b.state != StateClosed {
+		return err
+	}
+
+	if err != nil {
+		b.failures++
+		if b.failures >= b.threshold {
+			b.state = StateOpen
+			b.openedAt = b.now()
+		}
+		return err
+	}
+
+	b.failures = 0
+	return nil
+}
