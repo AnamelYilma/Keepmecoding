@@ -1,0 +1,239 @@
+---METADATA---
+track: 5
+level: 7
+type: Build Logic
+topic: Payments
+title: Idempotency Store for Ride Tips
+summary: Riders in a taxi app tap "Add tip" on a weak subway signal, sending two requests at once. Build a TypeScript idempotency store that shares in-flight promises, blocks mismatched bodies, and expires old keys.
+editableLanguage: typescript
+editableFiles: src/tipStore.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A ride-hailing app lets riders tip their driver after a trip. In a tunnel or elevator, the phone retries the request before the first one finishes.
+- If the server runs both requests, the rider pays the tip twice. If the rider later reuses the same key for a different amount, the server must reject it.
+- idempotency key = a unique id sent by the phone so the server can recognize retries of the same payment.
+- fingerprint = a short text built from the request fields to check whether two payloads match.
+- in-flight = a payment request that has started charging the card and has not finished yet.
+- Promise = a JavaScript object that stands in for a result that will arrive later.
+- promise coalescing = letting two concurrent requests await the same in-flight Promise instead of starting a second charge.
+- TTL = time to live, how many milliseconds a finished receipt is kept before the key expires.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Build `fingerprint` and `createTipIdempotencyStore` in `src/tipStore.ts`.
+- The question `payTip` answers: should we start a new card charge, join one already running, replay a saved receipt, or reject this key?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: `fingerprint` returns `""` and `payTip` calls `charge` every time without checking or saving keys.
+- Expected: a fresh key runs `charge` once and stores the receipt. A concurrent call with the same key and body awaits the same in-flight promise. A repeat call after completion replays the receipt until TTL. A mismatched body returns 422 (`body_mismatch`). A failed charge removes the key so the rider can retry.
+
+LEARN FIRST:
+- Promise coalescing in a Map = store the Promise in a `Map` synchronously before the first `await`, so a second call arriving during the `await` finds and shares it.
+- If you wait until after `await` to set the `Map`, both concurrent calls miss the entry and run the work twice.
+    async function loadOnce(
+      cache: Map<string, Promise<string>>,
+      key: string,
+      fetchItem: () => Promise<string>
+    ): Promise<string> {
+      const pending = cache.get(key);
+      if (pending) return pending;
+      const job = fetchItem();
+      cache.set(key, job);
+      return job;
+    }
+
+    (async () => {
+      let runs = 0;
+      const cache = new Map<string, Promise<string>>();
+      const work = async () => { runs += 1; return "ok"; };
+      const [a, b] = await Promise.all([loadOnce(cache, "x", work), loadOnce(cache, "x", work)]);
+      console.log(runs, a, b); // prints: 1 ok ok
+    })();
+
+BUSINESS LOGIC:
+- An empty or whitespace-only key returns `{ ok: false, status: 400, code: "missing_key" }`. A request without a key cannot be safely retried.
+- Build a fixed-format fingerprint from `rideId`, `driverId`, and `amountCents`. Identical requests must always produce the exact same string so we can spot mismatches.
+- If a key is currently pending with the same fingerprint, return the same in-flight promise. Both callers get the result of one charge instead of failing or double-charging on a slow network retry.
+- If a key is currently pending or active (not expired) with a different fingerprint, return `{ ok: false, status: 422, code: "body_mismatch" }`. Reusing a key for a different ride or tip amount is a client bug and must fail clearly instead of returning the wrong receipt.
+- If a finished entry is at or past its `expiresAt` (`now() >= entry.expiresAt`), delete it and run a fresh charge. Old keys must expire so memory does not grow forever.
+- If a finished entry is still valid and the fingerprint matches, return `{ ok: true, status: 200, replayed: true, receipt }` without calling `charge`.
+- If `charge(req)` rejects, delete the key from the map and return `{ ok: false, status: 502, code: "charge_failed" }`. A temporary gateway failure must not lock the key forever.
+
+TARGET BOUNDARY:
+- Edit: `src/tipStore.ts`, functions `fingerprint` and `createTipIdempotencyStore`.
+- Reference: `src/types.ts` has `TipRequest`, `TipReceipt`, `TipResult`, and `ChargeTipFn`. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- Two concurrent calls with the same key and body never call `charge` twice.
+- `payTip` never throws an unhandled error; gateway failures return `{ ok: false, status: 502, code: "charge_failed" }`.
+- A failed charge always removes the pending entry so a retry can succeed.
+- A key with a mismatched body never returns another trip's receipt.
+
+HOW TO APPROACH THIS:
+1. Write `fingerprint` first so two requests with identical fields always produce the exact same string.
+2. In `payTip`, validate the key, then check the `Map` before doing any `await`.
+3. Handle the three `Map` cases cleanly: expired done entry, active entry (pending or done) with mismatch vs match, and missing entry.
+4. For a new entry, create the pending promise and store it in the `Map` right away, before any `await`, and clean up the key inside `catch` if `charge` fails.
+
+EDGE CASES & CONSTRAINTS:
+- Key `""` or `"   "` -> `{ ok: false, status: 400, code: "missing_key" }`.
+- Two concurrent `Promise.all` calls with same key and body -> `charge` called once, both resolve `ok: true`.
+- Concurrent call with same key and different `amountCents` -> `{ ok: false, status: 422, code: "body_mismatch" }`.
+- Repeat call after completion before TTL -> `{ ok: true, status: 200, replayed: true, receipt }`.
+- Repeat call at exact `expiresAt` (`now() === ttlMs`) -> expired, `charge` called again, `replayed: false`.
+- First `charge` rejects, second call with same key -> `charge` called twice, second call succeeds.
+
+FINISH CHECKLIST:
+- `fingerprint(req)` returns a deterministic string for `TipRequest` (tests 1 to 6).
+- `payTip(key, req)` handles missing key, concurrent coalescing, replay, 422 mismatch, TTL expiry, and failed charge cleanup (tests 1 to 6).
+
+HINTS:
+- Hint 1: Store a discriminated union in `Map<string, Entry>`: either `{ status: "pending", fingerprint, promise }` or `{ status: "done", fingerprint, receipt, expiresAt }`.
+- Hint 2: Put the `Map.set` for the `"pending"` entry right after creating the async IIFE promise, with no `await` in between.
+- Hint 3: Validate the key first, then look it up in the map. Evict an expired done entry and fall through. For an active entry, reject a fingerprint mismatch with 422, otherwise share the pending promise or replay the saved receipt.
+
+---FILE: src/types.ts (readonly)---
+export interface TipRequest {
+  rideId: string;
+  driverId: string;
+  amountCents: number;
+}
+
+export interface TipReceipt {
+  receiptId: string;
+  amountCents: number;
+}
+
+export type TipResult =
+  | { ok: true; status: 200; replayed: boolean; receipt: TipReceipt }
+  | { ok: false; status: 400; code: "missing_key" }
+  | { ok: false; status: 422; code: "body_mismatch" }
+  | { ok: false; status: 502; code: "charge_failed" };
+
+export type ChargeTipFn = (req: TipRequest) => Promise<TipReceipt>;
+
+export interface TipIdempotencyStore {
+  payTip: (key: string, req: TipRequest) => Promise<TipResult>;
+}
+
+---FILE: src/tipStore.ts---
+import type { ChargeTipFn, TipIdempotencyStore, TipReceipt, TipRequest, TipResult } from "./types";
+
+type Entry =
+  | { status: "pending"; fingerprint: string; promise: Promise<TipResult> }
+  | { status: "done"; fingerprint: string; receipt: TipReceipt; expiresAt: number };
+
+export function fingerprint(req: TipRequest): string {
+  // TODO: return a canonical string for rideId, driverId, and amountCents.
+  return "";
+}
+
+export function createTipIdempotencyStore(
+  ttlMs: number,
+  now: () => number,
+  charge: ChargeTipFn
+): TipIdempotencyStore {
+  const entries = new Map<string, Entry>();
+
+  async function payTip(key: string, req: TipRequest): Promise<TipResult> {
+    // TODO: validate key, coalesce pending promises, replay before TTL, reject mismatches, clean up failures.
+    const receipt = await charge(req);
+    return { ok: true, status: 200, replayed: false, receipt };
+  }
+
+  return { payTip };
+}
+
+---TESTS---
+Input: (async () => { let calls = 0; const s = createTipIdempotencyStore(30000, () => 0, async (r) => { calls += 1; return { receiptId: "tip-1", amountCents: r.amountCents }; }); const r1 = await s.payTip("k1", { rideId: "ride-9", driverId: "drv-2", amountCents: 500 }); const r2 = await s.payTip("k1", { rideId: "ride-9", driverId: "drv-2", amountCents: 500 }); return [calls, r1.ok ? r1.replayed : r1.code, r2.ok ? r2.replayed : r2.code, r2.ok ? r2.receipt.receiptId : ""]; })()
+Expected: [1, false, true, "tip-1"]
+Description: Same key and same body replays the stored receipt without calling charge twice
+
+Input: (async () => { let calls = 0; const s = createTipIdempotencyStore(30000, () => 0, async (r) => { calls += 1; await Promise.resolve(); return { receiptId: "tip-1", amountCents: r.amountCents }; }); const [r1, r2] = await Promise.all([s.payTip("k1", { rideId: "ride-9", driverId: "drv-2", amountCents: 500 }), s.payTip("k1", { rideId: "ride-9", driverId: "drv-2", amountCents: 500 })]); return [calls, r1.ok && r2.ok, r1.ok ? r1.receipt.receiptId : "", r2.ok ? r2.receipt.receiptId : ""]; })()
+Expected: [1, true, "tip-1", "tip-1"]
+Description: Concurrent calls with the same key and body coalesce onto one in-flight promise
+
+Input: (async () => { const s = createTipIdempotencyStore(30000, () => 0, async (r) => { await Promise.resolve(); return { receiptId: "tip-1", amountCents: r.amountCents }; }); const [r1, r2] = await Promise.all([s.payTip("k1", { rideId: "ride-9", driverId: "drv-2", amountCents: 500 }), s.payTip("k1", { rideId: "ride-9", driverId: "drv-2", amountCents: 900 })]); const r3 = await s.payTip("k1", { rideId: "ride-10", driverId: "drv-2", amountCents: 500 }); return [r1.ok, r2.ok ? "ok" : [r2.status, r2.code], r3.ok ? "ok" : [r3.status, r3.code]]; })()
+Expected: [true, [422, "body_mismatch"], [422, "body_mismatch"]]
+Description: Mismatched body while pending or after completion returns 422 body_mismatch
+
+Input: (async () => { let t = 0; let calls = 0; const s = createTipIdempotencyStore(30000, () => t, async (r) => { calls += 1; return { receiptId: "tip-" + calls, amountCents: r.amountCents }; }); await s.payTip("k1", { rideId: "ride-9", driverId: "drv-2", amountCents: 500 }); t = 29999; const r2 = await s.payTip("k1", { rideId: "ride-9", driverId: "drv-2", amountCents: 500 }); t = 30000; const r3 = await s.payTip("k1", { rideId: "ride-9", driverId: "drv-2", amountCents: 500 }); return [calls, r2.ok ? [r2.replayed, r2.receipt.receiptId] : r2.code, r3.ok ? [r3.replayed, r3.receipt.receiptId] : r3.code]; })()
+Expected: [2, [true, "tip-1"], [false, "tip-2"]]
+Description: Key replays at 29999 ms and expires at exactly 30000 ms TTL
+
+Input: (async () => { let calls = 0; const s = createTipIdempotencyStore(30000, () => 0, async (r) => { calls += 1; if (calls === 1) throw new Error("card declined"); return { receiptId: "tip-2", amountCents: r.amountCents }; }); const r1 = await s.payTip("k1", { rideId: "ride-9", driverId: "drv-2", amountCents: 500 }); const r2 = await s.payTip("k1", { rideId: "ride-9", driverId: "drv-2", amountCents: 500 }); return [calls, r1.ok ? "ok" : [r1.status, r1.code], r2.ok ? [r2.replayed, r2.receipt.receiptId] : r2.code]; })()
+Expected: [2, [502, "charge_failed"], [false, "tip-2"]]
+Description: A failed charge removes the key so a retry with the same key can succeed
+
+Input: (async () => { const s = createTipIdempotencyStore(30000, () => 0, async () => ({ receiptId: "tip-1", amountCents: 500 })); const r1 = await s.payTip("", { rideId: "ride-9", driverId: "drv-2", amountCents: 500 }); const r2 = await s.payTip("   ", { rideId: "ride-9", driverId: "drv-2", amountCents: 500 }); return [r1.ok ? "ok" : [r1.status, r1.code], r2.ok ? "ok" : [r2.status, r2.code]]; })()
+Expected: [[400, "missing_key"], [400, "missing_key"]]
+Description: Empty or whitespace-only key returns 400 missing_key
+
+---REFERENCE---
+import type { ChargeTipFn, TipIdempotencyStore, TipReceipt, TipRequest, TipResult } from "./types";
+
+type Entry =
+  | { status: "pending"; fingerprint: string; promise: Promise<TipResult> }
+  | { status: "done"; fingerprint: string; receipt: TipReceipt; expiresAt: number };
+
+export function fingerprint(req: TipRequest): string {
+  return JSON.stringify([req.rideId, req.driverId, req.amountCents]);
+}
+
+export function createTipIdempotencyStore(
+  ttlMs: number,
+  now: () => number,
+  charge: ChargeTipFn
+): TipIdempotencyStore {
+  const entries = new Map<string, Entry>();
+
+  function payTip(key: string, req: TipRequest): Promise<TipResult> {
+    if (key.trim() === "") {
+      return Promise.resolve({ ok: false, status: 400, code: "missing_key" });
+    }
+
+    const fp = fingerprint(req);
+    const existing = entries.get(key);
+
+    if (existing) {
+      if (existing.status === "done" && now() >= existing.expiresAt) {
+        entries.delete(key);
+      } else if (existing.fingerprint !== fp) {
+        return Promise.resolve({ ok: false, status: 422, code: "body_mismatch" });
+      } else if (existing.status === "pending") {
+        return existing.promise;
+      } else {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          replayed: true,
+          receipt: existing.receipt,
+        });
+      }
+    }
+
+    const promise = (async (): Promise<TipResult> => {
+      try {
+        const receipt = await charge(req);
+        entries.set(key, {
+          status: "done",
+          fingerprint: fp,
+          receipt,
+          expiresAt: now() + ttlMs,
+        });
+        return { ok: true, status: 200, replayed: false, receipt };
+      } catch {
+        entries.delete(key);
+        return { ok: false, status: 502, code: "charge_failed" };
+      }
+    })();
+
+    entries.set(key, { status: "pending", fingerprint: fp, promise });
+    return promise;
+  }
+
+  return { payTip };
+}
