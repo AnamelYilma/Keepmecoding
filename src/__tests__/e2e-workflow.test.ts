@@ -86,7 +86,7 @@ function runTestSuite() {
 
   // Simulate user making a code modification
   const originalCode = editableFile.content;
-  const modifiedCode = originalCode.replace('>=', '<=');
+  const modifiedCode = `${originalCode}\n// user edit`;
   editableFile.content = modifiedCode;
 
   const isDirty = files.some(f => f.content !== f.startContent);
