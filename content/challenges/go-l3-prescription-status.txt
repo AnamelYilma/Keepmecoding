@@ -1,0 +1,237 @@
+---METADATA---
+track: 5
+level: 3
+type: Fix Bug
+topic: Business logic
+title: Fix Pharmacy Prescription Status Machine
+summary: A pharmacy app blocks valid prescription steps and lets finished orders move backward. Fix the Go transition lookup so only allowed steps succeed.
+editableLanguage: go
+editableFiles: machine.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A pharmacy app tracks each prescription from the moment the doctor sends it until the patient picks it up.
+- Staff report two problems. Pharmacists cannot mark a new prescription as verified, and a returned bottle can be moved backward to picked up.
+- state machine = a fixed list of statuses plus a table of which moves are allowed.
+- transition = one step from the current status to a new status.
+- audit log = a list of past changes that records who acted and at what time.
+
+GOAL:
+- Fix CanTransition and Transition in machine.go.
+- The code answers two questions: is moving from one status to another allowed, and what is the updated prescription or error?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: CanTransition checks the map in reverse, so it rejects forward steps like received to verified and allows backward steps like verified to received.
+- Expected: only moves listed in allowedMoves succeed, backward or skipped steps return ErrInvalidTransition, same-status moves return ErrSameStatus, and each accepted move appends a history entry with who and when.
+
+LEARN FIRST:
+- Typed constant = a named string type like "type Stage string". The compiler stops you from passing a plain string by mistake.
+- Nested map lookup = checking table[from][to]. If "from" is missing, table[from] is nil, and reading [to] from nil returns false.
+    package main
+
+    import "fmt"
+
+    type Stage string
+
+    const (
+        StageDraft Stage = "draft"
+        StageSent  Stage = "sent"
+    )
+
+    func main() {
+        moves := map[Stage]map[Stage]bool{
+            StageDraft: {StageSent: true},
+        }
+        fmt.Println(moves[StageDraft][StageSent]) // prints: true
+        fmt.Println(moves[StageSent][StageDraft]) // prints: false
+    }
+
+BUSINESS LOGIC:
+- A prescription starts as received. Only a pharmacist can mark it verified, and only verified ones can be filled. This stops unverified medicine from being packed.
+- A filled prescription can move to picked_up. Received, verified, and filled prescriptions can be cancelled before pickup.
+- Once picked_up, a prescription cannot be cancelled. It can only move to returned if the patient brings it back.
+- Cancelled and returned are final. No moves can leave them.
+- Moving to the same status must return ErrSameStatus. A double tap on "Mark Filled" must not succeed quietly without telling the caller.
+- Any disallowed move must return ErrInvalidTransition and leave the prescription unchanged.
+- Each accepted move appends a HistoryEntry with From, To, By, and At.
+
+WHERE TO WORK:
+- Edit: machine.go, functions CanTransition and Transition.
+- Reference: types.go defines Status, the status constants, Prescription, HistoryEntry, ErrSameStatus, ErrInvalidTransition, and at. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Read allowedMoves in machine.go and trace one valid move, such as received to verified, by hand.
+2. Compare the key order in allowedMoves with the key order used inside CanTransition.
+3. Check how Transition uses CanTransition and what it returns for same-status or disallowed moves.
+4. Verify that rejected moves leave the caller's prescription and history untouched.
+
+EDGE CASES TO WATCH:
+- received -> verified -> allowed, records who and when in History.
+- received -> filled -> ErrInvalidTransition because a pharmacist has not verified it yet.
+- verified -> received -> ErrInvalidTransition because prescriptions cannot move backward.
+- filled -> filled -> ErrSameStatus, zero Prescription returned.
+- picked_up -> cancelled -> ErrInvalidTransition; picked_up -> returned -> allowed.
+- cancelled -> received or returned -> picked_up -> ErrInvalidTransition because final statuses never change.
+- unknown status -> CanTransition returns false because missing map keys read as false.
+
+FINISH CHECKLIST:
+- CanTransition(from, to) checks allowedMoves in the right direction (test 1).
+- Transition(rx, next, actor, at) accepts valid forward moves and records HistoryEntry (test 2).
+- Transition rejects backward moves, skipped steps, and final-state exits with ErrInvalidTransition (tests 3 and 5).
+- Transition rejects same-status moves with ErrSameStatus (test 4).
+
+HINTS:
+- Hint 1: Look at CanTransition in machine.go and trace what happens when from is StatusReceived and to is StatusVerified.
+- Hint 2: In allowedMoves, the outer key is the starting status and the inner key is the allowed next status.
+- Hint 3: Compare the order of the two map keys in CanTransition with the order defined in allowedMoves, then re-check both forward and backward moves.
+
+---FILE: types.go (readonly)---
+package main
+
+import (
+	"errors"
+	"time"
+)
+
+// Status represents a prescription lifecycle state.
+type Status string
+
+const (
+	StatusReceived  Status = "received"
+	StatusVerified  Status = "verified"
+	StatusFilled    Status = "filled"
+	StatusPickedUp  Status = "picked_up"
+	StatusCancelled Status = "cancelled"
+	StatusReturned  Status = "returned"
+)
+
+var (
+	ErrSameStatus        = errors.New("prescription is already in that status")
+	ErrInvalidTransition = errors.New("status transition not allowed")
+)
+
+// HistoryEntry records one accepted status change.
+type HistoryEntry struct {
+	From Status    `json:"from"`
+	To   Status    `json:"to"`
+	By   string    `json:"by"`
+	At   time.Time `json:"at"`
+}
+
+// Prescription holds the current status and audit log for one order.
+type Prescription struct {
+	ID      string         `json:"id"`
+	Status  Status         `json:"status"`
+	History []HistoryEntry `json:"history"`
+}
+
+// at builds a fixed test time: 10:00 plus sec seconds, in UTC.
+func at(sec int) time.Time {
+	return time.Date(2026, 4, 1, 10, 0, sec, 0, time.UTC)
+}
+
+func errIs(err, target error) bool {
+	return errors.Is(err, target)
+}
+
+---FILE: machine.go---
+package main
+
+import "time"
+
+var allowedMoves = map[Status]map[Status]bool{
+	StatusReceived:  {StatusVerified: true, StatusCancelled: true},
+	StatusVerified:  {StatusFilled: true, StatusCancelled: true},
+	StatusFilled:    {StatusPickedUp: true, StatusCancelled: true},
+	StatusPickedUp:  {StatusReturned: true},
+	StatusCancelled: {},
+	StatusReturned:  {},
+}
+
+// CanTransition reports whether moving from one status to another is allowed.
+func CanTransition(from, to Status) bool {
+	return allowedMoves[to][from]
+}
+
+// Transition moves rx to next if allowed, recording who made the change and when.
+func Transition(rx Prescription, next Status, actor string, at time.Time) (Prescription, error) {
+	if rx.Status == next {
+		return Prescription{}, ErrSameStatus
+	}
+	if !CanTransition(rx.Status, next) {
+		return Prescription{}, ErrInvalidTransition
+	}
+	history := append([]HistoryEntry{}, rx.History...)
+	history = append(history, HistoryEntry{
+		From: rx.Status,
+		To:   next,
+		By:   actor,
+		At:   at,
+	})
+	rx.Status = next
+	rx.History = history
+	return rx, nil
+}
+
+---TESTS---
+Input: func() any { return []any{CanTransition(StatusReceived, StatusVerified), CanTransition(StatusVerified, StatusReceived), CanTransition(StatusReceived, StatusFilled), CanTransition(StatusPickedUp, StatusReturned)} }()
+Expected: [true, false, false, true]
+Description: CanTransition allows valid forward moves and blocks backward or skipped steps
+
+Input: func() any { rx := Prescription{ID: "rx-1", Status: StatusReceived}; rx1, e1 := Transition(rx, StatusVerified, "pharm-1", at(10)); rx2, e2 := Transition(rx1, StatusFilled, "tech-2", at(20)); var last any; if len(rx2.History) > 1 { last = rx2.History[1] }; return []any{e1 == nil, e2 == nil, rx2.Status, len(rx2.History), last, rx.Status, len(rx.History)} }()
+Expected: [true, true, "filled", 2, { "from": "verified", "to": "filled", "by": "tech-2", "at": "2026-04-01T10:00:20Z" }, "received", 0]
+Description: Valid transitions update status, record who and when in History, and leave the input prescription unchanged
+
+Input: func() any { rx := Prescription{ID: "rx-2", Status: StatusVerified}; _, e1 := Transition(rx, StatusReceived, "tech-1", at(30)); _, e2 := Transition(Prescription{ID: "rx-3", Status: StatusPickedUp}, StatusCancelled, "tech-1", at(40)); return []any{errIs(e1, ErrInvalidTransition), errIs(e2, ErrInvalidTransition)} }()
+Expected: [true, true]
+Description: Backward moves and cancelling a picked-up prescription return ErrInvalidTransition
+
+Input: func() any { rx := Prescription{ID: "rx-4", Status: StatusFilled}; out, err := Transition(rx, StatusFilled, "tech-1", at(50)); return []any{errIs(err, ErrSameStatus), out.Status, len(out.History)} }()
+Expected: [true, "", 0]
+Description: Moving to the same status returns ErrSameStatus and adds no history entry
+
+Input: func() any { rx := Prescription{ID: "rx-5", Status: StatusCancelled}; _, e1 := Transition(rx, StatusReceived, "pharm-1", at(60)); _, e2 := Transition(Prescription{ID: "rx-6", Status: StatusReturned}, StatusPickedUp, "pharm-1", at(70)); return []any{errIs(e1, ErrInvalidTransition), errIs(e2, ErrInvalidTransition)} }()
+Expected: [true, true]
+Description: Final statuses cancelled and returned allow no outgoing transitions
+
+---REFERENCE---
+package main
+
+import "time"
+
+var allowedMoves = map[Status]map[Status]bool{
+	StatusReceived:  {StatusVerified: true, StatusCancelled: true},
+	StatusVerified:  {StatusFilled: true, StatusCancelled: true},
+	StatusFilled:    {StatusPickedUp: true, StatusCancelled: true},
+	StatusPickedUp:  {StatusReturned: true},
+	StatusCancelled: {},
+	StatusReturned:  {},
+}
+
+// CanTransition reports whether moving from one status to another is allowed.
+func CanTransition(from, to Status) bool {
+	return allowedMoves[from][to]
+}
+
+// Transition moves rx to next if allowed, recording who made the change and when.
+func Transition(rx Prescription, next Status, actor string, at time.Time) (Prescription, error) {
+	if rx.Status == next {
+		return Prescription{}, ErrSameStatus
+	}
+	if !CanTransition(rx.Status, next) {
+		return Prescription{}, ErrInvalidTransition
+	}
+	history := append([]HistoryEntry{}, rx.History...)
+	history = append(history, HistoryEntry{
+		From: rx.Status,
+		To:   next,
+		By:   actor,
+		At:   at,
+	})
+	rx.Status = next
+	rx.History = history
+	return rx, nil
+}
