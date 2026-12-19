@@ -1,0 +1,258 @@
+---METADATA---
+track: 6
+level: 4
+type: Fix Bug
+topic: CRUD & Querying
+title: Fix PATCH So Null Clears a Field
+summary: In a to-do app, people cannot remove a due date from a task. Fix the Go update code so it can tell a field that was not sent from a field that was sent as null.
+editableLanguage: go
+editableFiles: patch.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A to-do app lets people edit one part of a task, like its title, its due date, or the done box.
+- A user removes the due date from "Pay rent". The app sends {"due": null}. The server says OK, but the date is still there, and the app keeps sending "overdue" alerts.
+- PATCH = an update that sends only the fields that changed. Every other field must stay as it is.
+- null in JSON = "this field is now empty". It is not the same as leaving the field out.
+
+GOAL:
+- Fix ApplyPatch so each field is handled in one of three ways: not sent, sent as null, or sent with a value.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: {"due": null} keeps the old due date. {"title": null} is accepted and does nothing. A body that is only null is accepted too.
+- Expected: a field that was not sent stays the same. "due": null removes the due date. null for title or done gives ErrCannotClear.
+- Expected: a body that is not a JSON object, has an unknown key, or has a wrong value gives ErrBadBody.
+
+LEARN FIRST:
+- Pointer field trap = json.Unmarshal puts nil in a *string field for a missing key. It also puts nil there for null. After decoding, you cannot tell them apart.
+- json.RawMessage = the raw bytes of one JSON value, kept for later.
+- Decode a body into map[string]json.RawMessage. The map shows which keys were sent and what each one holds. Then decode each value into the right type.
+    package main
+
+    import (
+        "encoding/json"
+        "fmt"
+    )
+
+    type Weather struct {
+        City *string `json:"city"`
+    }
+
+    func main() {
+        var a, b Weather
+        json.Unmarshal([]byte(`{"city": null}`), &a)
+        json.Unmarshal([]byte(`{}`), &b)
+        fmt.Println(a.City == nil, b.City == nil)
+
+        var fields map[string]json.RawMessage
+        json.Unmarshal([]byte(`{"city": null, "units": "C"}`), &fields)
+        city, sent := fields["city"]
+        fmt.Println(sent, string(city))
+        _, sent = fields["lang"]
+        fmt.Println(sent)
+
+        var units string
+        err := json.Unmarshal(fields["units"], &units)
+        fmt.Println(units, err)
+    }
+    // prints: true true
+    // prints: true null
+    // prints: false
+    // prints: C <nil>
+
+BUSINESS LOGIC:
+- A key that is not in the body keeps its old value. The app sends only what the user changed.
+- "due": null removes the due date. Then the task has no deadline and gets no overdue alerts.
+- "title": null and "done": null give ErrCannotClear. Every task needs a title on the list, and a task is either done or not.
+- An empty title, a due date that is not YYYY-MM-DD, or a value of the wrong type gives ErrBadBody. The starter already checks these, keep them.
+- An unknown key, like "owner", gives ErrBadBody. A user must not move a task into another person's list.
+- A body that is not a JSON object, including a plain null, gives ErrBadBody. It is a broken request, not an empty change.
+- Never change the caller's Task, and never change the date its Due pointer points to. Another part of the server may still use the old task.
+
+WHERE TO WORK:
+- Edit: patch.go, the function ApplyPatch. You may add small helpers there and remove taskPatch.
+- Reference: task.go has Task, ErrBadBody, ErrCannotClear and the test helper sample. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Run {"due": null} through the starter on paper. What is p.Due after Decode, and how is that different from {}?
+2. Pick a decoding step that keeps "was this key sent?" and "is it null?" as two separate facts.
+3. For each known key, decide what null means, then what a real value means. Decide what an unknown key means.
+4. Return Task{} and the error at the first problem, so a half-applied task never leaves the function.
+
+EDGE CASES TO WATCH:
+- {} -> the task is unchanged, no error.
+- {"due": null} -> due becomes nil, title and done stay. This is the main trap.
+- {"done": true} -> done is true, the old due date stays.
+- {"title": null} or {"done": null} -> ErrCannotClear.
+- null, [1], or not json -> ErrBadBody.
+- {"owner": "ana"}, {"title": ""}, {"done": "yes"}, {"due": "tomorrow"} -> ErrBadBody.
+
+FINISH CHECKLIST:
+- ApplyPatch(t, body) returns the updated Task and nil, or Task{} and ErrBadBody or ErrCannotClear (tests 1 to 5).
+- The caller's Task, including what its Due pointer points to, is unchanged (test 5).
+
+HINTS:
+- Hint 1: Look at the taskPatch struct. Ask which value p.Due has after {"due": null} and which value it has after {}.
+- Hint 2: A pointer can only say "nil" or "not nil", but you need three answers. A map from key to raw JSON keeps all three.
+- Hint 3: Work in this order. First decode the whole body and refuse anything that is not an object. Then handle one key at a time, and ask about null before you decode its value.
+
+---FILE: task.go (readonly)---
+package main
+
+import "errors"
+
+var (
+	ErrBadBody     = errors.New("bad request body")
+	ErrCannotClear = errors.New("this field cannot be empty")
+)
+
+// Task is one item on a to-do list. Due is a date like "2026-03-01", or nil for no date.
+type Task struct {
+	Title string  `json:"title"`
+	Due   *string `json:"due"`
+	Done  bool    `json:"done"`
+}
+
+// Test helpers.
+
+func sample() Task {
+	due := "2026-03-01"
+	return Task{Title: "Pay rent", Due: &due}
+}
+
+func errIs(err, target error) bool {
+	return errors.Is(err, target)
+}
+
+---FILE: patch.go---
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"time"
+)
+
+// taskPatch holds the fields a client may send. A nil pointer means "not sent".
+type taskPatch struct {
+	Title *string `json:"title"`
+	Due   *string `json:"due"`
+	Done  *bool   `json:"done"`
+}
+
+// ApplyPatch returns t with the fields from the JSON body applied.
+func ApplyPatch(t Task, body []byte) (Task, error) {
+	var p taskPatch
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil {
+		return Task{}, ErrBadBody
+	}
+	if p.Title != nil {
+		if strings.TrimSpace(*p.Title) == "" {
+			return Task{}, ErrBadBody
+		}
+		t.Title = *p.Title
+	}
+	if p.Due != nil {
+		if _, err := time.Parse(time.DateOnly, *p.Due); err != nil {
+			return Task{}, ErrBadBody
+		}
+		t.Due = p.Due
+	}
+	if p.Done != nil {
+		t.Done = *p.Done
+	}
+	return t, nil
+}
+
+---TESTS---
+Input: func() any { t, err := ApplyPatch(sample(), []byte(`{"due": null}`)); return []any{t, err == nil} }()
+Expected: [{"title": "Pay rent", "due": null, "done": false}, true]
+Description: The trap: null removes the due date and the other fields stay the same
+
+Input: func() any { a, e1 := ApplyPatch(sample(), []byte(`{"done": true}`)); b, e2 := ApplyPatch(sample(), []byte(`{}`)); return []any{a, b, e1 == nil && e2 == nil} }()
+Expected: [{"title": "Pay rent", "due": "2026-03-01", "done": true}, {"title": "Pay rent", "due": "2026-03-01", "done": false}, true]
+Description: A sent value changes its field, and fields that were not sent keep their old values
+
+Input: func() any { _, e1 := ApplyPatch(sample(), []byte(`{"title": null}`)); _, e2 := ApplyPatch(sample(), []byte(`{"done": null}`)); return []any{errIs(e1, ErrCannotClear), errIs(e2, ErrCannotClear)} }()
+Expected: [true, true]
+Description: null on a field that may not be empty gives ErrCannotClear
+
+Input: func() any { out := []any{}; for _, b := range []string{`null`, `[1]`, `not json`, `{"owner": "ana"}`, `{"title": ""}`, `{"done": "yes"}`, `{"due": "tomorrow"}`} { _, err := ApplyPatch(sample(), []byte(b)); out = append(out, errIs(err, ErrBadBody)) }; return out }()
+Expected: [true, true, true, true, true, true, true]
+Description: A null body, a non-object, an unknown key, an empty title and wrong values all give ErrBadBody
+
+Input: func() any { in := sample(); out, err := ApplyPatch(in, []byte(`{"due": "2026-04-15", "title": "Pay rent now"}`)); return []any{*in.Due, in.Title, *out.Due, out.Title, err == nil} }()
+Expected: ["2026-03-01", "Pay rent", "2026-04-15", "Pay rent now", true]
+Description: A new due date is set without changing the caller's task or its old date
+
+---REFERENCE---
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"time"
+)
+
+// ApplyPatch returns t with the fields from the JSON body applied.
+// A key that is not sent keeps its value. A key sent as null empties the
+// field, if that field may be empty.
+func ApplyPatch(t Task, body []byte) (Task, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
+		return Task{}, ErrBadBody // fields is nil when the body is a plain null
+	}
+	for key, raw := range fields {
+		switch key {
+		case "title":
+			if isNull(raw) {
+				return Task{}, ErrCannotClear
+			}
+			if json.Unmarshal(raw, &t.Title) != nil || strings.TrimSpace(t.Title) == "" {
+				return Task{}, ErrBadBody
+			}
+		case "done":
+			if isNull(raw) {
+				return Task{}, ErrCannotClear
+			}
+			if json.Unmarshal(raw, &t.Done) != nil {
+				return Task{}, ErrBadBody
+			}
+		case "due":
+			due, err := readDue(raw)
+			if err != nil {
+				return Task{}, err
+			}
+			t.Due = due
+		default:
+			return Task{}, ErrBadBody
+		}
+	}
+	return t, nil
+}
+
+func isNull(raw json.RawMessage) bool {
+	return string(raw) == "null"
+}
+
+// readDue returns nil for null, or a pointer to a new, checked date string.
+// A new string keeps the caller's old date safe.
+func readDue(raw json.RawMessage) (*string, error) {
+	if isNull(raw) {
+		return nil, nil
+	}
+	var due string
+	if json.Unmarshal(raw, &due) != nil {
+		return nil, ErrBadBody
+	}
+	if _, err := time.Parse(time.DateOnly, due); err != nil {
+		return nil, ErrBadBody
+	}
+	return &due, nil
+}
