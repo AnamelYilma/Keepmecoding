@@ -1,0 +1,286 @@
+---METADATA---
+track: 7
+level: 7
+type: Fix Bug
+topic: Security
+title: Fix SQL Injection in Transaction Search
+summary: The bank app's transaction search pastes what customers type straight into the database command. A tester used this to see other people's payments. Fix it so typed text can never change the command.
+editableLanguage: go
+editableFiles: search.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A bank app has a "My transactions" screen. Customers can filter by status and by a smallest amount.
+- They can also pick a sort order and how many rows to see.
+- A security tester typed done' OR '1'='1 into the status filter. The screen showed transactions from other customers' accounts.
+- Leaked bank data means fines, news stories and customers who leave. This must be fixed before the next release.
+- SQL injection = customer text becomes part of the SQL command, so the customer can change what the command does.
+- placeholder = a marker like $1 in the SQL text. The database fills it from a separate args list, and never reads that value as SQL.
+- args = the list of values that go with the placeholders. $1 is args[0], $2 is args[1], and so on.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix BuildTxSearch and orderClause in search.go. The question: can any customer text change the meaning of our SQL?
+- This code does not talk to the database. It returns a Query with the SQL text and the args. The database driver uses both later.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: the status filter and the sort order are pasted into the SQL text as the customer typed them.
+- Current: the LIMIT placeholder points at the wrong value, so the page size is really the account id.
+- Expected: every customer value is in Args, and the text only shows $1, $2, $3 in order.
+- Expected: the sort column and direction come only from our fixed list. Anything else returns ErrBadSort.
+
+LEARN FIRST:
+- Closure = a small func written inside another func. It can read and change the variables around it.
+- It uses the outer variable itself, not a copy. So a change made inside the closure is still there after it returns.
+    package main
+
+    import "fmt"
+
+    func main() {
+        total := 0
+        addItem := func(price int) {
+            total += price
+        }
+        addItem(300)
+        addItem(150)
+        fmt.Println(total)
+    }
+    // prints: 450
+
+BUSINESS LOGIC:
+- Every customer value goes into Args and shows in the text only as $n. Then done' OR '1'='1 is only a status name that matches nothing.
+- The number in $n must be the position of its value in Args, counting from 1. A wrong number reads the wrong value, even with no attacker.
+- Add the value and write its number in one step. Counting by hand drifts each time someone adds a new filter.
+- A placeholder holds a value, but never a column name or ASC or DESC. ORDER BY $3 sorts every row by the same fixed value, so the sort does nothing.
+- So the customer sends a sort key like "amount", and we write our own column name from sortColumns. Unknown keys return ErrBadSort.
+- A real column name like "created_at" is not a key, so it is refused too. The customer never talks in column names.
+- Direction must be exactly "asc" or "desc". Anything else, even "asc; DROP TABLE transactions", returns ErrBadSort.
+- Empty sort means "newest". Empty direction means "desc". Newest first is what a bank customer expects.
+- MinCents is a pointer. nil means "no filter", but 0 is a real filter. Keep this part as it is: it already works.
+- Page size rules live in pageSize and already work: 0 means 20, more than 100 becomes 100, below 0 is ErrBadLimit.
+- An empty account id returns ErrNoAccount. A query without it would search every customer's transactions.
+
+TARGET BOUNDARY:
+- Edit: search.go, the functions BuildTxSearch and orderClause.
+- Reference: types.go has Filter, Query, the error values, sortColumns, pageSize and small test helpers. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- No customer text ever appears in the SQL text. There is never a quote character in it.
+- len(Args) equals the highest $n, and $1, $2, $3 appear in order with no gap.
+- account_id = $1 is always the first condition, so a search stays inside one account.
+- When any check fails, the function returns an empty Query and the error. It never returns half a query.
+
+HOW TO APPROACH THIS:
+1. Read BuildTxSearch and mark every place where a value goes into the text. For each one ask: who controls this value?
+2. Compare the MinCents lines with the LIMIT lines. Both pick a number. Why is one right and the other wrong?
+3. Think of one small tool that stores a value and gives back its placeholder, so a number can never point at the wrong value again.
+4. Then fix orderClause. Decide which parts of "ORDER BY x DESC" may come from the customer, and how.
+
+EDGE CASES & CONSTRAINTS:
+- Status done' OR '1'='1 -> text has "status = $2", and the string is in Args unchanged.
+- Filter{} -> "... WHERE account_id = $1 ORDER BY created_at DESC LIMIT $2", Args ["acc_1", 20].
+- MinCents pointing at 0 -> "amount_cents >= $n" is added with the value 0.
+- Sort "created_at", "amount; DROP TABLE transactions", or Dir "ASC" -> ErrBadSort.
+- Limit 100 -> 100. Limit 101 -> 100. Limit -1 -> ErrBadLimit.
+- Account id "" -> ErrNoAccount and an empty Query.
+
+FINISH CHECKLIST:
+- BuildTxSearch(accountID, f) returns a Query where every value is in Args and each $n matches its value (tests 1, 2, 3, 5, 6).
+- orderClause(sort, dir) returns " ORDER BY <column> ASC|DESC" from sortColumns, or ErrBadSort (tests 1, 3, 4).
+
+HINTS:
+- Hint 1: Search for fmt.Sprintf in search.go. Every call that puts a value into the SQL text is a suspect.
+- Hint 2: Run the Filter{} case by hand. Write down Args and the LIMIT number at each line. Why do they disagree? Counting and adding in two separate places is what drifts.
+- Hint 3: Use one small func for every value, the account id too: it keeps the value and gives back its $n text. In orderClause: fill in defaults, look up the key, check the direction, then build the text.
+
+---FILE: types.go (readonly)---
+package main
+
+import (
+	"errors"
+	"strings"
+)
+
+var (
+	ErrNoAccount = errors.New("account id is required")
+	ErrBadSort   = errors.New("unknown sort order")
+	ErrBadLimit  = errors.New("page size must not be negative")
+)
+
+// Filter is what the customer chose on the screen.
+type Filter struct {
+	Status   string // "" means any status
+	MinCents *int64 // nil means no smallest amount
+	Sort     string // a key of sortColumns, "" means newest
+	Dir      string // "asc" or "desc", "" means desc
+	Limit    int    // 0 means the default page size
+}
+
+// Query is what the database driver receives.
+type Query struct {
+	SQL  string `json:"sql"`
+	Args []any  `json:"args"`
+}
+
+// sortColumns maps the sort keys a customer may send to our real columns.
+var sortColumns = map[string]string{
+	"newest": "created_at",
+	"amount": "amount_cents",
+}
+
+// pageSize turns the requested limit into a safe page size.
+func pageSize(n int) (int, error) {
+	switch {
+	case n < 0:
+		return 0, ErrBadLimit
+	case n == 0:
+		return 20, nil
+	case n > 100:
+		return 100, nil
+	}
+	return n, nil
+}
+
+// Test helpers.
+
+// cents makes a MinCents value.
+func cents(v int64) *int64 { return &v }
+
+func hasText(s, sub string) bool { return strings.Contains(s, sub) }
+
+func endsWith(s, suffix string) bool { return strings.HasSuffix(s, suffix) }
+
+func errIs(err, target error) bool { return errors.Is(err, target) }
+
+---FILE: search.go---
+package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+// BuildTxSearch builds the query for the "My transactions" screen.
+func BuildTxSearch(accountID string, f Filter) (Query, error) {
+	if accountID == "" {
+		return Query{}, ErrNoAccount
+	}
+	limit, err := pageSize(f.Limit)
+	if err != nil {
+		return Query{}, err
+	}
+	order, err := orderClause(f.Sort, f.Dir)
+	if err != nil {
+		return Query{}, err
+	}
+
+	var sb strings.Builder
+	args := []any{accountID}
+	sb.WriteString("SELECT id, amount_cents, status, created_at FROM transactions WHERE account_id = $1")
+	if f.Status != "" {
+		sb.WriteString(fmt.Sprintf(" AND status = '%s'", f.Status))
+	}
+	if f.MinCents != nil {
+		args = append(args, *f.MinCents)
+		sb.WriteString(fmt.Sprintf(" AND amount_cents >= $%d", len(args)))
+	}
+	sb.WriteString(order)
+	sb.WriteString(fmt.Sprintf(" LIMIT $%d", len(args)))
+	args = append(args, limit)
+	return Query{SQL: sb.String(), Args: args}, nil
+}
+
+// orderClause builds the ORDER BY part of the query.
+func orderClause(sort, dir string) (string, error) {
+	if sort == "" {
+		sort = "created_at"
+	}
+	if dir == "" {
+		dir = "desc"
+	}
+	return fmt.Sprintf(" ORDER BY %s %s", sort, strings.ToUpper(dir)), nil
+}
+
+---TESTS---
+Input: func() any { q, err := BuildTxSearch("acc_1", Filter{Status: "pending", MinCents: cents(0), Sort: "amount", Dir: "asc", Limit: 50}); return []any{err == nil, q} }()
+Expected: [true, {"sql": "SELECT id, amount_cents, status, created_at FROM transactions WHERE account_id = $1 AND status = $2 AND amount_cents >= $3 ORDER BY amount_cents ASC LIMIT $4", "args": ["acc_1", "pending", 0, 50]}]
+Description: Happy path: every value is a numbered placeholder, MinCents 0 is a real filter, the sort column comes from the list
+
+Input: func() any { q, _ := BuildTxSearch("acc_1", Filter{Status: "done' OR '1'='1"}); return []any{hasText(q.SQL, "'"), hasText(q.SQL, "status = $2"), q.Args[1]} }()
+Expected: [false, true, "done' OR '1'='1"]
+Description: The trap: an injection string in the status filter stays a value and never reaches the SQL text
+
+Input: func() any { q, err := BuildTxSearch("acc_1", Filter{}); return []any{err == nil, q} }()
+Expected: [true, {"sql": "SELECT id, amount_cents, status, created_at FROM transactions WHERE account_id = $1 ORDER BY created_at DESC LIMIT $2", "args": ["acc_1", 20]}]
+Description: Defaults: newest first, 20 rows, and LIMIT points at the page size, not the account id
+
+Input: func() any { out := []any{}; for _, f := range []Filter{{Sort: "amount; DROP TABLE transactions"}, {Sort: "created_at"}, {Sort: "amount", Dir: "ASC"}, {Dir: "asc; DROP TABLE transactions"}} { q, err := BuildTxSearch("acc_1", f); out = append(out, errIs(err, ErrBadSort) && q.SQL == "") }; return out }()
+Expected: [true, true, true, true]
+Description: The trap: only keys from sortColumns and exactly asc or desc are accepted, and a refused search returns no query
+
+Input: func() any { out := []any{}; for _, n := range []int{1, 100, 101} { q, _ := BuildTxSearch("acc_1", Filter{Limit: n}); out = append(out, q.Args[len(q.Args)-1], endsWith(q.SQL, "LIMIT $2")) }; _, err := BuildTxSearch("acc_1", Filter{Limit: -1}); return append(out, errIs(err, ErrBadLimit)) }()
+Expected: [1, true, 100, true, 100, true, true]
+Description: Limit boundaries: 1 and 100 are kept, 101 is capped at 100, -1 is refused, and LIMIT is always the last placeholder
+
+Input: func() any { q, err := BuildTxSearch("", Filter{Status: "pending"}); return []any{errIs(err, ErrNoAccount), q.SQL, len(q.Args)} }()
+Expected: [true, "", 0]
+Description: An empty account id is refused with ErrNoAccount and an empty query
+
+---REFERENCE---
+package main
+
+import (
+	"strconv"
+	"strings"
+)
+
+// BuildTxSearch builds the query for the "My transactions" screen.
+func BuildTxSearch(accountID string, f Filter) (Query, error) {
+	if accountID == "" {
+		return Query{}, ErrNoAccount
+	}
+	limit, err := pageSize(f.Limit)
+	if err != nil {
+		return Query{}, err
+	}
+	order, err := orderClause(f.Sort, f.Dir)
+	if err != nil {
+		return Query{}, err
+	}
+
+	var sb strings.Builder
+	var args []any
+	// arg stores v and returns its placeholder, so the number always matches the value.
+	arg := func(v any) string {
+		args = append(args, v)
+		return "$" + strconv.Itoa(len(args))
+	}
+	sb.WriteString("SELECT id, amount_cents, status, created_at FROM transactions WHERE account_id = " + arg(accountID))
+	if f.Status != "" {
+		sb.WriteString(" AND status = " + arg(f.Status))
+	}
+	if f.MinCents != nil {
+		sb.WriteString(" AND amount_cents >= " + arg(*f.MinCents))
+	}
+	sb.WriteString(order)
+	sb.WriteString(" LIMIT " + arg(limit))
+	return Query{SQL: sb.String(), Args: args}, nil
+}
+
+// orderClause builds the ORDER BY part of the query.
+// Column names cannot be placeholders, so they come only from sortColumns.
+func orderClause(sort, dir string) (string, error) {
+	if sort == "" {
+		sort = "newest"
+	}
+	if dir == "" {
+		dir = "desc"
+	}
+	col, ok := sortColumns[sort]
+	if !ok || (dir != "asc" && dir != "desc") {
+		return "", ErrBadSort
+	}
+	return " ORDER BY " + col + " " + strings.ToUpper(dir), nil
+}
