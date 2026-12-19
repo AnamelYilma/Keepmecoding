@@ -1,0 +1,318 @@
+---METADATA---
+track: 9
+level: 5
+type: Fix Bug
+topic: Logging
+title: Fix Request ID and Redaction in Go Slog
+summary: Fix a hospital lab results API logger so every log line keeps its request ID, secrets stay redacted in any letter case, and debug logs hide at info level.
+editableLanguage: go
+editableFiles: logger.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A hospital lab results API writes JSON log lines so doctors and support staff can trace one patient request when a lookup fails.
+- Support reports two bugs. First, request IDs are missing from the logs, so no one can filter all lines for one visit. Second, mixed-case fields like Authorization and cardNumber appear in plain text in log files.
+- structured log = each log line is a JSON object with named fields, not a free sentence, so tools can search "all lines for request abc".
+- JSON = a text format that stores data as key-value pairs like {"id":"123"}.
+- header = a small label sent with an API request, such as X-Request-ID.
+- request ID = a short id attached to every log line from one API call, either from a header or generated fresh.
+- redact = replace a secret value with "[REDACTED]" before writing the log line.
+- log level = a label like debug or info that controls which log lines are kept and which are skipped.
+- child logger = a copy of a logger with extra fields attached, while the parent logger stays unchanged.
+- context = Go's carrier value (context.Context) that passes request data from one function to the next.
+- slog = Go's built-in structured logging package (log/slog).
+
+GOAL:
+- Fix logger.go (redactAttr and AttachRequestLogger) so every request log keeps its request_id and every secret field is redacted regardless of letter case.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: AttachRequestLogger loses the request_id, and redactAttr only hides all-lowercase secret keys.
+- Expected: AttachRequestLogger stores a logger with request_id in context, and redactAttr hides secret keys in any case, including inside slog.Group.
+
+LEARN FIRST:
+- slog.Logger.With returns a new logger = calling l.With("k", "v") never changes l. If you ignore the return value, the new field is lost.
+    package main
+
+    import (
+        "bytes"
+        "fmt"
+        "log/slog"
+    )
+
+    func main() {
+        var buf bytes.Buffer
+        parent := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{
+            ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+                if a.Key == slog.TimeKey {
+                    return slog.Attr{}
+                }
+                return a
+            },
+        }))
+        parent.With("desk", "A1") // ignored return value
+        child := parent.With("desk", "B2")
+        parent.Info("open")
+        child.Info("open")
+        fmt.Print(buf.String())
+    }
+    // prints: {"level":"INFO","msg":"open"}
+    // prints: {"level":"INFO","msg":"open","desk":"B2"}
+- ReplaceAttr = a function in slog.HandlerOptions that runs on every field before JSON is written, including fields inside slog.Group.
+    package main
+
+    import (
+        "bytes"
+        "fmt"
+        "log/slog"
+        "strings"
+    )
+
+    func main() {
+        var buf bytes.Buffer
+        h := slog.NewJSONHandler(&buf, &slog.HandlerOptions{
+            ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+                if len(groups) == 0 && a.Key == slog.TimeKey {
+                    return slog.Attr{}
+                }
+                if strings.EqualFold(a.Key, "pin") {
+                    return slog.String(a.Key, "****")
+                }
+                return a
+            },
+        })
+        slog.New(h).Info("check", slog.Group("card", "PIN", "1234"))
+        fmt.Print(buf.String())
+    }
+    // prints: {"level":"INFO","msg":"check","card":{"PIN":"****"}}
+
+BUSINESS LOGIC:
+- Every log line for one request must carry the same request_id, so support can pull every line for one visit in one search.
+- Use incomingID only when it is 1 to 64 characters with no spaces or newlines, otherwise call newID(). This stops a bad header from breaking log lines or injecting fake entries.
+- Fields named password, token, authorization, cardNumber, or secret (in any letter case) must be replaced with "[REDACTED]", including inside nested slog.Group values. Log files are shared with support and monitoring tools, so plain secrets would leak patient or billing data.
+- A card number stored under an unrelated field name like "note" is out of scope for this logger. Only known secret field names are redacted.
+- Child loggers add fields such as lab_id without changing the parent logger stored in context. Otherwise one step's lab_id would leak onto later unrelated log lines.
+- The log level filters lines. Debug lines are hidden when the logger is set to info level, so high-volume debug chatter does not flood production logs.
+
+WHERE TO WORK:
+- Edit: logger.go, functions redactAttr and AttachRequestLogger.
+- Reference: context.go has WithLogger, FromContext, and the test helper logLines. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Read AttachRequestLogger and trace what happens to the value returned by base.With.
+2. Check how incomingID is validated before deciding whether to call newID().
+3. Read redactAttr and check what happens when a field key uses uppercase or camelCase letters.
+4. Check LogLabStep to be sure child fields do not leak back to the parent logger.
+
+EDGE CASES TO WATCH:
+- Empty or whitespace-containing incomingID (like "" or "bad id") -> fall back to newID().
+- Mixed-case or camelCase keys like "Authorization" or "cardNumber" inside slog.Group -> value becomes "[REDACTED]".
+- LogLabStep logs with "lab_id", then caller logs again with FromContext(ctx) -> second line has no "lab_id".
+- Debug log when level is slog.LevelInfo -> line is not written.
+- Top-level time key -> removed so log output is deterministic in tests.
+
+FINISH CHECKLIST:
+- redactAttr hides secret keys case-insensitively, including inside groups, and removes top-level time (tests 2, 3).
+- AttachRequestLogger validates incomingID and saves the logger with request_id into context (tests 1, 2, 4).
+- Parent logger in context keeps request_id and never gains child fields from LogLabStep (tests 1, 4).
+
+HINTS:
+- Hint 1: Look at the line in AttachRequestLogger that calls base.With. Where does the returned logger go?
+- Hint 2: In redactAttr, secretKeys stores lowercase names, but incoming log keys can be "Authorization" or "cardNumber".
+- Hint 3: First capture the logger returned by base.With and pass that to WithLogger. Then normalize a.Key before looking it up in secretKeys.
+
+---FILE: context.go (readonly)---
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"strings"
+)
+
+type loggerCtxKey struct{}
+
+// WithLogger stores l on ctx so request handlers can read it later.
+func WithLogger(ctx context.Context, l *slog.Logger) context.Context {
+	return context.WithValue(ctx, loggerCtxKey{}, l)
+}
+
+// FromContext returns the logger stored on ctx, or slog.Default() if none is set.
+func FromContext(ctx context.Context) *slog.Logger {
+	if l, ok := ctx.Value(loggerCtxKey{}).(*slog.Logger); ok && l != nil {
+		return l
+	}
+	return slog.Default()
+}
+
+// logGroup wraps slog.Group for test inputs.
+func logGroup(name string, args ...any) slog.Attr {
+	return slog.Group(name, args...)
+}
+
+func newLogBuf() *bytes.Buffer { return &bytes.Buffer{} }
+
+func bgCtx() context.Context { return context.Background() }
+
+const (
+	levelInfo  = slog.LevelInfo
+	levelDebug = slog.LevelDebug
+)
+
+// logLines parses newline-delimited JSON logs from buf for test assertions.
+func logLines(buf *bytes.Buffer) []map[string]any {
+	raw := strings.TrimSpace(buf.String())
+	if raw == "" {
+		return []map[string]any{}
+	}
+	parts := strings.Split(raw, "\n")
+	out := make([]map[string]any, 0, len(parts))
+	for _, line := range parts {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			out = append(out, map[string]any{"parse_error": err.Error()})
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+---FILE: logger.go---
+package main
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"strings"
+)
+
+var secretKeys = map[string]bool{
+	"password":      true,
+	"token":         true,
+	"authorization": true,
+	"cardnumber":    true,
+	"secret":        true,
+}
+
+func isValidRequestID(id string) bool {
+	return id != "" && len(id) <= 64 && !strings.ContainsAny(id, " \t\r\n")
+}
+
+// redactAttr removes the time field for deterministic output and masks secret values.
+func redactAttr(groups []string, a slog.Attr) slog.Attr {
+	if len(groups) == 0 && a.Key == slog.TimeKey {
+		return slog.Attr{}
+	}
+	if secretKeys[a.Key] {
+		return slog.String(a.Key, "[REDACTED]")
+	}
+	return a
+}
+
+// NewLogger builds a JSON slog.Logger writing to out at the given minimum level.
+func NewLogger(out io.Writer, level slog.Level) *slog.Logger {
+	return slog.New(slog.NewJSONHandler(out, &slog.HandlerOptions{
+		Level:       level,
+		ReplaceAttr: redactAttr,
+	}))
+}
+
+// AttachRequestLogger picks a valid incomingID or calls newID, binds request_id, and saves the logger on ctx.
+func AttachRequestLogger(ctx context.Context, base *slog.Logger, incomingID string, newID func() string) (context.Context, string) {
+	id := incomingID
+	if !isValidRequestID(id) {
+		id = newID()
+	}
+	base.With("request_id", id)
+	return WithLogger(ctx, base), id
+}
+
+// LogLabStep logs one lab step using a child logger with lab_id without changing the parent logger.
+func LogLabStep(ctx context.Context, step string, labID string, attrs ...any) {
+	child := FromContext(ctx).With("lab_id", labID)
+	child.Info(step, attrs...)
+}
+
+---TESTS---
+Input: func() any { buf := newLogBuf(); base := NewLogger(buf, levelInfo); ctx, id := AttachRequestLogger(bgCtx(), base, "req-101", func() string { return "gen-1" }); FromContext(ctx).Debug("hidden"); LogLabStep(ctx, "fetch result", "lab-7"); return []any{id, logLines(buf)} }()
+Expected: ["req-101", [{"level": "INFO", "msg": "fetch result", "request_id": "req-101", "lab_id": "lab-7"}]]
+Description: Valid incoming X-Request-ID is kept, debug is hidden at info level, and log line has request_id and lab_id
+
+Input: func() any { buf := newLogBuf(); base := NewLogger(buf, levelInfo); ctx, id := AttachRequestLogger(bgCtx(), base, "bad id", func() string { return "gen-42" }); FromContext(ctx).Info("charge", "Authorization", "Bearer test_secret_123", logGroup("billing", "cardNumber", "4111-0000-0000-1234", "cents", 500)); return []any{id, logLines(buf)} }()
+Expected: ["gen-42", [{"level": "INFO", "msg": "charge", "request_id": "gen-42", "Authorization": "[REDACTED]", "billing": {"cardNumber": "[REDACTED]", "cents": 500}}]]
+Description: Invalid incoming ID falls back to newID, and mixed-case secrets at top level and inside slog.Group are redacted
+
+Input: func() any { buf := newLogBuf(); base := NewLogger(buf, levelDebug); ctx, _ := AttachRequestLogger(bgCtx(), base, "", func() string { return "gen-9" }); FromContext(ctx).Debug("auth check", "password", "test_pw_1", "token", "tok_test_2"); return logLines(buf) }()
+Expected: [{"level": "DEBUG", "msg": "auth check", "request_id": "gen-9", "password": "[REDACTED]", "token": "[REDACTED]"}]
+Description: Empty incoming ID uses generator, debug level allows debug logs, and lowercase secrets are redacted
+
+Input: func() any { buf := newLogBuf(); base := NewLogger(buf, levelInfo); ctx, _ := AttachRequestLogger(bgCtx(), base, "req-55", func() string { return "gen-0" }); LogLabStep(ctx, "step one", "lab-3"); FromContext(ctx).Info("step two"); base.Info("parent"); return logLines(buf) }()
+Expected: [{"level": "INFO", "msg": "step one", "request_id": "req-55", "lab_id": "lab-3"}, {"level": "INFO", "msg": "step two", "request_id": "req-55"}, {"level": "INFO", "msg": "parent"}]
+Description: Child logger adds lab_id without mutating the request logger or the base parent logger
+
+Input: func() any { buf := newLogBuf(); base := NewLogger(buf, levelInfo); ctx, id := AttachRequestLogger(bgCtx(), base, "req\nfake", func() string { return "gen-7" }); FromContext(ctx).With("lab_id", "lab-1").With("step", "sign").Info("done", logGroup("outer", logGroup("inner", "SECRET", "test_sec", "time", "09:00"))); return []any{id, logLines(buf)} }()
+Expected: ["gen-7", [{"level": "INFO", "msg": "done", "request_id": "gen-7", "lab_id": "lab-1", "step": "sign", "outer": {"inner": {"SECRET": "[REDACTED]", "time": "09:00"}}}]]
+Description: Newline in incoming ID falls back to newID, nested groups redact secrets while keeping inner time, and child of child keeps parent fields
+
+---REFERENCE---
+package main
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"strings"
+)
+
+var secretKeys = map[string]bool{
+	"password":      true,
+	"token":         true,
+	"authorization": true,
+	"cardnumber":    true,
+	"secret":        true,
+}
+
+func isValidRequestID(id string) bool {
+	return id != "" && len(id) <= 64 && !strings.ContainsAny(id, " \t\r\n")
+}
+
+// redactAttr removes the time field for deterministic output and masks secret values.
+func redactAttr(groups []string, a slog.Attr) slog.Attr {
+	if len(groups) == 0 && a.Key == slog.TimeKey {
+		return slog.Attr{}
+	}
+	if secretKeys[strings.ToLower(a.Key)] {
+		return slog.String(a.Key, "[REDACTED]")
+	}
+	return a
+}
+
+// NewLogger builds a JSON slog.Logger writing to out at the given minimum level.
+func NewLogger(out io.Writer, level slog.Level) *slog.Logger {
+	return slog.New(slog.NewJSONHandler(out, &slog.HandlerOptions{
+		Level:       level,
+		ReplaceAttr: redactAttr,
+	}))
+}
+
+// AttachRequestLogger picks a valid incomingID or calls newID, binds request_id, and saves the logger on ctx.
+func AttachRequestLogger(ctx context.Context, base *slog.Logger, incomingID string, newID func() string) (context.Context, string) {
+	id := incomingID
+	if !isValidRequestID(id) {
+		id = newID()
+	}
+	reqLogger := base.With("request_id", id)
+	return WithLogger(ctx, reqLogger), id
+}
+
+// LogLabStep logs one lab step using a child logger with lab_id without changing the parent logger.
+func LogLabStep(ctx context.Context, step string, labID string, attrs ...any) {
+	child := FromContext(ctx).With("lab_id", labID)
+	child.Info(step, attrs...)
+}
