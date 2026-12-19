@@ -1,0 +1,267 @@
+---METADATA---
+track: 5
+level: 4
+type: Build Logic
+topic: System Design
+title: Build a URL Shortener Core
+summary: Build the core of a bus timetable link shortener: convert numeric ids to base62 codes, validate custom aliases and URLs, and expire old links.
+editableLanguage: typescript
+editableFiles: src/shortener.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A regional bus company texts live timetable links to riders. SMS messages are short, so long links get cut off or cost extra.
+- Each timetable link gets a short code like "21", or a custom name like "bus-42". Old links expire after the trip ends.
+- If encoding breaks, riders open the wrong route. If bad links or reserved names are allowed, attackers can run scripts or hijack "/api".
+- URL = a web address, like "https://bus.example/route-5".
+- base62 = writing a whole number with 62 symbols ("0" to "9", "a" to "z", "A" to "Z").
+- alias = a human-readable short code chosen by staff, like "bus-42".
+- collision = when two links try to use the same short code.
+- reserved word = a protected name like "api" or "admin" that cannot be used as an alias.
+- scheme = the start of a web address before "://", like "http" or "https".
+- expiry = the time when a short link stops working.
+- safe integer = a whole number up to Number.MAX_SAFE_INTEGER that JavaScript stores without rounding.
+
+GOAL:
+- Write encodeBase62, decodeBase62, and createShortener. Together they turn numeric ids into short codes, store links safely, and tell active links from expired ones.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: encodeBase62 returns "", decodeBase62 returns null, and createShortener never stores or resolves any links.
+- Expected: encodeBase62 and decodeBase62 are exact inverses for safe integers >= 0. createShortener stores valid links with an auto code or custom alias, and resolves them until they expire.
+
+LEARN FIRST:
+- Base conversion = divide repeatedly by the base (here 62), collect remainders from last to first, and handle 0 as "0".
+    const digits = "0123456789abcdef";
+    function toHex(n: number): string {
+      if (n === 0) return "0";
+      const parts: string[] = [];
+      while (n > 0) {
+        parts.push(digits[n % 16]);
+        n = Math.floor(n / 16);
+      }
+      return parts.reverse().join("");
+    }
+    console.log(toHex(0), toHex(255), toHex(26)); // prints: 0 ff 1a
+- Discriminated union = a return type with an "ok" flag so callers handle success and each error reason explicitly without thrown exceptions.
+    type Check = { ok: true; value: number } | { ok: false; reason: "too_small" };
+    function checkAge(n: number): Check {
+      return n >= 18 ? { ok: true, value: n } : { ok: false, reason: "too_small" };
+    }
+    console.log(checkAge(16).ok, checkAge(21).ok); // prints: false true
+
+BUSINESS LOGIC:
+- Use the exact 62-char alphabet: "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ". Keep this order fixed so every server agrees on the same code.
+- encodeBase62(0) must return "0". Any safe integer >= 0 encodes and decodes back to the exact same number (for example 125 -> "21").
+- decodeBase62 rejects empty strings or any character outside the 62-char alphabet by returning null. Bad input from a URL must never crash or guess a number.
+- URLs must start with exact lowercase "http://" or "https://". Reject "javascript:", "ftp:", leading spaces, or uppercase "HTTPS://" so a short link never runs script or breaks in a rider's browser.
+- A custom alias must be 3 to 30 chars of letters, digits, "-" or "_". It must not be a reserved word ("api", "admin", "health", "login") so internal routes stay safe.
+- Codes and aliases are case-sensitive ("Bus1" and "bus1" are different). A custom alias must not collide with any existing alias or generated code.
+- When no alias is given, generate the next code from nextId (starting at startId, default 0). Skip any id whose code is already taken by a custom alias so custom links are never overwritten.
+- Links can have an optional expiresAt timestamp in milliseconds. If clock() >= expiresAt, resolve returns expired instead of not_found so the app can tell riders the trip ended. Links without expiresAt never expire.
+
+WHERE TO WORK:
+- Edit: src/shortener.ts, functions encodeBase62, decodeBase62, and createShortener.
+- Reference: src/types.ts has ALPHABET, RESERVED_ALIASES, CreateResult, and ResolveResult. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Build encodeBase62 and decodeBase62 first, because link creation depends on them.
+2. Check invalid inputs early in decodeBase62 and in create: bad URL, bad alias format, reserved word, then collision.
+3. Keep one Map from code/alias to the stored link entry so auto codes and custom aliases share the same namespace.
+4. In resolve, look up the code first, then check the injected clock against expiresAt.
+
+EDGE CASES TO WATCH:
+- encodeBase62(0) -> "0", encodeBase62(61) -> "Z", encodeBase62(62) -> "10".
+- encodeBase62(125) -> "21", decodeBase62("21") -> 125, large id 9876543210 round-trips cleanly.
+- decodeBase62("") or decodeBase62("ab!") -> null.
+- create("javascript:alert(1)"), create(" javascript:alert(1)"), or create("HTTPS://bus.example/1") -> { ok: false, reason: "bad_url" }.
+- create("https://bus.example/1", { alias: "api" }) -> { ok: false, reason: "reserved_alias" }.
+- Alias length 3 ("a-1") and 30 chars -> ok; length 2 ("ab") and 31 chars -> { ok: false, reason: "bad_alias" }.
+- Alias matching an existing generated code (like "100" when id 3844 was created) -> { ok: false, reason: "alias_taken" }.
+- Custom alias "100" created before auto id 3844 -> next auto code skips "100" and returns "101".
+- Link with expiresAt = 1000: clock() = 999 -> ok, clock() = 1000 -> { ok: false, reason: "expired" }.
+
+FINISH CHECKLIST:
+- encodeBase62 and decodeBase62 round-trip safe integers >= 0 and reject bad characters (test 1).
+- create generates sequential base62 codes and resolves stored links (test 2).
+- create rejects bad URLs, bad alias formats, reserved words, and collisions (tests 3 and 4).
+- resolve returns expired at or after expiresAt and not_found for unknown codes (test 5).
+
+HINTS:
+- Hint 1: In encodeBase62, handle 0 before the loop, collect remainders in an array, and reverse them at the end.
+- Hint 2: In decodeBase62, check ALPHABET.indexOf(ch) for each character and return null if any index is -1.
+- Hint 3: In create, validate url first, then validate alias if provided (format, reserved set, existing map key), then allocate the next unused generated code if no alias was given.
+
+---FILE: src/types.ts (readonly)---
+export const ALPHABET =
+  "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+export const RESERVED_ALIASES = new Set(["api", "admin", "health", "login"]);
+
+export interface CreateOptions {
+  alias?: string;
+  expiresAt?: number;
+}
+
+export type CreateResult =
+  | { ok: true; code: string; url: string; expiresAt: number | null }
+  | {
+      ok: false;
+      reason: "bad_url" | "bad_alias" | "reserved_alias" | "alias_taken";
+    };
+
+export type ResolveResult =
+  | { ok: true; url: string }
+  | { ok: false; reason: "not_found" | "expired" };
+
+export interface Shortener {
+  create(url: string, options?: CreateOptions): CreateResult;
+  resolve(code: string): ResolveResult;
+}
+
+---FILE: src/shortener.ts---
+import {
+  ALPHABET,
+  RESERVED_ALIASES,
+  type CreateOptions,
+  type CreateResult,
+  type ResolveResult,
+  type Shortener,
+} from "./types";
+
+export function encodeBase62(id: number): string {
+  // TODO: encode safe integer >= 0 into base62 using ALPHABET.
+  return "";
+}
+
+export function decodeBase62(code: string): number | null {
+  // TODO: decode base62 string back to number, or null if empty/invalid.
+  return null;
+}
+
+export function createShortener(
+  clock: () => number,
+  startId = 0,
+): Shortener {
+  // TODO: store links in a Map, validate URLs and custom aliases, and check expiry on resolve.
+  return {
+    create(_url: string, _options?: CreateOptions): CreateResult {
+      return { ok: false, reason: "bad_url" };
+    },
+    resolve(_code: string): ResolveResult {
+      return { ok: false, reason: "not_found" };
+    },
+  };
+}
+
+---TESTS---
+Input: [encodeBase62(0), encodeBase62(61), encodeBase62(62), encodeBase62(125), decodeBase62("21"), decodeBase62("0"), decodeBase62("Z"), decodeBase62(encodeBase62(9876543210)), decodeBase62(""), decodeBase62("a!b")]
+Expected: ["0", "Z", "10", "21", 125, 0, 61, 9876543210, null, null]
+Description: Base62 encodes 0, 61, 62, 125, and large ids, decodes them back, and rejects empty or invalid characters
+
+Input: const s = createShortener(() => 100, 3843); s.create("https://bus.example/skip", { alias: "100" }); const a = s.create("https://bus.example/r1"); const b = s.create("http://bus.example/r2"); [a.ok ? a.code : a, b.ok ? b.code : b, s.resolve("ZZ"), s.resolve("101")]
+Expected: ["ZZ", "101", { "ok": true, "url": "https://bus.example/r1" }, { "ok": true, "url": "http://bus.example/r2" }]
+Description: Sequential creates assign "ZZ", skip custom alias "100", assign "101", and resolve stored URLs
+
+Input: const s = createShortener(() => 100); [s.create("javascript:alert(1)"), s.create(" javascript:alert(1)"), s.create("HTTPS://bus.example/r"), s.create("ftp://bus.example/f"), s.create("")].map((r) => r.ok ? "ok" : r.reason)
+Expected: ["bad_url", "bad_url", "bad_url", "bad_url", "bad_url"]
+Description: Non-HTTP schemes, leading spaces, and uppercase schemes are rejected with bad_url
+
+Input: const s = createShortener(() => 100, 3844); const gen = s.create("https://bus.example/100"); const custom = s.create("https://bus.example/b", { alias: "Bus_1" }); const minLen = s.create("https://bus.example/m", { alias: "a-1" }); const maxLen = s.create("https://bus.example/x", { alias: "a".repeat(30) }); const tooLong = s.create("https://bus.example/l", { alias: "a".repeat(31) }); const dup = s.create("https://bus.example/c", { alias: "Bus_1" }); const collideGen = s.create("https://bus.example/d", { alias: "100" }); const caseDiff = s.create("https://bus.example/e", { alias: "bus_1" }); const res = s.create("https://bus.example/f", { alias: "api" }); const bad = s.create("https://bus.example/g", { alias: "ab" }); [gen.ok ? gen.code : gen, custom.ok ? custom.code : custom, minLen.ok ? minLen.code : minLen, maxLen.ok, tooLong.ok ? "ok" : tooLong.reason, dup.ok ? "ok" : dup.reason, collideGen.ok ? "ok" : collideGen.reason, caseDiff.ok ? caseDiff.code : caseDiff, res.ok ? "ok" : res.reason, bad.ok ? "ok" : bad.reason]
+Expected: ["100", "Bus_1", "a-1", true, "bad_alias", "alias_taken", "alias_taken", "bus_1", "reserved_alias", "bad_alias"]
+Description: Custom aliases enforce 3 to 30 char length, reserved words, case-sensitivity, and collision with both aliases and generated codes
+
+Input: let now = 500; const s = createShortener(() => now); s.create("https://bus.example/live", { alias: "live-1", expiresAt: 1000 }); const r1 = s.resolve("live-1"); now = 1000; const r2 = s.resolve("live-1"); const r3 = s.resolve("missing"); [r1, r2, r3]
+Expected: [{ "ok": true, "url": "https://bus.example/live" }, { "ok": false, "reason": "expired" }, { "ok": false, "reason": "not_found" }]
+Description: Active links resolve before expiresAt, expire at exact boundary expiresAt, and unknown codes return not_found
+
+---REFERENCE---
+import {
+  ALPHABET,
+  RESERVED_ALIASES,
+  type CreateOptions,
+  type CreateResult,
+  type ResolveResult,
+  type Shortener,
+} from "./types";
+
+const BASE = ALPHABET.length;
+const ALIAS_RE = /^[a-zA-Z0-9_-]{3,30}$/;
+
+export function encodeBase62(id: number): string {
+  if (!Number.isSafeInteger(id) || id < 0) return "";
+  if (id === 0) return ALPHABET[0];
+  const digits: string[] = [];
+  let n = id;
+  while (n > 0) {
+    digits.push(ALPHABET[n % BASE]);
+    n = Math.floor(n / BASE);
+  }
+  return digits.reverse().join("");
+}
+
+export function decodeBase62(code: string): number | null {
+  if (code.length === 0) return null;
+  let total = 0;
+  for (let i = 0; i < code.length; i++) {
+    const idx = ALPHABET.indexOf(code[i]);
+    if (idx === -1) return null;
+    total = total * BASE + idx;
+    if (!Number.isSafeInteger(total)) return null;
+  }
+  return total;
+}
+
+export function createShortener(
+  clock: () => number,
+  startId = 0,
+): Shortener {
+  const store = new Map<string, { url: string; expiresAt: number | null }>();
+  let nextId = startId;
+
+  return {
+    create(url: string, options?: CreateOptions): CreateResult {
+      if (!url.startsWith("http://") && !url.startsWith("https://")) {
+        return { ok: false, reason: "bad_url" };
+      }
+
+      const expiresAt = options?.expiresAt ?? null;
+      let code: string;
+
+      if (options?.alias !== undefined) {
+        const alias = options.alias;
+        if (!ALIAS_RE.test(alias)) {
+          return { ok: false, reason: "bad_alias" };
+        }
+        if (RESERVED_ALIASES.has(alias)) {
+          return { ok: false, reason: "reserved_alias" };
+        }
+        if (store.has(alias)) {
+          return { ok: false, reason: "alias_taken" };
+        }
+        code = alias;
+      } else {
+        do {
+          code = encodeBase62(nextId);
+          nextId += 1;
+        } while (store.has(code));
+      }
+
+      store.set(code, { url, expiresAt });
+      return { ok: true, code, url, expiresAt };
+    },
+
+    resolve(code: string): ResolveResult {
+      const entry = store.get(code);
+      if (!entry) {
+        return { ok: false, reason: "not_found" };
+      }
+      if (entry.expiresAt !== null && clock() >= entry.expiresAt) {
+        return { ok: false, reason: "expired" };
+      }
+      return { ok: true, url: entry.url };
+    },
+  };
+}
