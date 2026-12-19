@@ -1,0 +1,230 @@
+---METADATA---
+track: 6
+level: 4
+type: Fix Bug
+topic: Caching
+title: Fix School Menu ETag Caching in Go
+summary: Parents keep downloading the full school lunch menu on every refresh even when nothing changed. Fix the Go ETag check so matching requests return 304 with an empty body.
+editableLanguage: go
+editableFiles: menu.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A school portal posts the weekly lunch menu. Hundreds of parents and students refresh the page at 8:00 AM on slow school Wi-Fi.
+- Even when the menu has not changed since Monday, the server keeps sending the full page every time. That wastes mobile data on cheap phones and clogs the Wi-Fi.
+- header = an extra key-value line sent with an HTTP request or response, like a label on an envelope.
+- ETag = a short fingerprint of a response body, wrapped in double quotes, like `"3f8a1b2c"`.
+- If-None-Match = the request header where the browser sends back the ETag it saved earlier.
+- conditional GET = a GET request that asks the server to send the page only if it changed since the saved ETag.
+- 304 Not Modified = the HTTP status meaning "nothing changed, reuse your saved copy". It must have an empty body so it uses almost no data.
+- Cache-Control = the response header that tells the browser how many seconds it can reuse a saved copy before checking again.
+- weak tag = an ETag with a `W/` prefix, like `W/"3f8a1b2c"`. A middle server (proxy) adds `W/` when it shrinks a file for slow networks, so browsers treat `W/"abc"` as matching `"abc"` on GET requests.
+
+GOAL:
+- Fix matchesETag and ServeMenu in menu.go so unchanged menus return 304 with an empty body, even with comma-separated tags, `*`, or weak tags.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: matchesETag only accepts one exact string, so comma-separated lists, `*`, and weak `W/` tags miss the cache. Also, when a 304 is returned, the full menu body is still sent.
+- Expected: matchesETag handles comma-separated tags with spaces, `*`, and `W/` weak tags. ServeMenu returns 304 with an empty body `""` and still includes `ETag` and `Cache-Control` headers.
+
+LEARN FIRST:
+- http.Header.Get = Go's standard header lookup. It handles uppercase and lowercase header names automatically (`"if-none-match"` and `"If-None-Match"` both work).
+- strings.Split, strings.TrimSpace, and strings.CutPrefix = Go's standard tools for parsing a comma-separated header with optional `W/` prefixes.
+    package main
+
+    import (
+        "fmt"
+        "strings"
+    )
+
+    func main() {
+        raw := `W/"old", "cur"`
+        for _, part := range strings.Split(raw, ",") {
+            tag := strings.TrimSpace(part)
+            tag, _ = strings.CutPrefix(tag, "W/")
+            fmt.Println(tag)
+        }
+    }
+    // prints: "old"
+    // prints: "cur"
+
+BUSINESS LOGIC:
+- Compute the current ETag from the menu body using `contentHash(body)`, wrapped in double quotes (`"` + hash + `"`). Without quotes, browsers and proxies treat the ETag as invalid.
+- Look up `If-None-Match` with `reqHeaders.Get("If-None-Match")` so any letter casing works.
+- `If-None-Match` can hold several tags separated by commas and spaces, or `*` which matches any resource.
+- On GET requests, weak tags (`W/"..."`) match their strong form (`"..."`). A middle server between the school server and a phone may add `W/` when compressing data, and the phone should still get a 304.
+- Reject unquoted tags from a broken client (like `3f8a1b2c` without quotes) or partial matches. Only an exact quoted tag (with optional `W/`) or `*` matches.
+- A 304 response (`http.StatusNotModified`) must have an empty body `""`, while still sending `ETag` and `Cache-Control`. Sending a body with 304 wastes mobile data and breaks HTTP rules, and dropping the headers breaks browser cache timers.
+- When the menu body changes, `contentHash(body)` produces a new ETag, so the old tag does not match and the server returns 200 (`http.StatusOK`) with the new body and new ETag.
+
+WHERE TO WORK:
+- Edit: menu.go, functions matchesETag and ServeMenu.
+- Reference: types.go has MenuResponse, CacheControlValue, and contentHash. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Check `matchesETag` first: what happens when `If-None-Match` is `*`, has spaces, has two tags separated by a comma, or starts with `W/`?
+2. Normalize both the candidate tag and the current ETag by trimming spaces and removing `W/`.
+3. Check `ServeMenu`: when the tags match, look at what `Body` field is returned in the 304 `MenuResponse`.
+
+EDGE CASES TO WATCH:
+- Empty `http.Header{}` or whitespace-only `If-None-Match` -> 200 with full body, quoted `ETag`, and `Cache-Control`.
+- Lowercase `"if-none-match"` or mixed-case header with `"old", W/"<current>"` -> 304 with `""` body and both headers.
+- Trailing comma like `"old", ` -> empty piece is ignored, does not match.
+- Unquoted tag like `3f8a1b2c` or substring like `"ab"` vs `"abc"` -> does not match -> 200 with valid quoted ETag.
+- `If-None-Match:  * ` -> 304 with `""` body and both headers.
+- Menu body updated while client sends old ETag -> 200 with new body and new ETag.
+
+FINISH CHECKLIST:
+- matchesETag(ifNoneMatch, currentETag) handles comma lists, spaces, `*`, and `W/` weak tags without substring matching (tests 2, 3, 5).
+- ServeMenu(reqHeaders, body) returns 304 with empty body `""` and `ETag`/`Cache-Control` headers on match, or 200 with full body on miss (tests 1 to 5).
+
+HINTS:
+- Hint 1: Look at `matchesETag` and `ServeMenu` in menu.go. There are two separate bugs: one in how tags are compared, and one in what 304 sends back.
+- Hint 2: An `If-None-Match` header can hold a comma-separated list of tags or `*`. Clean each candidate and ignore any weak `W/` prefix before comparing.
+- Hint 3: Fix `matchesETag` first by checking each cleaned tag in the list. Then check the 304 return value in `ServeMenu` so it keeps the headers but drops the page text.
+
+---FILE: types.go (readonly)---
+package main
+
+import (
+	"fmt"
+	"hash/fnv"
+	"net/http"
+)
+
+// CacheControlValue is the Cache-Control header sent on menu responses.
+const CacheControlValue = "public, max-age=300"
+
+// MenuResponse holds the HTTP status, headers, and body returned for a menu request.
+type MenuResponse struct {
+	Status  int         `json:"status"`
+	Headers http.Header `json:"headers"`
+	Body    string      `json:"body"`
+}
+
+// contentHash returns a short hex fingerprint for the given response body.
+func contentHash(body string) string {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(body))
+	return fmt.Sprintf("%08x", h.Sum32())
+}
+
+// makeHeaders builds an http.Header from alternating key, value pairs.
+func makeHeaders(pairs ...string) http.Header {
+	h := http.Header{}
+	for i := 0; i+1 < len(pairs); i += 2 {
+		h.Set(pairs[i], pairs[i+1])
+	}
+	return h
+}
+
+---FILE: menu.go---
+package main
+
+import "net/http"
+
+func matchesETag(ifNoneMatch, currentETag string) bool {
+	if ifNoneMatch == "" {
+		return false
+	}
+	return ifNoneMatch == currentETag
+}
+
+// ServeMenu evaluates conditional GET headers for the school lunch menu.
+func ServeMenu(reqHeaders http.Header, body string) MenuResponse {
+	etag := `"` + contentHash(body) + `"`
+	headers := http.Header{}
+	headers.Set("ETag", etag)
+	headers.Set("Cache-Control", CacheControlValue)
+
+	if matchesETag(reqHeaders.Get("If-None-Match"), etag) {
+		return MenuResponse{
+			Status:  http.StatusNotModified,
+			Headers: headers,
+			Body:    body,
+		}
+	}
+
+	return MenuResponse{
+		Status:  http.StatusOK,
+		Headers: headers,
+		Body:    body,
+	}
+}
+
+---TESTS---
+Input: func() any { res := ServeMenu(makeHeaders(), "Monday: Pasta"); return []any{res.Status, res.Body, len(res.Headers.Get("ETag")) > 2 && res.Headers.Get("ETag")[0] == '"', res.Headers.Get("Cache-Control")} }()
+Expected: [200, "Monday: Pasta", true, "public, max-age=300"]
+Description: First request without If-None-Match returns 200, full menu body, quoted ETag, and Cache-Control
+
+Input: func() any { body := "Monday: Pasta"; first := ServeMenu(makeHeaders(), body); h := makeHeaders("if-none-match", `"stale", W/`+first.Headers.Get("ETag")); second := ServeMenu(h, body); return []any{second.Status, second.Body, second.Headers.Get("ETag") == first.Headers.Get("ETag"), second.Headers.Get("Cache-Control")} }()
+Expected: [304, "", true, "public, max-age=300"]
+Description: Lowercase if-none-match with comma-separated list and weak tag returns 304 with empty body and caching headers
+
+Input: func() any { res := ServeMenu(makeHeaders("If-None-Match", " * "), "Monday: Pasta"); return []any{res.Status, res.Body, res.Headers.Get("ETag") != "", res.Headers.Get("Cache-Control")} }()
+Expected: [304, "", true, "public, max-age=300"]
+Description: Wildcard * with spaces matches any menu and returns 304 with empty body and caching headers
+
+Input: func() any { first := ServeMenu(makeHeaders(), "Monday: Pasta"); next := ServeMenu(makeHeaders("If-None-Match", first.Headers.Get("ETag")), "Monday: Soup"); return []any{next.Status, next.Body, next.Headers.Get("ETag") != first.Headers.Get("ETag")} }()
+Expected: [200, "Monday: Soup", true]
+Description: When the menu body changes, the old ETag no longer matches and 200 returns with the new body and new ETag
+
+Input: func() any { body := "Monday: Pasta"; first := ServeMenu(makeHeaders(), body); etag := first.Headers.Get("ETag"); unquoted := etag[1 : len(etag)-1]; return []any{matchesETag(`"abc1"`, `"abc"`), matchesETag("x"+etag, etag), ServeMenu(makeHeaders("iF-nOnE-mAtCh", unquoted), body).Status} }()
+Expected: [false, false, 200]
+Description: Substring tags, prefixed broken tags, and unquoted tags from a broken client do not match
+
+---REFERENCE---
+package main
+
+import (
+	"net/http"
+	"strings"
+)
+
+func stripWeakPrefix(tag string) string {
+	trimmed := strings.TrimSpace(tag)
+	stripped, _ := strings.CutPrefix(trimmed, "W/")
+	return stripped
+}
+
+func matchesETag(ifNoneMatch, currentETag string) bool {
+	target := stripWeakPrefix(currentETag)
+	if ifNoneMatch == "" || target == "" {
+		return false
+	}
+	for _, part := range strings.Split(ifNoneMatch, ",") {
+		candidate := stripWeakPrefix(part)
+		if candidate == "" {
+			continue
+		}
+		if candidate == "*" || candidate == target {
+			return true
+		}
+	}
+	return false
+}
+
+// ServeMenu evaluates conditional GET headers for the school lunch menu.
+func ServeMenu(reqHeaders http.Header, body string) MenuResponse {
+	etag := `"` + contentHash(body) + `"`
+	headers := http.Header{}
+	headers.Set("ETag", etag)
+	headers.Set("Cache-Control", CacheControlValue)
+
+	if matchesETag(reqHeaders.Get("If-None-Match"), etag) {
+		return MenuResponse{
+			Status:  http.StatusNotModified,
+			Headers: headers,
+			Body:    "",
+		}
+	}
+
+	return MenuResponse{
+		Status:  http.StatusOK,
+		Headers: headers,
+		Body:    body,
+	}
+}
