@@ -1,0 +1,370 @@
+---METADATA---
+track: 8
+level: 8
+type: Fix Bug
+topic: Operations
+title: Fix Graceful Shutdown in Ride Matcher
+summary: During a deploy, a ride-matching server either drops active rides or crashes on a second stop signal. Fix the Go shutdown logic so active rides finish before exit and deadlines cancel stuck work.
+editableLanguage: go
+editableFiles: server.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A ride-hailing app matches riders to nearby drivers on a Go worker server.
+- When engineers deploy a new version, the old server gets a stop signal.
+- Right now, stuck matches never get cancelled when the deploy deadline hits.
+- Cancelled rider requests still run, and a second stop signal crashes the server.
+- Riders lose their drivers mid-match and see errors during every deploy.
+- deploy = push a new version of the app to servers, replacing the old one.
+- SIGTERM = the polite stop signal an operating system sends to a process during a deploy.
+- graceful shutdown = stop taking new work, let started work finish, then exit before a deadline.
+- in-flight = a job that has already started and has not finished yet.
+- drain = wait for in-flight jobs to finish before shutting down.
+- deadline = the latest time work is allowed to take before the server stops waiting.
+- context = a Go value that carries a cancel signal or deadline to running code.
+- WaitGroup = a Go counter that waits until all tracked goroutines finish.
+- panic = a Go crash that stops the program.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix server.go: JobServer, NewJobServer, Submit, and Shutdown.
+- The question this code answers: how do we stop accepting new ride matches, drain active ones safely, and cancel any that run past the deadline?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Shutdown ignores the deadline when cancelling jobs, Submit ignores an already-cancelled caller context, and calling Shutdown twice panics.
+- Expected: new jobs after shutdown starts get ErrShuttingDown, active jobs finish or get cancelled at the deadline, and calling Shutdown twice is safe.
+
+LEARN FIRST:
+- signal.NotifyContext = a standard Go helper that cancels a context when the process receives SIGTERM or Ctrl+C.
+- http.Server.Shutdown = the built-in web server method that stops new connections and waits for active requests until ctx expires.
+- context.AfterFunc = a Go helper that runs a callback when a context cancels, without starting a waiting goroutine.
+- In production, both follow the same pattern as JobServer: a stop signal triggers Shutdown with a timeout context.
+    package main
+
+    import (
+        "context"
+        "fmt"
+        "net/http"
+        "os"
+        "os/signal"
+        "syscall"
+    )
+
+    func main() {
+        ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+        defer stop()
+
+        srv := &http.Server{Addr: ":0"}
+        stop()
+        fmt.Println("signal cancelled:", ctx.Err() != nil)
+
+        err := srv.Shutdown(context.Background())
+        fmt.Println("shutdown err:", err)
+    }
+    // prints: signal cancelled: true
+    // prints: shutdown err: <nil>
+
+BUSINESS LOGIC:
+- Once shutdown begins, Submit must reject new jobs with ErrShuttingDown. Old servers must not accept rides they cannot finish.
+- A job submitted as shutdown begins is either accepted and waited for, or rejected. It must never be lost in between.
+- Submit must reject an already-cancelled caller context before running the job, and cancel the job if the caller cancels mid-flight. If the rider closed the app, matching a driver wastes work.
+- Active jobs must be allowed to finish normally during Shutdown. Dropping an active match leaves a rider stranded without a driver.
+- Shutdown waits until all active jobs finish or ctx expires, whichever comes first. The deploy tool gives the old server a fixed grace period before forcing it to stop.
+- If ctx expires first, Shutdown must cancel remaining jobs through their context and return ctx.Err(). Otherwise stuck jobs keep running until the process is killed.
+- Calling Shutdown more than once must be safe and must never panic. A deploy tool or signal handler may trigger shutdown twice.
+
+TARGET BOUNDARY:
+- Edit: server.go, the JobServer struct and its methods NewJobServer, Submit, and Shutdown.
+- Reference: types.go defines ErrShuttingDown and the test helpers. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- goroutine leak = a background goroutine that stays stuck forever and wastes memory.
+- Check closing and add to the WaitGroup under the same mutex lock, so WaitGroup.Add never races with WaitGroup.Wait.
+- Never close a channel twice across repeated Shutdown calls.
+- Never leak goroutines when Shutdown finishes or times out, or when linking caller context cancellation.
+- Return errors as values. Never panic during normal shutdown flow.
+
+HOW TO APPROACH THIS:
+1. Check how JobServer tracks shutdown state. Ask what happens if Shutdown runs twice.
+2. Trace Submit and Shutdown together under the mutex. Ask which steps must happen in the same locked block.
+3. Follow the job context from Submit into Shutdown. Ask how both caller cancellation and server deadline cancellation reach the job.
+4. Trace Shutdown's select statement for both outcomes: all jobs done first, and deadline expired first.
+
+EDGE CASES & CONSTRAINTS:
+- Two active jobs when Shutdown starts -> Submit returns ErrShuttingDown, active jobs finish, Shutdown returns nil.
+- Submit called after Shutdown -> returns ErrShuttingDown and never runs the job.
+- Active job when Shutdown deadline expires -> job context is cancelled and Shutdown returns ctx.Err().
+- Caller passes an already-cancelled context to Submit -> returns ctx.Err() without running the job.
+- Shutdown called twice -> both calls return nil without panicking.
+- Active job returns its own error -> Submit returns that error and Shutdown still drains cleanly.
+
+FINISH CHECKLIST:
+- NewJobServer() initializes the server state and cancellable base context.
+- Submit(ctx, job) checks closing and caller ctx, tracks the job in WaitGroup, and passes a combined context (tests 1, 2, 4, 6).
+- Shutdown(ctx) marks closing safely, waits for WaitGroup or ctx.Done(), and cancels remaining jobs on deadline (tests 1, 3, 5).
+
+HINTS:
+- Hint 1: Look at the quit channel in JobServer and what happens on the second Shutdown call, then check what Shutdown forgets to call when ctx.Done() fires.
+- Hint 2: A boolean closing flag guarded by a mutex is safe to set twice, unlike closing a channel. A job's context also needs to cancel when either the caller ctx or the server baseCtx cancels.
+- Hint 3: Shape of the fix: guard a closing flag with mu, reject cancelled caller contexts before running, link caller cancellation to the job context, and cancel baseCtx on timeout.
+
+---FILE: types.go (readonly)---
+package main
+
+import (
+	"context"
+	"errors"
+	"runtime"
+)
+
+// ErrShuttingDown is returned when a job is submitted after shutdown begins.
+var ErrShuttingDown = errors.New("server is shutting down")
+
+func bgCtx() context.Context {
+	return context.Background()
+}
+
+func cancelledCtx() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
+}
+
+func ctxCanceledErr() error {
+	return context.Canceled
+}
+
+func errIs(err, target error) bool {
+	return errors.Is(err, target)
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func newErr(msg string) error {
+	return errors.New(msg)
+}
+
+func gosched() {
+	runtime.Gosched()
+}
+
+func noopJob() func(context.Context) error {
+	return func(context.Context) error { return nil }
+}
+
+func flagJob(ran *bool) func(context.Context) error {
+	return func(context.Context) error {
+		*ran = true
+		return nil
+	}
+}
+
+func errJob(msg string) func(context.Context) error {
+	return func(context.Context) error { return errors.New(msg) }
+}
+
+func waitJob(started, release chan struct{}) func(context.Context) error {
+	return func(ctx context.Context) error {
+		close(started)
+		<-release
+		return ctx.Err()
+	}
+}
+
+func probeJob(started, release chan struct{}, jctx *context.Context) func(context.Context) error {
+	return func(ctx context.Context) error {
+		*jctx = ctx
+		close(started)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-release:
+			return nil
+		}
+	}
+}
+
+func ctxCancelled(ctx context.Context) bool {
+	return ctx != nil && ctx.Err() != nil
+}
+
+---FILE: server.go---
+package main
+
+import (
+	"context"
+	"sync"
+)
+
+// JobServer runs ride-matching jobs and supports graceful shutdown.
+type JobServer struct {
+	mu      sync.Mutex
+	wg      sync.WaitGroup
+	quit    chan struct{}
+	baseCtx context.Context
+	cancel  context.CancelFunc
+}
+
+// NewJobServer creates a JobServer ready to accept jobs.
+func NewJobServer() *JobServer {
+	baseCtx, cancel := context.WithCancel(context.Background())
+	return &JobServer{
+		quit:    make(chan struct{}),
+		baseCtx: baseCtx,
+		cancel:  cancel,
+	}
+}
+
+// Submit runs job and returns its error, or ErrShuttingDown if shutting down.
+func (s *JobServer) Submit(ctx context.Context, job func(context.Context) error) error {
+	s.mu.Lock()
+	select {
+	case <-s.quit:
+		s.mu.Unlock()
+		return ErrShuttingDown
+	default:
+	}
+	s.wg.Add(1)
+	s.mu.Unlock()
+	defer s.wg.Done()
+
+	return job(s.baseCtx)
+}
+
+// Shutdown stops accepting new jobs and waits for active jobs or ctx expiry.
+func (s *JobServer) Shutdown(ctx context.Context) error {
+	s.mu.Lock()
+	close(s.quit)
+	s.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+---TESTS---
+Input: func() any { s := NewJobServer(); st1, st2 := make(chan struct{}), make(chan struct{}); rel := make(chan struct{}); d1, d2 := make(chan error, 1), make(chan error, 1); go func() { d1 <- s.Submit(bgCtx(), waitJob(st1, rel)) }(); go func() { d2 <- s.Submit(bgCtx(), waitJob(st2, rel)) }(); <-st1; <-st2; sd := make(chan error, 1); go func() { sd <- s.Shutdown(bgCtx()) }(); for !errIs(s.Submit(bgCtx(), noopJob()), ErrShuttingDown) { gosched() }; close(rel); return []any{<-d1 == nil, <-d2 == nil, <-sd == nil} }()
+Expected: [true, true, true]
+Description: In-flight jobs finish normally during Shutdown while new submissions are rejected
+
+Input: func() any { s := NewJobServer(); shutErr := s.Shutdown(bgCtx()); ran := false; subErr := s.Submit(bgCtx(), flagJob(&ran)); return []any{shutErr == nil, errIs(subErr, ErrShuttingDown), ran} }()
+Expected: [true, true, false]
+Description: Submit after Shutdown returns ErrShuttingDown without running the job
+
+Input: func() any { s := NewJobServer(); st := make(chan struct{}); rel := make(chan struct{}); var jctx = bgCtx(); jctx = nil; jd := make(chan error, 1); go func() { jd <- s.Submit(bgCtx(), probeJob(st, rel, &jctx)) }(); <-st; shutErr := s.Shutdown(cancelledCtx()); cancelled := ctxCancelled(jctx); if !cancelled { close(rel) }; jerr := <-jd; return []any{errIs(shutErr, ctxCanceledErr()), cancelled, errIs(jerr, ctxCanceledErr())} }()
+Expected: [true, true, true]
+Description: When Shutdown deadline expires, remaining jobs are cancelled and ctx.Err() is returned
+
+Input: func() any { s := NewJobServer(); ran := false; subErr := s.Submit(cancelledCtx(), flagJob(&ran)); shutErr := s.Shutdown(bgCtx()); return []any{errIs(subErr, ctxCanceledErr()), ran, shutErr == nil} }()
+Expected: [true, false, true]
+Description: Submit with an already-cancelled caller context returns ctx.Err() without running the job
+
+Input: func() any { s := NewJobServer(); err1 := s.Shutdown(bgCtx()); err2 := s.Shutdown(bgCtx()); return []any{err1 == nil, err2 == nil} }()
+Expected: [true, true]
+Description: Calling Shutdown twice is safe and returns nil both times
+
+Input: func() any { s := NewJobServer(); subErr := s.Submit(bgCtx(), errJob("driver lookup failed")); shutErr := s.Shutdown(bgCtx()); return []any{errText(subErr), shutErr == nil} }()
+Expected: ["driver lookup failed", true]
+Description: Job error is returned to the caller and Shutdown completes cleanly
+
+---REFERENCE---
+package main
+
+import (
+	"context"
+	"sync"
+)
+
+// JobServer runs ride-matching jobs and supports graceful shutdown.
+type JobServer struct {
+	mu      sync.Mutex
+	wg      sync.WaitGroup
+	closing bool
+	baseCtx context.Context
+	cancel  context.CancelFunc
+}
+
+// NewJobServer creates a JobServer ready to accept jobs.
+func NewJobServer() *JobServer {
+	baseCtx, cancel := context.WithCancel(context.Background())
+	return &JobServer{
+		baseCtx: baseCtx,
+		cancel:  cancel,
+	}
+}
+
+// Submit runs job with a context that cancels if either ctx or the server shuts down.
+// It returns ErrShuttingDown if shutdown has already started.
+func (s *JobServer) Submit(ctx context.Context, job func(context.Context) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.mu.Lock()
+	if s.closing {
+		s.mu.Unlock()
+		return ErrShuttingDown
+	}
+	if err := ctx.Err(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.wg.Add(1)
+	s.mu.Unlock()
+	defer s.wg.Done()
+
+	jobCtx, cancel := context.WithCancel(s.baseCtx)
+	defer cancel()
+	stop := context.AfterFunc(ctx, cancel)
+	defer stop()
+
+	return job(jobCtx)
+}
+
+// Shutdown stops accepting new jobs and waits for active jobs or ctx expiry.
+// On expiry it cancels remaining jobs and returns ctx.Err().
+func (s *JobServer) Shutdown(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.mu.Lock()
+	s.closing = true
+	s.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		s.cancel()
+		return nil
+	default:
+	}
+
+	select {
+	case <-done:
+		s.cancel()
+		return nil
+	case <-ctx.Done():
+		s.cancel()
+		return ctx.Err()
+	}
+}
