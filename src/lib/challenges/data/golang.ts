@@ -6,17 +6,18 @@ export const GOLANG_CHALLENGES: SampleChallengeOption[] = [
   // ==========================================
   {
     id: 'go-l1-input-sanitizer',
-    label: 'Track 1 (Level 1) - Input Sanitizer & Slugifier (Go)',
-    track: 1,
+    label: 'Track 7 (Level 1) - Build Course Slug Cleaner in Go (Go)',
+    track: 7,
     level: 1,
-    type: 'Build Feature',
+    type: 'Build Logic',
     language: 'Go',
     raw: `---METADATA---
-track: 1
+track: 7
 level: 1
-type: Build Feature
-topic: Backend API & Middleware
-title: Input Sanitizer and URL Slugifier
+type: Build Logic
+topic: Security
+title: Build Course Slug Cleaner in Go
+summary: Turn messy course names into clean web slugs in Go using strings helpers and compiled regular expressions.
 editableLanguage: go
 editableFiles: solution.go
 
@@ -24,34 +25,59 @@ editableFiles: solution.go
 ACTION:
 BUILD
 
+REAL-LIFE STORY:
+- A school portal builds page links from teacher-typed course names, like /courses/intro-to-math.
+- Teachers paste extra spaces, underscores, and punctuation. Without cleaning, those characters create broken or unsafe web links.
+- URL slug = the clean lowercase text at the end of a web link that names the page.
+- sanitize = remove unsafe or unwanted characters from user input before using it.
+- compiled regex = a text pattern built once at startup so the server does not rebuild it on every request.
+
 GOAL:
-Build a Slugify function that normalizes an input string into a clean, URL-safe slug by lowercasing, trimming, removing non-alphanumeric characters, and replacing whitespace or underscores with single hyphens.
+- Write Slugify. It turns a raw course name into a clean, lowercase, hyphen-separated URL slug.
 
 CURRENT VS EXPECTED BEHAVIOR:
-- Current: The Slugify function returns the raw string unchanged, leaving whitespace, uppercase letters, and special characters.
-- Expected: Returns a lowercase string with spaces and underscores replaced by single hyphens, stripped of punctuation, and trimmed of boundary hyphens.
+- Current: Slugify returns the input string unchanged, leaving uppercase letters, spaces, and punctuation in place.
+- Expected: it returns a lowercase string with punctuation removed, spaces and underscores turned into single hyphens, and no leading or trailing hyphens.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: URL slug normalization and regex sanitization (Search: "url slugify regex go")
-- Syntax: Go strings package, regexp package, and ReplaceAllString (Search: "golang regexp replace string")
+LEARN FIRST:
+- strings.ToLower and strings.TrimSpace = Go standard helpers to lowercase text and strip spaces at both ends.
+    s := strings.ToLower(strings.TrimSpace("  Room 101  "))
+    fmt.Println(s) // prints: room 101
+- regexp.MustCompile = compiles a regex pattern once at package level so functions can reuse it fast.
+    var spaces = regexp.MustCompile(\`\\s+\`)
+    fmt.Println(spaces.ReplaceAllString("a   b", "-")) // prints: a-b
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: Multiple consecutive spaces or underscores should collapse into a single hyphen.
-- Tip: Remove leading and trailing hyphens from the final slug.
+BUSINESS LOGIC:
+- Keep only lowercase letters, digits, and single hyphens between words. Punctuation and spaces break web links and can cause routing bugs.
+- Collapse repeated spaces or underscores into one hyphen. Multiple hyphens make links hard to read and inconsistent.
+- Strip leading and trailing hyphens from the final slug. A link ending or starting with "-" looks broken to students.
+- If no letters or digits remain after cleaning (like "!!!" or ""), return an empty string.
 
 WHERE TO WORK:
-- Edit: solution.go (Target function: Slugify)
+- Edit: solution.go, function Slugify.
+- Reference: None. Everything is in this single file.
 
 HOW TO APPROACH THIS:
-1. Trim leading and trailing whitespace from the input and convert to lowercase.
-2. Remove any characters that are not lowercase alphanumeric, spaces, hyphens, or underscores.
-3. Replace one or more consecutive spaces or underscores with a single hyphen.
-4. Trim any leading or trailing hyphens from the result.
+1. Lowercase the input and trim outer whitespace using the strings package.
+2. Compile your regex patterns once at package level so Slugify does not rebuild them on every call.
+3. Decide which characters are safe to keep, drop everything else, and turn separators into single hyphens.
+4. Check the start and end of the result for leftover hyphens.
 
 EDGE CASES TO WATCH:
-- Multiple spaces: "Hello   World" -> "hello-world"
-- Leading/trailing symbols: "---Keep Coding---" -> "keep-coding"
-- Special characters: "What's New in 2026!?" -> "whats-new-in-2026"
+- Multiple spaces: "   Clean   Code   " -> "clean-code".
+- Underscores and edge hyphens: "---Keep_Coding---" -> "keep-coding".
+- Punctuation inside words: "What's New in 2026!?" -> "whats-new-in-2026".
+- Only punctuation: "!!!" -> "".
+- Empty input: "" -> "".
+
+FINISH CHECKLIST:
+- Slugify(text) returns a lowercase hyphenated slug for normal course names (test 1).
+- It strips punctuation, collapses spaces and underscores, and trims boundary hyphens (tests 2 and 3).
+
+HINTS:
+- Hint 1: Import "regexp" and "strings", and start by lowercasing and trimming outer spaces.
+- Hint 2: Compile your regex patterns once at package level with regexp.MustCompile, then call ReplaceAllString inside Slugify.
+- Hint 3: Apply the cleanup in stages: normalize case and outer spaces, drop unsafe characters, collapse spaces and underscores to "-", then trim edge hyphens.
 
 ---FILE: solution.go---
 package main
@@ -65,15 +91,15 @@ func Slugify(text string) string {
 ---TESTS---
 Input: Slugify("Hello World")
 Expected: "hello-world"
-Description: Simple two-word title must become lowercase hyphenated slug
+Description: Simple two-word course name becomes a lowercase hyphenated slug
 
 Input: Slugify("What's New in 2026!?")
 Expected: "whats-new-in-2026"
-Description: Special punctuation and exclamation marks must be removed
+Description: Punctuation and question or exclamation marks are removed
 
-Input: Slugify("   Clean   Code   ")
-Expected: "clean-code"
-Description: Multiple consecutive spaces and boundary spaces must collapse into clean slug
+Input: []string{Slugify("   Clean   Code   "), Slugify("---Keep_Coding---"), Slugify("!!!"), Slugify("")}
+Expected: ["clean-code", "keep-coding", "", ""]
+Description: Extra spaces, underscores, boundary hyphens, punctuation-only, and empty input are cleaned
 
 ---REFERENCE---
 package main
@@ -84,11 +110,12 @@ import (
 )
 
 var (
-	slugNonAlphanumeric = regexp.MustCompile("[^a-z0-9\\s_-]")
-	slugWhitespace      = regexp.MustCompile("[\\s_]+")
-	slugBoundaryHyphens = regexp.MustCompile("^-+|-+$")
+	slugNonAlphanumeric = regexp.MustCompile(\`[^a-z0-9\\s_-]\`)
+	slugWhitespace      = regexp.MustCompile(\`[\\s_]+\`)
+	slugBoundaryHyphens = regexp.MustCompile(\`^-+|-+$\`)
 )
 
+// Slugify normalizes an input string into a lowercase URL-safe slug.
 func Slugify(text string) string {
 	s := strings.ToLower(strings.TrimSpace(text))
 	s = slugNonAlphanumeric.ReplaceAllString(s, "")
@@ -100,17 +127,18 @@ func Slugify(text string) string {
   },
   {
     id: 'go-l1-expiry-guard',
-    label: 'Track 1 (Level 1) - Token Expiry Timestamp Guard (Go)',
+    label: 'Track 1 (Level 1) - Build Bus Pass Expiry Check in Go (Go)',
     track: 1,
     level: 1,
-    type: 'Build Feature',
+    type: 'Build Logic',
     language: 'Go',
     raw: `---METADATA---
 track: 1
 level: 1
-type: Build Feature
-topic: Auth, JWT & Sessions
-title: Token Expiration Timestamp Guard
+type: Build Logic
+topic: Authentication
+title: Build Bus Pass Expiry Check in Go
+summary: Check if a bus rider's digital pass has expired using Go int64 timestamps, and reject zero or negative expiry values.
 editableLanguage: go
 editableFiles: solution.go
 
@@ -118,59 +146,88 @@ editableFiles: solution.go
 ACTION:
 BUILD
 
+REAL-LIFE STORY:
+- A city bus app checks a rider's digital pass when they scan onto a bus.
+- If an old or broken pass still scans as valid, riders can ride with expired tickets or fake screenshots.
+- digital pass = a temporary ticket stored on the rider's phone after they pay.
+- timestamp = a number that marks a point in time, stored here as Unix time (whole seconds since January 1, 1970).
+
 GOAL:
-Implement a defensive token expiration guard in Go that validates Unix epoch timestamps, rejects non-positive or corrupt values, and verifies whether the token has arrived or passed its expiration.
+- Write IsTokenExpired. It answers one question: has this bus pass expired or arrived with a broken timestamp?
 
 CURRENT VS EXPECTED BEHAVIOR:
-- Current: The function stub always returns false, allowing expired or corrupt tokens to pass authorization checks.
-- Expected: Returns true if tokenExpSec is invalid (<= 0) or has arrived/passed relative to currentTimestampSec. Returns false only when tokenExpSec is strictly in the future.
+- Current: IsTokenExpired always returns false, so expired or broken passes are treated as valid.
+- Expected: it returns true when tokenExpSec is zero or negative, or when the current time has reached or passed tokenExpSec. It returns false only when tokenExpSec is strictly in the future.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: Unix epoch timestamps, token expiration, and defensive validation (Search: "jwt epoch timestamp expiration go")
-- Syntax: Go int64 numeric comparisons and branch logic (Search: "golang int64 comparison")
+LEARN FIRST:
+- Guard clause = an early return at the top of a function that rejects bad input before doing other work.
+    func isDiscountValid(percent int64) bool {
+        if percent <= 0 {
+            return false
+        }
+        return percent <= 50
+    }
+    fmt.Println(isDiscountValid(0), isDiscountValid(20)) // prints: false true
+- int64 = a 64-bit whole number type in Go, used for Unix timestamps so dates past 2038 still fit.
+    var openAt int64 = 1700000000
+    var now int64 = 1700000100
+    fmt.Println(now >= openAt) // prints: true
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: If tokenExpSec is 0 or negative, treat it as expired (return true).
-- Tip: A token expiring at the exact current second (tokenExpSec == currentTimestampSec) is expired.
+BUSINESS LOGIC:
+- An expiry of 0 or less means the pass data is missing or corrupt. Treat it as expired so a broken pass never lets someone board.
+- A pass that expires at the exact current second is already expired. The scanner should cut off access right on the boundary.
+- Only a pass with an expiry strictly after the current second is valid.
 
 WHERE TO WORK:
-- Edit: solution.go (Target function: IsTokenExpired)
+- Edit: solution.go, function IsTokenExpired.
+- Reference: None. Everything is in this single file.
 
 HOW TO APPROACH THIS:
-1. Verify that tokenExpSec is a positive integer greater than zero.
-2. Check if tokenExpSec is less than or equal to currentTimestampSec.
-3. Return true if expired or invalid, otherwise false.
+1. First ask: is tokenExpSec a valid positive number? Handle broken input before comparing times.
+2. Next compare tokenExpSec against currentTimestampSec, keeping the exact-equal boundary in mind.
+3. Return true for expired or invalid passes, and false otherwise.
 
 EDGE CASES TO WATCH:
-- Exact boundary: tokenExpSec == currentTimestampSec returns true.
-- Future token: tokenExpSec > currentTimestampSec returns false.
-- Non-positive timestamp: tokenExpSec <= 0 returns true.
+- tokenExpSec is 0 or negative -> returns true.
+- tokenExpSec equals currentTimestampSec -> returns true.
+- tokenExpSec is in the past -> returns true.
+- tokenExpSec is strictly greater than currentTimestampSec -> returns false.
+
+FINISH CHECKLIST:
+- IsTokenExpired(tokenExpSec, currentTimestampSec) returns true for past, boundary, and non-positive timestamps (tests 1 and 3).
+- It returns false when tokenExpSec is strictly in the future (test 2).
+
+HINTS:
+- Hint 1: Start with a guard clause at the top of IsTokenExpired to reject zero or negative timestamps.
+- Hint 2: Think about the boundary when tokenExpSec equals currentTimestampSec. Should that pass be valid or expired?
+- Hint 3: Check non-positive expiry first and return true, then return the comparison between tokenExpSec and currentTimestampSec.
 
 ---FILE: solution.go---
 package main
 
-// IsTokenExpired checks whether a token's expiration timestamp has passed, arrived, or is invalid.
+// IsTokenExpired checks whether a pass expiry timestamp has passed, arrived, or is invalid.
 func IsTokenExpired(tokenExpSec, currentTimestampSec int64) bool {
-	// TODO: Validate timestamps and return expiration status
+	// TODO: Reject non-positive timestamps and check if tokenExpSec is at or before currentTimestampSec.
 	return false
 }
 
 ---TESTS---
 Input: IsTokenExpired(1700000000, 1700000100)
 Expected: true
-Description: Expired token with timestamp in the past must return true
+Description: Expired pass with timestamp in the past returns true
 
 Input: IsTokenExpired(1700000500, 1700000100)
 Expected: false
-Description: Valid token with expiration in the future must return false
+Description: Valid pass with expiry in the future returns false
 
-Input: IsTokenExpired(1700000100, 1700000100)
-Expected: true
-Description: Token expiring at exact current second must return true
+Input: []bool{IsTokenExpired(1700000100, 1700000100), IsTokenExpired(0, -100), IsTokenExpired(-50, -100)}
+Expected: [true, true, true]
+Description: Exact boundary, zero expiry, and negative expiry all return true
 
 ---REFERENCE---
 package main
 
+// IsTokenExpired checks whether a pass expiry timestamp has passed, arrived, or is invalid.
 func IsTokenExpired(tokenExpSec, currentTimestampSec int64) bool {
 	if tokenExpSec <= 0 {
 		return true
@@ -185,17 +242,18 @@ func IsTokenExpired(tokenExpSec, currentTimestampSec int64) bool {
   // ==========================================
   {
     id: 'go-l3-bearer-auth',
-    label: 'Track 1 (Level 3) - Authorization Header Parser (Go)',
+    label: 'Track 1 (Level 3) - Parse Bearer Auth Header in Go (Go)',
     track: 1,
     level: 3,
-    type: 'Build Feature',
+    type: 'Build Logic',
     language: 'Go',
     raw: `---METADATA---
 track: 1
 level: 3
-type: Build Feature
-topic: Auth, JWT & Sessions
-title: HTTP Authorization Bearer Token Parser
+type: Build Logic
+topic: Auth & Access
+title: Parse Bearer Auth Header in Go
+summary: Read an HTTP Authorization header in Go, verify the Bearer scheme without case sensitivity, and return the trimmed token or a clear error reason.
 editableLanguage: go
 editableFiles: solution.go
 
@@ -203,43 +261,76 @@ editableFiles: solution.go
 ACTION:
 BUILD
 
+REAL-LIFE STORY:
+- A school portal API checks every incoming request for a student login ticket in the Authorization header.
+- If the parser mixes up a missing header with a wrong scheme, support logs show the wrong error and debugging takes twice as long.
+- Authorization header = the HTTP request text that carries who is calling, usually written as "Bearer <token>".
+- Bearer = a standard word meaning "whoever holds this token is allowed in".
+- scheme = the word at the start of the header that names the login method, such as "Bearer" or "Basic".
+
 GOAL:
-Extract and validate the raw token from an HTTP Authorization header string, verifying the "Bearer " scheme and returning a typed AuthHeaderResult struct.
+- Write ParseBearerToken.
+- It answers one question: does this header hold a valid Bearer token, or which exact error happened?
 
 CURRENT VS EXPECTED BEHAVIOR:
-- Current: Returns an invalid result or unparsed header without validating the Bearer scheme.
-- Expected: Returns AuthHeaderResult{Valid: true, Token: token} when header starts with "Bearer " (case-insensitive) and has a non-empty token; otherwise returns AuthHeaderResult{Valid: false, Error: errorReason}.
+- Current: ParseBearerToken always returns AuthHeaderResult{Valid: false, Error: "missing_header"}.
+- Expected: a valid "Bearer <token>" header returns AuthHeaderResult{Valid: true, Token: token}. Missing headers, wrong schemes, and empty tokens each return their own Error string.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: HTTP Bearer Authentication scheme RFC 6750 (Search: "http authorization header bearer format rfc 6750")
-- Syntax: Go strings.HasPrefix, strings.TrimSpace, and struct initialization (Search: "golang string prefix trim space")
+LEARN FIRST:
+- strings.TrimSpace and strings.EqualFold = TrimSpace removes leading and trailing spaces. EqualFold compares two strings while ignoring upper and lower case.
+    package main
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: Match the scheme prefix "bearer " case-insensitively using strings.ToLower.
-- Tip: Whitespace around the token must be trimmed. If no token remains after trimming, return error "missing_token".
+    import (
+        "fmt"
+        "strings"
+    )
+
+    func main() {
+        s := strings.TrimSpace("  key:123  ")
+        fmt.Println(strings.EqualFold(s[:3], "KEY"), s[4:]) // prints: true 123
+    }
+- panic = a crash that stops the program when Go hits an invalid operation, such as slicing past the end of a string. Check string length before slicing with s[:n].
+
+BUSINESS LOGIC:
+- An empty or all-whitespace header returns Error "missing_header". The client sent no credentials, so the API should ask for a login.
+- The scheme must be "Bearer" in any letter case, followed by whitespace or end of string. Other schemes like "Basic" or "BearerToken" return Error "invalid_scheme".
+- A header with "Bearer" and nothing after it (or only spaces) returns Error "missing_token". Logs need to distinguish an empty token from a wrong scheme.
+- Trim extra spaces around the token before returning it. Copy-pasted tokens often have trailing spaces that break token lookup.
 
 WHERE TO WORK:
-- Edit: solution.go (Target function: ParseBearerToken)
-- Reference: types.go (readonly AuthHeaderResult struct)
+- Edit: solution.go, function ParseBearerToken.
+- Reference: types.go defines AuthHeaderResult. Do not change it.
 
 HOW TO APPROACH THIS:
-1. Trim whitespace from headerValue. If empty, return AuthHeaderResult{Valid: false, Error: "missing_header"}.
-2. Check if the trimmed string starts with "bearer " (case-insensitive). If not, return AuthHeaderResult{Valid: false, Error: "invalid_scheme"}.
-3. Extract the token slice after the prefix and trim it. If empty, return AuthHeaderResult{Valid: false, Error: "missing_token"}.
-4. Return AuthHeaderResult{Valid: true, Token: token}.
+1. Trim whitespace from headerValue first. If nothing is left, return missing_header.
+2. Check whether the trimmed text is long enough to start with "bearer", and compare the prefix with EqualFold.
+3. Separate bare "bearer" (no token) from "bearer" followed by a non-space character (wrong scheme).
+4. Trim the remaining slice after the prefix and return missing_token if empty, or the valid token if present.
 
 EDGE CASES TO WATCH:
-- Empty header: "" -> missing_header
-- Missing scheme: "token123" -> invalid_scheme
-- Bearer with only spaces: "Bearer    " -> missing_token
+- "" or "   " -> Valid: false, Error: "missing_header".
+- "Basic dXNlcjpwYXNz" or "BearerToken" -> Valid: false, Error: "invalid_scheme".
+- "Bearer    " or "Bearer" -> Valid: false, Error: "missing_token".
+- "  bearer   tok_abc123  " -> Valid: true, Token: "tok_abc123".
+
+FINISH CHECKLIST:
+- ParseBearerToken returns Valid true and the trimmed Token for valid headers (tests 1 and 2).
+- ParseBearerToken returns "invalid_scheme" for non-Bearer headers (test 3).
+- ParseBearerToken returns "missing_header" for blank headers (test 4).
+- ParseBearerToken returns "missing_token" when Bearer has no token after it (test 4).
+
+HINTS:
+- Hint 1: Call strings.TrimSpace first and handle an empty result before slicing.
+- Hint 2: Slicing a string shorter than the scheme length will panic, so check the length before comparing the prefix with EqualFold.
+- Hint 3: The shape is: guard empty input, check the scheme prefix and what follows it (nothing, non-space, or space), then trim and validate the token.
 
 ---FILE: types.go (readonly)---
 package main
 
 type AuthHeaderResult struct {
-	Valid bool
-	Token string
-	Error string
+	Valid bool   \`json:"valid"\`
+	Token string \`json:"token"\`
+	Error string \`json:"error"\`
 }
 
 ---FILE: solution.go---
@@ -253,34 +344,49 @@ func ParseBearerToken(headerValue string) AuthHeaderResult {
 
 ---TESTS---
 Input: ParseBearerToken("Bearer eyJhbGciOiJIUzI1NiJ9")
-Expected: AuthHeaderResult{Valid: true, Token: "eyJhbGciOiJIUzI1NiJ9"}
-Description: Valid Bearer header returns parsed token
+Expected: {"valid": true, "token": "eyJhbGciOiJIUzI1NiJ9", "error": ""}
+Description: Valid Bearer header returns the parsed token
 
-Input: ParseBearerToken("Basic dXNlcjpwYXNz")
-Expected: AuthHeaderResult{Valid: false, Error: "invalid_scheme"}
-Description: Non-Bearer scheme returns invalid_scheme error
+Input: ParseBearerToken("  bearer   tok_school_42  ")
+Expected: {"valid": true, "token": "tok_school_42", "error": ""}
+Description: Case-insensitive scheme and extra spaces around the token are trimmed
 
-Input: ParseBearerToken("Bearer    ")
-Expected: AuthHeaderResult{Valid: false, Error: "missing_token"}
-Description: Bearer header with empty token returns missing_token error
+Input: []AuthHeaderResult{ParseBearerToken("Basic dXNlcjpwYXNz"), ParseBearerToken("BearerToken123"), ParseBearerToken("tok")}
+Expected: [{"valid": false, "token": "", "error": "invalid_scheme"}, {"valid": false, "token": "", "error": "invalid_scheme"}, {"valid": false, "token": "", "error": "invalid_scheme"}]
+Description: Non-Bearer scheme, missing space after Bearer, or short non-Bearer text returns invalid_scheme
+
+Input: []AuthHeaderResult{ParseBearerToken(""), ParseBearerToken("   "), ParseBearerToken("Bearer    "), ParseBearerToken("Bearer")}
+Expected: [{"valid": false, "token": "", "error": "missing_header"}, {"valid": false, "token": "", "error": "missing_header"}, {"valid": false, "token": "", "error": "missing_token"}, {"valid": false, "token": "", "error": "missing_token"}]
+Description: Blank header returns missing_header and Bearer without a token returns missing_token
 
 ---REFERENCE---
 package main
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+)
 
+// ParseBearerToken validates an Authorization header and extracts the bearer token.
 func ParseBearerToken(headerValue string) AuthHeaderResult {
 	trimmed := strings.TrimSpace(headerValue)
 	if trimmed == "" {
 		return AuthHeaderResult{Valid: false, Error: "missing_header"}
 	}
 
-	lower := strings.ToLower(trimmed)
-	if !strings.HasPrefix(lower, "bearer ") {
+	if len(trimmed) < 6 || !strings.EqualFold(trimmed[:6], "bearer") {
 		return AuthHeaderResult{Valid: false, Error: "invalid_scheme"}
 	}
 
-	token := strings.TrimSpace(trimmed[7:])
+	if len(trimmed) == 6 {
+		return AuthHeaderResult{Valid: false, Error: "missing_token"}
+	}
+
+	if !unicode.IsSpace(rune(trimmed[6])) {
+		return AuthHeaderResult{Valid: false, Error: "invalid_scheme"}
+	}
+
+	token := strings.TrimSpace(trimmed[6:])
 	if token == "" {
 		return AuthHeaderResult{Valid: false, Error: "missing_token"}
 	}
@@ -291,17 +397,18 @@ func ParseBearerToken(headerValue string) AuthHeaderResult {
   },
   {
     id: 'go-l3-ttl-cache',
-    label: 'Track 2 (Level 3) - In-Memory TTL Cache (Go)',
-    track: 2,
+    label: 'Track 6 (Level 3) - Build an In-Memory TTL Cache in Go (Go)',
+    track: 6,
     level: 3,
-    type: 'Build Feature',
+    type: 'Build Logic',
     language: 'Go',
     raw: `---METADATA---
-track: 2
+track: 6
 level: 3
-type: Build Feature
-topic: Backend API & Middleware
-title: In-Memory TTL Cache with Expiration
+type: Build Logic
+topic: Caching
+title: Build an In-Memory TTL Cache in Go
+summary: Implement Set, Get, and Size on a Go MemoryCache struct with millisecond expiry, lazy deletion on read, and an injected clock.
 editableLanguage: go
 editableFiles: solution.go
 
@@ -309,33 +416,70 @@ editableFiles: solution.go
 ACTION:
 BUILD
 
+REAL-LIFE STORY:
+- A bus timetable service caches route arrival times in memory to keep responses fast during rush hour.
+- If expired entries stay in the cache, riders see old departure times and miss their bus.
+- TTL (time-to-live) = how many milliseconds an entry is allowed to stay fresh before it expires.
+- lazy eviction = deleting an expired entry when Get or Size inspects it, instead of running a background goroutine.
+
 GOAL:
-Implement a lightweight in-memory cache struct MemoryCache supporting Set, Get, and Size operations with millisecond time-to-live (TTL) expiration.
+- Write Set, Get, and Size on MemoryCache.
+- Together they answer: is this key still fresh at nowMs, and how many fresh entries remain?
 
 CURRENT VS EXPECTED BEHAVIOR:
-- Current: The cache retains keys forever without checking TTL expiration.
-- Expected: Get(key, nowMs) returns the value and true if unexpired, or empty string and false if expired. Expired entries are deleted when accessed.
+- Current: Set does nothing, Get always returns "", false, and Size always returns 0.
+- Expected: Set saves a value with its expiry time. Get returns (value, true) while fresh, or deletes it and returns ("", false) once expired. Size deletes expired items and counts fresh ones.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: TTL caching and lazy eviction strategy (Search: "in memory ttl cache eviction golang")
-- Syntax: Go struct methods with pointer receivers and map manipulation (Search: "golang map struct methods time")
+LEARN FIRST:
+- Deleting from a Go map = delete(m, key) removes a key, and it is safe to call inside a for range loop over that map.
+    package main
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: Calculate expiresAt as nowMs + ttlMs.
-- Tip: In Get(key, nowMs), if nowMs >= entry.expiresAt, delete the entry from the map and return "", false.
+    import "fmt"
+
+    func main() {
+        scores := map[string]int{"a": 10, "b": 2}
+        for k, v := range scores {
+            if v < 5 {
+                delete(scores, k)
+            }
+        }
+        fmt.Println(len(scores)) // prints: 1
+    }
+- Comma-ok lookup = "val, ok := m[key]" tells you if the key was present, even when the stored value is an empty string.
+
+BUSINESS LOGIC:
+- An entry set at nowMs with ttlMs expires at nowMs + ttlMs. If ttlMs is 0 or less, delete any existing key and do not store it so stale values are never served.
+- At the exact expiry moment (nowMs >= expiresAt), the entry is expired. Serving at the exact boundary creates off-by-one stale reads.
+- Delete expired keys during Get and Size so dead keys do not waste memory.
+- Overwriting an existing key replaces both its value and its expiry time.
 
 WHERE TO WORK:
-- Edit: solution.go (Target methods: Set, Get, Size)
+- Edit: solution.go, methods Set, Get, and Size on MemoryCache.
+- Reference: cacheEntry and NewMemoryCache are in the same file. Keep all exported names and signatures unchanged.
 
 HOW TO APPROACH THIS:
-1. Store values with their calculated expiration timestamp (nowMs + ttlMs).
-2. In Get(), check if the key exists and if nowMs >= expiresAt.
-3. If expired, delete the key from the map and return "", false.
-4. In Size(), count only non-expired items while evicting expired ones.
+1. In Set, handle non-positive ttlMs by deleting any existing key, otherwise store the value with its expiry timestamp.
+2. In Get, use comma-ok to check if the key exists, then compare nowMs against expiresAt. Delete and return "", false if expired.
+3. In Size, range over c.store, delete expired keys, and count the fresh ones.
 
 EDGE CASES TO WATCH:
-- Exact boundary: nowMs == entry.expiresAt is considered expired.
-- Non-existent key: returns "", false without error.
+- Key read before expiry (nowMs < expiresAt) -> returns (value, true).
+- Key read at exact boundary (nowMs == expiresAt) -> returns ("", false) and deletes the entry.
+- Non-existent key -> returns ("", false).
+- Overwriting a key -> refreshes both value and expiresAt.
+- ttlMs <= 0 -> deletes any prior entry and Get returns ("", false).
+
+FINISH CHECKLIST:
+- Set and Get return fresh entries and reject expired ones, including at the exact boundary (tests 1 and 2).
+- Missing keys return false and overwrites refresh the TTL (test 3).
+- Size counts only fresh entries and removes expired ones (test 4).
+- Non-positive ttlMs never leaves stale data behind (test 4 and 5).
+- Storing an empty string with a positive TTL still returns true (test 5).
+
+HINTS:
+- Hint 1: Guard against a nil map before reading or writing, and handle non-positive TTLs by removing any old entry.
+- Hint 2: In Get, check whether the key exists first, then compare nowMs to its expiry time and delete it if expired.
+- Hint 3: In Size, range over the map, delete any entry whose expiry time has been reached at nowMs, and count the rest.
 
 ---FILE: solution.go---
 package main
@@ -370,17 +514,25 @@ func (c *MemoryCache) Size(nowMs int64) int {
 }
 
 ---TESTS---
-Input: c := NewMemoryCache(); c.Set("user:1", "Alice", 1000, 100); val, ok := c.Get("user:1", 500)
-Expected: "Alice", true
-Description: Retrieving key before TTL expiration returns stored value
+Input: func() any { c := NewMemoryCache(); c.Set("route:42", "3m", 1000, 100); val, ok := c.Get("route:42", 500); return []any{val, ok} }()
+Expected: ["3m", true]
+Description: Retrieving a key before TTL expiration returns the stored value and true
 
-Input: c := NewMemoryCache(); c.Set("user:1", "Alice", 1000, 100); val, ok := c.Get("user:1", 1200)
-Expected: "", false
-Description: Retrieving key after TTL expiration returns empty string and false
+Input: func() any { c := NewMemoryCache(); c.Set("route:42", "3m", 1000, 100); v1, ok1 := c.Get("route:42", 1100); v2, ok2 := c.Get("route:42", 1200); return []any{v1, ok1, v2, ok2} }()
+Expected: ["", false, "", false]
+Description: Key is expired at the exact boundary (nowMs == expiresAt) and after expiry
 
-Input: c := NewMemoryCache(); c.Set("a", "1", 500, 0); c.Set("b", "2", 2000, 0); c.Size(1000)
-Expected: 1
-Description: Size returns count of non-expired entries
+Input: func() any { c := NewMemoryCache(); c.Set("a", "old", 500, 0); c.Set("a", "new", 500, 400); vMiss, okMiss := c.Get("missing", 450); vHit, okHit := c.Get("a", 600); return []any{vMiss, okMiss, vHit, okHit} }()
+Expected: ["", false, "new", true]
+Description: Missing keys return empty string and false, and overwriting refreshes the TTL
+
+Input: func() any { c := NewMemoryCache(); c.Set("a", "1", 500, 0); c.Set("b", "2", 2000, 0); c.Set("c", "3", 0, 100); s := c.Size(1000); _, okA := c.Get("a", 500); _, okC := c.Get("c", 100); return []any{s, okA, okC} }()
+Expected: [1, false, false]
+Description: Size counts only non-expired entries, removes expired ones, and zero TTL expires immediately
+
+Input: func() any { c := NewMemoryCache(); c.Set("empty", "", 1000, 0); c.Set("neg", "old", 500, 0); c.Set("neg", "new", -50, 100); vEmpty, okEmpty := c.Get("empty", 500); vNeg, okNeg := c.Get("neg", 100); return []any{vEmpty, okEmpty, vNeg, okNeg} }()
+Expected: ["", true, "", false]
+Description: Empty string values still return true while fresh, and negative TTL expires immediately
 
 ---REFERENCE---
 package main
@@ -403,6 +555,10 @@ func NewMemoryCache() *MemoryCache {
 func (c *MemoryCache) Set(key, value string, ttlMs, nowMs int64) {
 	if c.store == nil {
 		c.store = make(map[string]cacheEntry)
+	}
+	if ttlMs <= 0 {
+		delete(c.store, key)
+		return
 	}
 	c.store[key] = cacheEntry{
 		value:     value,
@@ -443,17 +599,18 @@ func (c *MemoryCache) Size(nowMs int64) int {
   },
   {
     id: 'go-l3-pagination-bounds',
-    label: 'Track 3 (Level 3) - API Pagination Parameters Parser (Go)',
-    track: 3,
+    label: 'Track 6 (Level 3) - Clamp Clinic Booking Pagination in Go (Go)',
+    track: 6,
     level: 3,
-    type: 'Build Feature',
+    type: 'Build Logic',
     language: 'Go',
     raw: `---METADATA---
-track: 3
+track: 6
 level: 3
-type: Build Feature
-topic: Database & SQL Schemas
-title: API Pagination Query Parser with Boundary Clamping
+type: Build Logic
+topic: CRUD & Querying
+title: Clamp Clinic Booking Pagination in Go
+summary: Clamp page and limit integers for a clinic appointment list so bad requests cannot ask the database for huge slices or negative pages.
 editableLanguage: go
 editableFiles: solution.go
 
@@ -461,42 +618,75 @@ editableFiles: solution.go
 ACTION:
 BUILD
 
+REAL-LIFE STORY:
+- A clinic desk app pages through today's patient appointments.
+- If a buggy tablet app sends page -2 or limit 5000, the database query fails on a negative offset or loads thousands of rows at once. That stalls the desk app.
+- pagination = splitting a long list of rows into fixed-size pages.
+- offset = how many rows to skip before the current page starts.
+
 GOAL:
-Parse and clamp pagination parameters (page and limit) into safe database SQL query offset and limit values in a PaginationParams struct.
+- Write ParsePagination. It clamps page and limit into safe bounds and returns a PaginationParams struct with the right offset.
 
 CURRENT VS EXPECTED BEHAVIOR:
-- Current: Raw inputs are unvalidated, permitting negative pages or excessive limits that can overload the database.
-- Expected: Clamps page to >= 1 (default 1) and limit to range [1, 100] (default 20 when non-positive), calculating offset = (page - 1) * limit.
+- Current: ParsePagination ignores its arguments and always returns page 1, limit 20, offset 0.
+- Expected: Non-positive page becomes 1, non-positive limit defaults to 20, limit above 100 clamps to 100, and offset matches the safe page and limit.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: SQL OFFSET and LIMIT pagination formulas (Search: "sql offset limit pagination formula")
-- Syntax: Go integer bounds checking and arithmetic (Search: "golang clamp integer min max")
+LEARN FIRST:
+- Struct JSON tags = tags like \`json:"page"\` tell Go's JSON encoder what field name to use when sending a struct over HTTP.
+    type Ticket struct {
+        Number int \`json:"number"\`
+    }
+    b, _ := json.Marshal(Ticket{Number: 7})
+    fmt.Println(string(b)) // prints: {"number":7}
+- Integer bounds check = simple if checks keep an int inside a safe range without needing extra imports.
+    score := 15
+    if score < 0 {
+        score = 0
+    } else if score > 10 {
+        score = 10
+    }
+    fmt.Println(score) // prints: 10
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: When page is 1, offset is 0.
-- Tip: If page is less than 1, clamp to default page 1. If limit is less than or equal to 0, use default limit 20. If limit exceeds 100, clamp to 100.
+BUSINESS LOGIC:
+- Any page less than 1 becomes 1. A clinic schedule cannot start before the first patient.
+- Any limit of 0 or less defaults to 20. Callers often pass 0 when the user did not pick a page size.
+- Any limit greater than 100 clamps to 100. That protects the database from one request pulling the whole week's records.
+- Offset equals the number of rows on all earlier pages. Page 1 has offset 0.
+- This function assumes (page - 1) * limit fits in a Go int. Huge page numbers that overflow int are out of scope here.
 
 WHERE TO WORK:
-- Edit: solution.go (Target function: ParsePagination)
+- Edit: solution.go, function ParsePagination.
+- Keep PaginationParams and its JSON tags unchanged.
 
 HOW TO APPROACH THIS:
-1. Verify page: if page < 1, set page to 1.
-2. Verify limit: if limit <= 0, set limit to 20; if limit > 100, clamp to 100.
-3. Compute offset as (page - 1) * limit.
-4. Return PaginationParams struct.
+1. Copy page into a working variable and enforce the lower bound of 1.
+2. Copy limit into a working variable, apply the default for non-positive values, and cap it at 100.
+3. Calculate offset using the safe page and safe limit.
+4. Return a PaginationParams struct with all three fields set.
 
 EDGE CASES TO WATCH:
-- Zero or negative page: page = -1 -> clamps to page = 1, offset = 0.
-- Extreme limit: limit = 500 -> clamps to limit = 100.
-- Zero limit: limit = 0 -> defaults to limit = 20.
+- ParsePagination(2, 25) -> page 2, limit 25, offset 25.
+- ParsePagination(-1, 500) -> page 1, limit 100, offset 0.
+- ParsePagination(0, 0) -> page 1, limit 20, offset 0.
+- ParsePagination(4, 100) -> page 4, limit 100, offset 300.
+- Huge page numbers that overflow int offset are not capped here and are out of scope.
+
+FINISH CHECKLIST:
+- ParsePagination(page, limit) returns PaginationParams with safe Page, Limit, and Offset (tests 1 to 5).
+- Non-positive inputs and oversized limits are handled without changing the struct tags (tests 2 to 5).
+
+HINTS:
+- Hint 1: Check page first: only values below 1 need to change.
+- Hint 2: Check limit in two branches: 0 or below goes to 20, and above 100 goes to 100.
+- Hint 3: Compute offset last from the clamped values, then return the PaginationParams struct.
 
 ---FILE: solution.go---
 package main
 
 type PaginationParams struct {
-	Page   int
-	Limit  int
-	Offset int
+	Page   int \`json:"page"\`
+	Limit  int \`json:"limit"\`
+	Offset int \`json:"offset"\`
 }
 
 // ParsePagination clamps page and limit to safe boundaries and computes SQL offset.
@@ -507,26 +697,35 @@ func ParsePagination(page, limit int) PaginationParams {
 
 ---TESTS---
 Input: ParsePagination(2, 25)
-Expected: PaginationParams{Page: 2, Limit: 25, Offset: 25}
+Expected: {"page": 2, "limit": 25, "offset": 25}
 Description: Page 2 with limit 25 produces offset 25
 
 Input: ParsePagination(-1, 500)
-Expected: PaginationParams{Page: 1, Limit: 100, Offset: 0}
+Expected: {"page": 1, "limit": 100, "offset": 0}
 Description: Negative page clamps to 1 and limit over 100 clamps to 100
 
 Input: ParsePagination(0, 0)
-Expected: PaginationParams{Page: 1, Limit: 20, Offset: 0}
+Expected: {"page": 1, "limit": 20, "offset": 0}
 Description: Non-positive inputs fall back to default page 1 and limit 20
+
+Input: ParsePagination(4, 100)
+Expected: {"page": 4, "limit": 100, "offset": 300}
+Description: Exact max limit 100 is allowed and computes offset 300
+
+Input: ParsePagination(3, -10)
+Expected: {"page": 3, "limit": 20, "offset": 40}
+Description: Negative limit falls back to default 20 and computes offset 40
 
 ---REFERENCE---
 package main
 
 type PaginationParams struct {
-	Page   int
-	Limit  int
-	Offset int
+	Page   int \`json:"page"\`
+	Limit  int \`json:"limit"\`
+	Offset int \`json:"offset"\`
 }
 
+// ParsePagination clamps page and limit to safe boundaries and computes SQL offset.
 func ParsePagination(page, limit int) PaginationParams {
 	safePage := page
 	if safePage < 1 {
@@ -556,17 +755,18 @@ func ParsePagination(page, limit int) PaginationParams {
   // ==========================================
   {
     id: 'go-l4-timing-safe-compare',
-    label: 'Track 4 (Level 4) - Constant-Time String Compare (Go)',
-    track: 4,
+    label: 'Track 7 (Level 4) - Compare API Keys Safely in Go (Go)',
+    track: 7,
     level: 4,
-    type: 'Security Hardening',
+    type: 'Build Logic',
     language: 'Go',
     raw: `---METADATA---
-track: 4
+track: 7
 level: 4
-type: Security Hardening
-topic: Data Security & Hardening
-title: Constant-Time String Comparison Against Timing Attacks
+type: Build Logic
+topic: Security
+title: Compare API Keys Safely in Go
+summary: Check parcel locker API keys in Go using constant-time byte comparison so response times cannot leak secret prefixes.
 editableLanguage: go
 editableFiles: solution.go
 
@@ -574,94 +774,105 @@ editableFiles: solution.go
 ACTION:
 BUILD
 
+REAL-LIFE STORY:
+- A parcel locker service lets couriers open locker banks using a secret API key.
+- Standard "==" stops at the first byte that differs. Attackers can send many requests and measure tiny response-time differences to guess the key byte by byte.
+- timing attack = guessing a secret by measuring how long a comparison takes to fail.
+- constant-time comparison = checking every byte in the same amount of work so an early mismatch looks the same as a late one.
+
 GOAL:
-Implement a constant-time string comparison function TimingSafeEqual that compares two secret tokens without leaking timing information about matching prefixes.
+- Write TimingSafeEqual using Go's standard crypto/subtle package so two tokens are compared in constant time.
 
 CURRENT VS EXPECTED BEHAVIOR:
-- Current: Uses standard == which short-circuits on the first mismatched byte, allowing attackers to measure execution time.
-- Expected: Inspects every byte using XOR bitwise accumulation, ensuring consistent execution duration regardless of match position.
+- Current: TimingSafeEqual always returns false, blocking every courier request.
+- Expected: TimingSafeEqual returns true only when both strings have the exact same bytes, using crypto/subtle.ConstantTimeCompare. Unit tests only check boolean results and edge cases, because tests cannot reliably measure nanosecond timing. Using crypto/subtle.ConstantTimeCompare is required by the rules and checked by review.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: Side-channel timing attacks and constant-time algorithms (Search: "timing attack string comparison crypto go")
-- Syntax: Bitwise XOR (^) and OR (|) operators on bytes in Go (Search: "golang constant time byte compare bitwise")
+LEARN FIRST:
+- crypto/subtle.ConstantTimeCompare = Go's standard library function that compares two byte slices in constant time and returns 1 if equal, or 0 if not.
+    a := []byte("abc")
+    b := []byte("abc")
+    c := []byte("axc")
+    fmt.Println(subtle.ConstantTimeCompare(a, b) == 1, subtle.ConstantTimeCompare(a, c) == 1) // prints: true false
+- Byte slice conversion = []byte(s) turns a Go string into a slice of bytes so crypto/subtle can inspect it.
+    raw := []byte("hi")
+    fmt.Println(len(raw)) // prints: 2
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: Length differences should still execute comparisons over the max length rather than early exiting immediately.
-- Tip: Accumulate differences in a byte: mismatch |= byteA ^ byteB.
+BUSINESS LOGIC:
+- Use Go's standard crypto/subtle.ConstantTimeCompare instead of writing a custom loop or using "==". Standard crypto helpers are tested against compiler tricks that might optimize away a hand-rolled loop.
+- ConstantTimeCompare returns 1 for equal slices and 0 for any difference or length mismatch.
+- Two empty strings "" and "" are equal and return true.
+- VerifyToken delegates directly to TimingSafeEqual so all token checks use the same safe path.
 
 WHERE TO WORK:
-- Edit: solution.go (Target functions: TimingSafeEqual, VerifyToken)
+- Edit: solution.go, function TimingSafeEqual (and keep VerifyToken working).
+- Keep both function names and signatures unchanged.
 
 HOW TO APPROACH THIS:
-1. Determine lengths of both byte sequences.
-2. Initialize mismatch indicator to 1 if lengths differ, or 0 if equal.
-3. Loop through max length, fetching byte at index (or 0 if index exceeds slice length).
-4. XOR the bytes and OR the result into mismatch.
-5. Return mismatch == 0.
+1. Import crypto/subtle in solution.go.
+2. Convert both input strings into byte slices.
+3. Pass both byte slices to subtle.ConstantTimeCompare and check whether the result equals 1.
 
 EDGE CASES TO WATCH:
-- Different lengths: must return false without exposing where the lengths diverge.
-- Empty strings: comparing "" and "" returns true.
+- Identical tokens -> true.
+- Same length, differ at the last character -> false.
+- Different lengths, such as "test_secret" vs "test_secret_longer" -> false.
+- Empty strings "" and "" -> true.
+
+FINISH CHECKLIST:
+- TimingSafeEqual(a, b) returns true for identical or empty strings and false for any mismatch (tests 1 to 5).
+- VerifyToken(expectedToken, providedToken) uses TimingSafeEqual to accept valid tokens and reject wrong ones (test 4).
+
+HINTS:
+- Hint 1: Go's standard library already provides constant-time comparison in the crypto/subtle package.
+- Hint 2: subtle.ConstantTimeCompare expects []byte arguments, not string arguments.
+- Hint 3: The order is: convert both strings to byte slices, compare them with the standard constant-time helper, and turn its integer result into a bool.
 
 ---FILE: solution.go---
 package main
 
-// TimingSafeEqual compares two strings in constant time using bitwise accumulation.
+// TimingSafeEqual compares two strings in constant time.
 func TimingSafeEqual(a, b string) bool {
-	// TODO: Implement constant-time string comparison using XOR bitwise accumulation
-	return a == b
+	// TODO: Compare both tokens in constant time using crypto/subtle
+	return false
 }
 
+// VerifyToken checks whether providedToken matches expectedToken.
 func VerifyToken(expectedToken, providedToken string) bool {
 	return TimingSafeEqual(expectedToken, providedToken)
 }
 
 ---TESTS---
-Input: TimingSafeEqual("secret-token-123", "secret-token-123")
+Input: TimingSafeEqual("test_secret_123", "test_secret_123")
 Expected: true
-Description: Identical strings return true
+Description: Identical tokens return true
 
-Input: TimingSafeEqual("secret-token-123", "secret-token-999")
+Input: TimingSafeEqual("test_secret_123", "test_secret_999")
 Expected: false
-Description: Strings differing at end return false
+Description: Tokens differing at the end return false
 
-Input: TimingSafeEqual("secret", "secret-longer")
+Input: TimingSafeEqual("test_secret", "test_secret_longer")
 Expected: false
-Description: Strings of different lengths return false
+Description: Tokens of different lengths return false
+
+Input: []any{TimingSafeEqual("", ""), VerifyToken("test_secret_123", "test_secret_123"), VerifyToken("test_secret_123", "wrong")}
+Expected: [true, true, false]
+Description: Empty strings match and VerifyToken accepts matching tokens while rejecting wrong ones
+
+Input: []any{TimingSafeEqual("Xest_secret_123", "test_secret_123"), TimingSafeEqual("caf\\u00e9", "caf\\u00e9"), TimingSafeEqual("caf\\u00e9", "cafe\\u0301")}
+Expected: [false, true, false]
+Description: Tokens differing at the first byte or in UTF-8 byte sequence return false while matching UTF-8 strings return true
 
 ---REFERENCE---
 package main
 
+import "crypto/subtle"
+
+// TimingSafeEqual compares two strings in constant time.
 func TimingSafeEqual(a, b string) bool {
-	bytesA := []byte(a)
-	bytesB := []byte(b)
-	lenA := len(bytesA)
-	lenB := len(bytesB)
-
-	var mismatch byte
-	if lenA != lenB {
-		mismatch = 1
-	}
-
-	compareLen := lenA
-	if lenB > compareLen {
-		compareLen = lenB
-	}
-
-	for i := 0; i < compareLen; i++ {
-		var byteA, byteB byte
-		if i < lenA {
-			byteA = bytesA[i]
-		}
-		if i < lenB {
-			byteB = bytesB[i]
-		}
-		mismatch |= byteA ^ byteB
-	}
-
-	return mismatch == 0
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
+// VerifyToken checks whether providedToken matches expectedToken.
 func VerifyToken(expectedToken, providedToken string) bool {
 	return TimingSafeEqual(expectedToken, providedToken)
 }
@@ -669,64 +880,98 @@ func VerifyToken(expectedToken, providedToken string) bool {
   },
   {
     id: 'go-l4-token-bucket',
-    label: 'Track 5 (Level 4) - Token Bucket Rate Limiter (Go)',
-    track: 5,
+    label: 'Track 7 (Level 4) - Fix Map API Token Bucket in Go (Go)',
+    track: 7,
     level: 4,
-    type: 'Build Feature',
+    type: 'Fix Bug',
     language: 'Go',
     raw: `---METADATA---
-track: 5
+track: 7
 level: 4
-type: Build Feature
-topic: Distributed Systems & Workers
-title: Token Bucket Rate Limiter with Time Refill
+type: Fix Bug
+topic: Operations
+title: Fix Map API Token Bucket in Go
+summary: Fix two bugs in a Go token bucket rate limiter so idle driver apps cannot exceed max capacity and backward clock skew never drains tokens.
 editableLanguage: go
 editableFiles: solution.go
 
 ---TASK---
 ACTION:
-BUILD
+FIX BUG
+
+REAL-LIFE STORY:
+- A ride-share dispatch server limits how many map route lookups each driver app can make per second.
+- Right now, two bugs break the limiter in production. Idle drivers build up more tokens than MaxCapacity and flood the map API in one giant burst. When two servers have slightly different clocks, an older timestamp subtracts tokens instead of being ignored.
+- token bucket = a counter of available request permits that refills over time up to a cap.
+- clock skew = two servers disagreeing by a second or two about the current time.
 
 GOAL:
-Implement a TokenBucket struct that tracks request capacity and refills tokens over elapsed time based on a fill rate.
+- Fix TokenBucket.Consume so refilling respects MaxCapacity and ignores timestamps that are not newer than LastRefillSec.
 
 CURRENT VS EXPECTED BEHAVIOR:
-- Current: Capacity is static or consumes tokens without refilling over time.
-- Expected: Calculates tokens added based on elapsed seconds (elapsedSec * refillRatePerSec), caps at MaxCapacity, and permits requests only when Tokens >= tokensRequested.
+- Current: Consume refills even when nowSec is older than LastRefillSec (draining tokens), and never caps Tokens at MaxCapacity.
+- Expected: Consume only refills when nowSec > LastRefillSec, caps Tokens at MaxCapacity, and returns Allowed: true only when Tokens >= tokensRequested.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: Token Bucket algorithm for API rate limiting (Search: "token bucket algorithm explained go")
-- Syntax: Go struct pointer receivers and math.Min for capacity clamping (Search: "token bucket rate limiter golang")
+LEARN FIRST:
+- Monotonic time guard = checking "if nowSec <= lastRefillSec" before computing elapsed time so backward clocks never produce a negative duration.
+    last := int64(100)
+    now := int64(98)
+    if now > last {
+        fmt.Println("refill", now-last)
+    } else {
+        fmt.Println("skip")
+    }
+    // prints: skip
+- Clamping with math.Min = keeping a float64 at or below a ceiling.
+    capped := math.Min(10.0, 14.5)
+    fmt.Println(capped) // prints: 10
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: Remember to update LastRefillSec whenever refilling.
-- Tip: Clamp Tokens so it never exceeds MaxCapacity.
+BUSINESS LOGIC:
+- Only refill when nowSec is strictly greater than LastRefillSec. If nowSec <= LastRefillSec, leave Tokens and LastRefillSec unchanged.
+- Cap Tokens at MaxCapacity after adding tokens for the elapsed seconds. An idle driver must not save up an unlimited burst.
+- If tokensRequested is 0 or negative, reject it with Allowed: false without changing Tokens.
+- Only subtract tokensRequested when Tokens >= tokensRequested, and floor RemainingTokens in the returned RateLimitResult.
 
 WHERE TO WORK:
-- Edit: solution.go (Target method: Consume)
-- Reference: types.go (readonly RateLimitResult struct)
+- Edit: solution.go, method Consume on *TokenBucket.
+- Reference: types.go has RateLimitResult. Do not change it.
 
 HOW TO APPROACH THIS:
-1. On each Consume call, calculate elapsed seconds since LastRefillSec.
-2. If elapsed > 0, add elapsed * RefillRatePerSec to Tokens, capped at MaxCapacity, and update LastRefillSec.
-3. Check if Tokens >= tokensRequested. If so, decrement Tokens and return RateLimitResult{Allowed: true, RemainingTokens: math.Floor(Tokens)}.
-4. Otherwise, return RateLimitResult{Allowed: false, RemainingTokens: math.Floor(Tokens)}.
+1. Read Consume and trace what happens when nowSec is smaller than LastRefillSec.
+2. Guard the refill block so it only runs when time moved forward, and clamp Tokens to MaxCapacity.
+3. Check that non-positive requests are rejected safely before deducting tokens.
 
 EDGE CASES TO WATCH:
-- Burst traffic: Cannot consume more than MaxCapacity in a single burst.
-- Time moving backward: If nowSec <= LastRefillSec, do not deduct or add refill tokens.
+- Normal consume within capacity -> Allowed: true, RemainingTokens decreases.
+- Over-capacity request -> Allowed: false, Tokens unchanged.
+- Idle refill past MaxCapacity -> capped at MaxCapacity.
+- Backward timestamp (nowSec < LastRefillSec) -> Tokens not drained, LastRefillSec not rewound.
+- Zero or negative tokensRequested -> Allowed: false.
+
+FINISH CHECKLIST:
+- TokenBucket.Consume enforces MaxCapacity and monotonic refill time (tests 1 to 4).
+- All structs marshal cleanly to JSON with the expected field values (tests 1 to 4).
+
+HINTS:
+- Hint 1: Look at the elapsed calculation in Consume. What happens if nowSec is 5 and LastRefillSec is 10?
+- Hint 2: After adding the new tokens, which standard math function keeps the total at or below MaxCapacity?
+- Hint 3: The order is: guard refill so it only runs when time moves forward, clamp Tokens to MaxCapacity, then keep the non-positive check and capacity check.
 
 ---FILE: types.go (readonly)---
 package main
 
+// RateLimitResult reports whether a request was permitted and how many whole tokens remain.
 type RateLimitResult struct {
-	Allowed         bool
-	RemainingTokens float64
+	Allowed         bool    \`json:"allowed"\`
+	RemainingTokens float64 \`json:"remainingTokens"\`
 }
 
 ---FILE: solution.go---
 package main
 
+import "math"
+
+// TokenBucket tracks refillable request capacity over time.
 type TokenBucket struct {
 	MaxCapacity      float64
 	RefillRatePerSec float64
@@ -734,6 +979,7 @@ type TokenBucket struct {
 	LastRefillSec    int64
 }
 
+// NewTokenBucket creates a full TokenBucket starting at initialTimeSec.
 func NewTokenBucket(maxCapacity, refillRatePerSec float64, initialTimeSec int64) *TokenBucket {
 	return &TokenBucket{
 		MaxCapacity:      maxCapacity,
@@ -743,29 +989,56 @@ func NewTokenBucket(maxCapacity, refillRatePerSec float64, initialTimeSec int64)
 	}
 }
 
+// Consume refills tokens for nowSec and deducts tokensRequested if enough capacity exists.
 func (tb *TokenBucket) Consume(tokensRequested float64, nowSec int64) RateLimitResult {
-	// TODO: Refill based on elapsed time, check capacity, and deduct tokens
-	return RateLimitResult{Allowed: true, RemainingTokens: tb.Tokens}
+	elapsed := float64(nowSec - tb.LastRefillSec)
+	tb.Tokens += elapsed * tb.RefillRatePerSec
+	tb.LastRefillSec = nowSec
+
+	if tokensRequested <= 0 {
+		return RateLimitResult{
+			Allowed:         false,
+			RemainingTokens: math.Floor(tb.Tokens),
+		}
+	}
+
+	if tb.Tokens >= tokensRequested {
+		tb.Tokens -= tokensRequested
+		return RateLimitResult{
+			Allowed:         true,
+			RemainingTokens: math.Floor(tb.Tokens),
+		}
+	}
+
+	return RateLimitResult{
+		Allowed:         false,
+		RemainingTokens: math.Floor(tb.Tokens),
+	}
 }
 
 ---TESTS---
-Input: b := NewTokenBucket(10, 2, 0); b.Consume(5, 0)
-Expected: RateLimitResult{Allowed: true, RemainingTokens: 5}
+Input: func() any { b := NewTokenBucket(10, 2, 0); return b.Consume(5, 0) }()
+Expected: {"allowed": true, "remainingTokens": 5}
 Description: Consuming tokens within capacity succeeds and decrements count
 
-Input: b := NewTokenBucket(10, 2, 0); b.Consume(8, 0); b.Consume(5, 0)
-Expected: RateLimitResult{Allowed: false, RemainingTokens: 2}
-Description: Consuming more tokens than remaining capacity is rejected
+Input: func() any { b := NewTokenBucket(10, 2, 0); b.Consume(8, 0); return b.Consume(5, 0) }()
+Expected: {"allowed": false, "remainingTokens": 2}
+Description: Consuming more tokens than remaining capacity is rejected without draining tokens
 
-Input: b := NewTokenBucket(10, 2, 0); b.Consume(10, 0); b.Consume(3, 2)
-Expected: RateLimitResult{Allowed: true, RemainingTokens: 1}
-Description: Tokens refill over elapsed time (4 refilled after 2 seconds)
+Input: func() any { b := NewTokenBucket(10, 2, 0); b.Consume(10, 0); return []any{b.Consume(3, 2), b.Consume(1, 100)} }()
+Expected: [{"allowed": true, "remainingTokens": 1}, {"allowed": true, "remainingTokens": 9}]
+Description: Tokens refill over elapsed time and are capped at MaxCapacity after idle time
+
+Input: func() any { b := NewTokenBucket(10, 2, 10); b.Consume(4, 10); return []any{b.Consume(2, 5), b.Consume(0, 10)} }()
+Expected: [{"allowed": true, "remainingTokens": 4}, {"allowed": false, "remainingTokens": 4}]
+Description: Backward timestamp does not drain tokens and zero tokensRequested is rejected
 
 ---REFERENCE---
 package main
 
 import "math"
 
+// TokenBucket tracks refillable request capacity over time.
 type TokenBucket struct {
 	MaxCapacity      float64
 	RefillRatePerSec float64
@@ -773,6 +1046,7 @@ type TokenBucket struct {
 	LastRefillSec    int64
 }
 
+// NewTokenBucket creates a full TokenBucket starting at initialTimeSec.
 func NewTokenBucket(maxCapacity, refillRatePerSec float64, initialTimeSec int64) *TokenBucket {
 	return &TokenBucket{
 		MaxCapacity:      maxCapacity,
@@ -792,8 +1066,16 @@ func (tb *TokenBucket) refill(nowSec int64) {
 	tb.LastRefillSec = nowSec
 }
 
+// Consume refills tokens for nowSec and deducts tokensRequested if enough capacity exists.
 func (tb *TokenBucket) Consume(tokensRequested float64, nowSec int64) RateLimitResult {
 	tb.refill(nowSec)
+
+	if tokensRequested <= 0 {
+		return RateLimitResult{
+			Allowed:         false,
+			RemainingTokens: math.Floor(tb.Tokens),
+		}
+	}
 
 	if tb.Tokens >= tokensRequested {
 		tb.Tokens -= tokensRequested
@@ -811,18 +1093,19 @@ func (tb *TokenBucket) Consume(tokensRequested float64, nowSec int64) RateLimitR
 `,
   },
   {
-    id: 'go-l4-field-validator-touched',
-    label: 'Track 5 (Level 4) - Exponential Backoff & Retry State Machine (Go)',
-    track: 5,
+    id: 'go-l4-retry-backoff',
+    label: 'Track 8 (Level 4) - Retry Payment Webhooks with Backoff (Go)',
+    track: 8,
     level: 4,
-    type: 'Build Feature',
+    type: 'Build Logic',
     language: 'Go',
     raw: `---METADATA---
-track: 5
+track: 8
 level: 4
-type: Build Feature
-topic: Distributed Systems & Workers
-title: Exponential Backoff and Retry State Machine
+type: Build Logic
+topic: Background Jobs
+title: Retry Payment Webhooks with Backoff
+summary: Build exponential backoff delay calculation in Go so failed school fee webhook calls wait longer after each try, cap at a ceiling, and stop after max retries.
 editableLanguage: go
 editableFiles: solution.go
 
@@ -830,53 +1113,88 @@ editableFiles: solution.go
 ACTION:
 BUILD
 
+REAL-LIFE STORY:
+- A school fee portal posts paid receipt webhooks to an accounting service.
+- When the accounting service restarts for a few seconds, retrying right away hammers the server, while waiting forever delays receipts.
+- webhook = an automatic HTTP call that sends an event, like a paid receipt, to another service.
+- exponential backoff = multiplying the wait time after each failed try up to a ceiling.
+- MaxInterval = the longest wait allowed between tries so a receipt is never delayed for hours.
+
 GOAL:
-Build an exponential backoff retry decision engine in Go that calculates next delay intervals, caps at maximum duration, and enforces maximum retry limits.
+- Write CalculateBackoff. It answers one question: should the portal retry this failed webhook, and how long should it wait before the next try?
 
 CURRENT VS EXPECTED BEHAVIOR:
-- Current: The starter stub returns zero values without calculating progressive backoff delays or enforcing retry caps.
-- Expected: CalculateBackoff multiplies initialInterval by multiplier for each completed attempt, clamps the result to maxInterval, and marks ShouldRetry as false once maxRetries is reached.
+- Current: CalculateBackoff always returns ShouldRetry: false with zero delay, so failed webhooks never retry.
+- Expected: CalculateBackoff multiplies InitialInterval by Multiplier for each past attempt, clamps the wait at MaxInterval, and returns ShouldRetry: false once MaxRetries is reached.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: Exponential backoff algorithm for resilient distributed network calls (Search: "exponential backoff retry algorithm go")
-- Syntax: Go time.Duration and math operations (Search: "golang time.Duration multiplication clamp")
+LEARN FIRST:
+- time.Duration arithmetic = time.Duration is an integer count of nanoseconds, so convert it to float64 before multiplying by a decimal, then convert back.
+    d := 100 * time.Millisecond
+    next := time.Duration(float64(d) * 1.5)
+    fmt.Println(next) // prints: 150ms
+- Clamping a duration = capping a computed wait at a ceiling so repeated multiplication never grows too large.
+    wait := 1600 * time.Millisecond
+    maxWait := 1000 * time.Millisecond
+    if wait > maxWait {
+        wait = maxWait
+    }
+    fmt.Println(wait) // prints: 1s
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: For attempt 0 (first retry after initial failure), the delay is initialInterval.
-- Tip: Clamp calculated delay so it never exceeds maxInterval.
-- Tip: If attempt >= maxRetries, return ShouldRetry: false and NextDelay: 0.
+BUSINESS LOGIC:
+- attempt is 0-indexed for retries: attempt 0 is the first retry after the initial failure and waits InitialInterval.
+- If attempt is negative or has reached cfg.MaxRetries, stop retrying and return ShouldRetry: false, NextDelay: 0, and Attempt: attempt. A job that used all its tries must stop rather than loop forever.
+- For valid attempts, grow InitialInterval by Multiplier once per attempt, then cap the result at cfg.MaxInterval. Capping keeps a long outage from stretching retries into hours.
+- Return ShouldRetry: true, the capped NextDelay, and Attempt: attempt + 1 so the caller knows which attempt index to pass next.
 
 WHERE TO WORK:
-- Edit: solution.go (Target function: CalculateBackoff)
-- Reference: types.go (readonly BackoffConfig and RetryDecision structs)
+- Edit: solution.go, function CalculateBackoff.
+- Reference: types.go defines BackoffConfig, RetryDecision, and the ms test helper. Do not change it.
 
 HOW TO APPROACH THIS:
-1. Check if current attempt has reached or exceeded maxRetries. If so, return ShouldRetry: false.
-2. Calculate backoff delay: initialInterval * (multiplier ^ attempt).
-3. Clamp the resulting duration to maxInterval.
-4. Return RetryDecision with ShouldRetry: true, clamped NextDelay, and incremented attempt.
+1. Check the stop condition first: has attempt reached MaxRetries or is it negative?
+2. Convert InitialInterval to float64 so you can multiply by Multiplier for each past attempt.
+3. Convert the result back to time.Duration and cap it at MaxInterval.
+4. Return RetryDecision with ShouldRetry: true and the next attempt index.
 
 EDGE CASES TO WATCH:
-- Max retries reached: attempt >= maxRetries returns ShouldRetry: false with 0 delay.
-- First retry: attempt 0 returns initialInterval.
-- Delay exceeds cap: huge multipliers clamp cleanly to maxInterval.
+- attempt 0 -> ShouldRetry: true, NextDelay: InitialInterval, Attempt: 1.
+- attempt 2 with Multiplier 2.0 and InitialInterval 100ms -> NextDelay: 400ms, Attempt: 3.
+- Grown delay larger than MaxInterval -> clamped to MaxInterval.
+- attempt equals MaxRetries -> ShouldRetry: false, NextDelay: 0, Attempt: attempt.
+- Negative attempt -> ShouldRetry: false, NextDelay: 0, Attempt: attempt.
+
+FINISH CHECKLIST:
+- CalculateBackoff(cfg, attempt) computes clamped exponential delays and increments Attempt (tests 1 to 3).
+- Reaching MaxRetries or passing a negative attempt stops retries cleanly (test 4).
+
+HINTS:
+- Hint 1: Handle attempt < 0 or attempt >= cfg.MaxRetries at the top before doing any math.
+- Hint 2: Start with float64(cfg.InitialInterval) and multiply by cfg.Multiplier in a loop that runs attempt times.
+- Hint 3: Convert the grown float64 back to time.Duration, cap it at cfg.MaxInterval if needed, and return Attempt: attempt + 1.
 
 ---FILE: types.go (readonly)---
 package main
 
 import "time"
 
+// BackoffConfig configures exponential backoff delays and retry limits.
 type BackoffConfig struct {
-	InitialInterval time.Duration
-	MaxInterval     time.Duration
-	Multiplier      float64
-	MaxRetries      int
+	InitialInterval time.Duration \`json:"initialInterval"\`
+	MaxInterval     time.Duration \`json:"maxInterval"\`
+	Multiplier      float64       \`json:"multiplier"\`
+	MaxRetries      int           \`json:"maxRetries"\`
 }
 
+// RetryDecision describes whether another attempt should run and how long to wait.
 type RetryDecision struct {
-	ShouldRetry bool
-	NextDelay   time.Duration
-	Attempt     int
+	ShouldRetry bool          \`json:"shouldRetry"\`
+	NextDelay   time.Duration \`json:"nextDelay"\`
+	Attempt     int           \`json:"attempt"\`
+}
+
+// ms converts milliseconds to time.Duration for tests.
+func ms(n int) time.Duration {
+	return time.Duration(n) * time.Millisecond
 }
 
 ---FILE: solution.go---
@@ -884,31 +1202,37 @@ package main
 
 import "time"
 
+// CalculateBackoff computes the next retry decision for the given attempt index.
 func CalculateBackoff(cfg BackoffConfig, attempt int) RetryDecision {
-	// TODO: Check maxRetries, calculate exponential delay, clamp to MaxInterval, and return RetryDecision
-	return RetryDecision{ShouldRetry: false, NextDelay: 0, Attempt: attempt}
+	// TODO: Check MaxRetries, calculate exponential delay, clamp to MaxInterval, and return RetryDecision
+	return RetryDecision{ShouldRetry: false, NextDelay: time.Duration(0), Attempt: attempt}
 }
 
 ---TESTS---
-Input: CalculateBackoff(BackoffConfig{InitialInterval: 100 * time.Millisecond, MaxInterval: 1000 * time.Millisecond, Multiplier: 2.0, MaxRetries: 3}, 0)
-Expected: RetryDecision{ShouldRetry: true, NextDelay: 100 * time.Millisecond, Attempt: 1}
-Description: Attempt 0 returns initial interval and increments attempt count to 1
+Input: CalculateBackoff(BackoffConfig{InitialInterval: ms(100), MaxInterval: ms(1000), Multiplier: 2.0, MaxRetries: 3}, 0)
+Expected: {"shouldRetry": true, "nextDelay": 100000000, "attempt": 1}
+Description: Attempt 0 returns InitialInterval and increments attempt count to 1
 
-Input: CalculateBackoff(BackoffConfig{InitialInterval: 100 * time.Millisecond, MaxInterval: 1000 * time.Millisecond, Multiplier: 2.0, MaxRetries: 3}, 3)
-Expected: RetryDecision{ShouldRetry: false, NextDelay: 0, Attempt: 3}
-Description: Attempt matching MaxRetries rejects further retries
+Input: CalculateBackoff(BackoffConfig{InitialInterval: ms(100), MaxInterval: ms(1000), Multiplier: 2.0, MaxRetries: 3}, 2)
+Expected: {"shouldRetry": true, "nextDelay": 400000000, "attempt": 3}
+Description: Attempt 2 multiplies InitialInterval twice and increments attempt count to 3
 
-Input: CalculateBackoff(BackoffConfig{InitialInterval: 500 * time.Millisecond, MaxInterval: 1000 * time.Millisecond, Multiplier: 3.0, MaxRetries: 5}, 2)
-Expected: RetryDecision{ShouldRetry: true, NextDelay: 1000 * time.Millisecond, Attempt: 3}
+Input: CalculateBackoff(BackoffConfig{InitialInterval: ms(500), MaxInterval: ms(1000), Multiplier: 3.0, MaxRetries: 5}, 2)
+Expected: {"shouldRetry": true, "nextDelay": 1000000000, "attempt": 3}
 Description: Multiplied interval exceeding MaxInterval is clamped to 1000ms
+
+Input: []any{CalculateBackoff(BackoffConfig{InitialInterval: ms(100), MaxInterval: ms(1000), Multiplier: 2.0, MaxRetries: 3}, 3), CalculateBackoff(BackoffConfig{InitialInterval: ms(100), MaxInterval: ms(1000), Multiplier: 2.0, MaxRetries: 3}, -1)}
+Expected: [{"shouldRetry": false, "nextDelay": 0, "attempt": 3}, {"shouldRetry": false, "nextDelay": 0, "attempt": -1}]
+Description: Matching MaxRetries or negative attempt rejects further retries with zero delay
 
 ---REFERENCE---
 package main
 
 import "time"
 
+// CalculateBackoff computes the next retry decision for the given attempt index.
 func CalculateBackoff(cfg BackoffConfig, attempt int) RetryDecision {
-	if attempt >= cfg.MaxRetries {
+	if attempt < 0 || attempt >= cfg.MaxRetries {
 		return RetryDecision{
 			ShouldRetry: false,
 			NextDelay:   0,
@@ -940,53 +1264,111 @@ func CalculateBackoff(cfg BackoffConfig, attempt int) RetryDecision {
   // ==========================================
   {
     id: 'go-l6-rbac-route-guard',
-    label: 'Track 1 (Level 6) - RBAC Policy Guard & Route Interceptor (Go)',
+    label: 'Track 1 (Level 6) - Fix Role Hierarchy and Route Guard in Go (Go)',
     track: 1,
     level: 6,
-    type: 'Security Hardening',
+    type: 'Fix Bug',
     language: 'Go',
     raw: `---METADATA---
 track: 1
 level: 6
-type: Security Hardening
-topic: Auth, JWT & Sessions
-title: RBAC Hierarchical Policy Resolver and Route Guard
+type: Fix Bug
+topic: Authorization
+title: Fix Role Hierarchy and Route Guard in Go
+summary: A clinic portal blocks doctors from viewing notes and lets anyone edit records if they claim ownership. Fix the Go role resolver and route guard.
 editableLanguage: go
-editableFiles: policy.go, route_guard.go
+editableFiles: route_guard.go
 
 ---TASK---
 ACTION:
-BUILD
+FIX BUG
 
-GOAL:
-Build a multi-file Role-Based Access Control (RBAC) engine that resolves inherited role permissions in policy.go and enforces route authorization decisions with custom denial codes in route_guard.go.
+REAL-LIFE STORY:
+- A clinic portal uses roles so receptionists (\`viewer\`), nurses (\`editor\`), and clinic directors (\`admin\`) see only what they should.
+- Right now, clinic directors cannot even read patient notes because inherited permissions are missing.
+- Worse, a nurse who created a note can bypass restrictions even on locked routes where the owner rule is turned off.
+- RBAC = role-based access control. Permissions come from the roles attached to a user.
+- permission = one allowed action, such as \`read\`, \`write\`, \`delete\`, or \`publish\`.
+- route = one endpoint or action in the portal, such as "view note" or "publish schedule".
+- role hierarchy = higher roles inherit every permission from lower roles (\`admin\` inherits \`editor\`, \`editor\` inherits \`viewer\`).
+- owner rule = a policy flag (\`AllowOwner\`) that lets a record's creator access it without the required role permission.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix \`ResolveUserPermissions\` and \`EvaluateRouteAccess\` in \`route_guard.go\`.
+- The question \`EvaluateRouteAccess\` answers: is this user allowed on this route under this policy, and if not, why?
 
 CURRENT VS EXPECTED BEHAVIOR:
-- Current: Route access is unguarded or checks only direct role strings without considering permission hierarchy or resource ownership.
-- Expected: Resolves transitive permissions from role inheritance trees, checks required permissions for route actions, and permits resource owners when configured.
+- Current: \`ResolveUserPermissions\` only reads direct permissions on each role and ignores \`Inherits\`, so \`admin\` cannot read or write.
+- Current: \`EvaluateRouteAccess\` lets a resource owner bypass \`RequiredPermission\` even when \`policy.AllowOwner\` is \`false\`.
+- Expected: \`admin\` inherits \`editor\` and \`viewer\` permissions, and owner bypass only runs when \`policy.AllowOwner\` is \`true\`.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: Hierarchical RBAC and resource ownership policies (Search: "hierarchical rbac permissions architecture")
-- Syntax: Go map as set, slice iteration, and recursion with cycle detection (Search: "golang map set role hierarchy recursion")
+LEARN FIRST:
+- Recursive closure = a function variable declared before it is assigned, so it can call itself while sharing a \`visited\` map.
+    package main
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: Avoid infinite loops when resolving role inheritance by tracking visited roles in a map.
-- Tip: If a policy has AllowOwner: true, check if user.ID == resource.OwnerID before denying access.
+    import "fmt"
 
-WHERE TO WORK:
-- Edit: policy.go (Target functions: ResolveUserPermissions, HasPermission)
-- Edit: route_guard.go (Target function: EvaluateRouteAccess)
-- Reference: types.go (readonly companion roles, permissions, and request contexts)
+    func main() {
+        parent := map[string][]string{"lead": {"staff"}, "staff": {"guest"}}
+        visited := map[string]bool{}
+        var order []string
+        var walk func(string)
+        walk = func(name string) {
+            if visited[name] {
+                return
+            }
+            visited[name] = true
+            order = append(order, name)
+            for _, p := range parent[name] {
+                walk(p)
+            }
+        }
+        walk("lead")
+        fmt.Println(order)
+    }
+    // prints: [lead staff guest]
+
+BUSINESS LOGIC:
+- Deny by default when \`user\` is \`nil\`. A request without a logged-in user has no identity, so every route must block it first. Return \`AccessDecision{Allowed: false, Reason: "unauthenticated"}\` before checking anything else.
+- Follow \`RoleHierarchy\` inheritance. \`admin\` inherits \`editor\`, and \`editor\` inherits \`viewer\`, so an \`admin\` holds \`read\`, \`write\`, \`delete\`, and \`publish\`.
+- Unknown roles must not panic or grant access. If a role is not in \`RoleHierarchy\`, skip it cleanly.
+- Apply the owner rule only when allowed. A user with \`user.ID == resource.OwnerID\` bypasses \`RequiredPermission\` only when \`policy.AllowOwner\` is \`true\` and \`resource != nil\`.
+- When \`policy.AllowOwner\` is \`false\`, owning the record does not grant access. The user must still have \`policy.RequiredPermission\`.
+
+TARGET BOUNDARY:
+- Edit: \`route_guard.go\`, functions \`ResolveUserPermissions\`, \`HasPermission\`, and \`EvaluateRouteAccess\`.
+- Reference: \`types.go\` defines \`Role\`, \`Permission\`, \`UserContext\`, \`ResourceContext\`, \`RoutePolicy\`, and \`AccessDecision\`. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- A \`nil\` user is never allowed, even if \`RequiredPermission\` is empty.
+- Unknown roles produce an empty permission map and never cause a panic (a Go crash that stops the program).
+- A cycle in \`RoleHierarchy\` cannot cause infinite recursion because visited roles are tracked.
+- Owner bypass is strictly gated by \`policy.AllowOwner\`.
 
 HOW TO APPROACH THIS:
-1. In policy.go, implement ResolveUserPermissions to traverse assigned roles and inherited sub-roles, collecting all permissions into a map set.
-2. In policy.go, implement HasPermission to verify if the resolved permissions contain the required permission.
-3. In route_guard.go, implement EvaluateRouteAccess to check the RoutePolicy against user permissions and resource ownership.
-4. Return a structured AccessDecision: AccessDecision{Allowed: true} or AccessDecision{Allowed: false, Reason: "unauthenticated" | "insufficient_permissions"}.
+1. Check \`ResolveUserPermissions\` first: trace what happens when \`roles\` is \`[]Role{RoleAdmin}\` and see which roles are never visited.
+2. Add a visited map and a recursive helper so every inherited role is collected once.
+3. Check the owner condition in \`EvaluateRouteAccess\`: ask which boolean flag is missing from the \`if\` statement.
+4. Keep \`user == nil\` first and \`RequiredPermission\` last.
 
-EDGE CASES TO WATCH:
-- Unauthenticated user (nil user): returns Allowed: false with Reason: "unauthenticated".
-- Resource owner override: user lacks permission but is resource owner -> Allowed: true.
+EDGE CASES & CONSTRAINTS:
+- \`user == nil\` -> \`{"allowed": false, "reason": "unauthenticated"}\`.
+- \`RoleAdmin\` with \`PermissionRead\` -> \`{"allowed": true}\`.
+- \`RoleViewer\` who owns the resource, \`PermissionWrite\`, \`AllowOwner: true\` -> \`{"allowed": true}\`.
+- \`RoleViewer\` who owns the resource, \`PermissionWrite\`, \`AllowOwner: false\` -> \`{"allowed": false, "reason": "insufficient_permissions"}\`.
+- Unknown role \`Role("intern")\` or empty slice -> empty permission map, denied for any \`RequiredPermission\`.
+- Multiple roles \`[]Role{RoleViewer, RoleEditor}\` -> permissions from all roles are combined.
+- \`AllowOwner: true\` with \`resource == nil\` -> no panic, falls back to \`RequiredPermission\`.
+
+FINISH CHECKLIST:
+- \`ResolveUserPermissions(roles)\` collects direct and inherited permissions and skips unknown roles (tests 1, 5, 6, 7).
+- \`HasPermission(userPermissions, required)\` checks whether \`required\` is in the map (test 6).
+- \`EvaluateRouteAccess(user, resource, policy)\` checks auth, \`AllowOwner\`, and \`RequiredPermission\` in order (tests 1 to 7).
+
+HINTS:
+- Hint 1: Look at \`ResolveUserPermissions\`. Notice \`cfg.Inherits\` is never read anywhere in the function.
+- Hint 2: Look at the owner \`if\` statement in \`EvaluateRouteAccess\`. It checks \`resource\` and \`OwnerID\`, but does it check the policy?
+- Hint 3: Use a \`visited\` map and a recursive helper to walk \`cfg.Inherits\`, then gate the owner check on the policy flag.
 
 ---FILE: types.go (readonly)---
 package main
@@ -1006,25 +1388,25 @@ const (
 )
 
 type UserContext struct {
-	ID    string
-	Roles []Role
+	ID    string \`json:"id"\`
+	Roles []Role \`json:"roles"\`
 }
 
 type ResourceContext struct {
-	OwnerID string
+	OwnerID string \`json:"ownerId"\`
 }
 
 type RoutePolicy struct {
-	RequiredPermission Permission
-	AllowOwner         bool
+	RequiredPermission Permission \`json:"requiredPermission"\`
+	AllowOwner         bool       \`json:"allowOwner"\`
 }
 
 type AccessDecision struct {
-	Allowed bool
-	Reason  string
+	Allowed bool   \`json:"allowed"\`
+	Reason  string \`json:"reason,omitempty"\`
 }
 
----FILE: policy.go---
+---FILE: route_guard.go---
 package main
 
 type RoleConfig struct {
@@ -1048,18 +1430,23 @@ var RoleHierarchy = map[Role]RoleConfig{
 
 // ResolveUserPermissions resolves all direct and inherited permissions for a slice of roles.
 func ResolveUserPermissions(roles []Role) map[Permission]bool {
-	// TODO: Traverse roles and role inheritance to gather all distinct permissions
-	return make(map[Permission]bool)
+	permissions := make(map[Permission]bool)
+	for _, r := range roles {
+		cfg, ok := RoleHierarchy[r]
+		if !ok {
+			continue
+		}
+		for _, p := range cfg.Permissions {
+			permissions[p] = true
+		}
+	}
+	return permissions
 }
 
 // HasPermission checks if a required permission exists in the resolved permission set.
 func HasPermission(userPermissions map[Permission]bool, required Permission) bool {
-	// TODO: Check if required permission is present in map
-	return false
+	return userPermissions[required]
 }
-
----FILE: route_guard.go---
-package main
 
 // EvaluateRouteAccess checks if a user is permitted to access a route under policy.
 func EvaluateRouteAccess(
@@ -1067,33 +1454,76 @@ func EvaluateRouteAccess(
 	resource *ResourceContext,
 	policy RoutePolicy,
 ) AccessDecision {
-	// TODO: 1. Check if user is present (nil user -> unauthenticated)
-	// 2. Check resource ownership bypass if policy.AllowOwner is true
-	// 3. Check resolved permissions against policy.RequiredPermission
-	return AccessDecision{Allowed: false, Reason: "unauthenticated"}
+	if user == nil {
+		return AccessDecision{Allowed: false, Reason: "unauthenticated"}
+	}
+
+	if resource != nil && resource.OwnerID == user.ID {
+		return AccessDecision{Allowed: true}
+	}
+
+	if policy.RequiredPermission != "" {
+		permissions := ResolveUserPermissions(user.Roles)
+		if !HasPermission(permissions, policy.RequiredPermission) {
+			return AccessDecision{Allowed: false, Reason: "insufficient_permissions"}
+		}
+	}
+
+	return AccessDecision{Allowed: true}
 }
 
 ---TESTS---
-Input: EvaluateRouteAccess(&UserContext{ID: "u1", Roles: []Role{RoleAdmin}}, nil, RoutePolicy{RequiredPermission: PermissionRead})
-Expected: AccessDecision{Allowed: true}
-Description: Admin inherits viewer read permission and is granted access
+Input: []AccessDecision{EvaluateRouteAccess(&UserContext{ID: "u1", Roles: []Role{RoleAdmin}}, nil, RoutePolicy{RequiredPermission: PermissionRead}), EvaluateRouteAccess(&UserContext{ID: "u1", Roles: []Role{RoleAdmin}}, nil, RoutePolicy{RequiredPermission: PermissionPublish})}
+Expected: [{"allowed": true}, {"allowed": true}]
+Description: Admin inherits viewer read permission and also holds publish permission
 
 Input: EvaluateRouteAccess(&UserContext{ID: "u2", Roles: []Role{RoleViewer}}, nil, RoutePolicy{RequiredPermission: PermissionWrite})
-Expected: AccessDecision{Allowed: false, Reason: "insufficient_permissions"}
-Description: Viewer lacks write permission and is denied
+Expected: {"allowed": false, "reason": "insufficient_permissions"}
+Description: Viewer lacks write permission and is denied by default
 
-Input: EvaluateRouteAccess(&UserContext{ID: "u3", Roles: []Role{RoleViewer}}, &ResourceContext{OwnerID: "u3"}, RoutePolicy{RequiredPermission: PermissionWrite, AllowOwner: true})
-Expected: AccessDecision{Allowed: true}
-Description: Resource owner bypasses required permission when AllowOwner is enabled
+Input: []AccessDecision{EvaluateRouteAccess(&UserContext{ID: "u3", Roles: []Role{RoleViewer}}, &ResourceContext{OwnerID: "u3"}, RoutePolicy{RequiredPermission: PermissionWrite, AllowOwner: true}), EvaluateRouteAccess(&UserContext{ID: "u3", Roles: []Role{RoleViewer}}, &ResourceContext{OwnerID: "u3"}, RoutePolicy{RequiredPermission: PermissionWrite, AllowOwner: false})}
+Expected: [{"allowed": true}, {"allowed": false, "reason": "insufficient_permissions"}]
+Description: Owner rule allows the resource owner only when AllowOwner is true
 
-Input: EvaluateRouteAccess(nil, nil, RoutePolicy{RequiredPermission: PermissionRead})
-Expected: AccessDecision{Allowed: false, Reason: "unauthenticated"}
-Description: Unauthenticated user is denied with unauthenticated reason
+Input: []AccessDecision{EvaluateRouteAccess(nil, nil, RoutePolicy{RequiredPermission: PermissionRead}), EvaluateRouteAccess(nil, &ResourceContext{OwnerID: "u1"}, RoutePolicy{AllowOwner: true})}
+Expected: [{"allowed": false, "reason": "unauthenticated"}, {"allowed": false, "reason": "unauthenticated"}]
+Description: Nil user is denied with unauthenticated even when AllowOwner is enabled
+
+Input: func() any { p := ResolveUserPermissions([]Role{Role("unknown")}); return []any{len(p), EvaluateRouteAccess(&UserContext{ID: "u4", Roles: []Role{Role("unknown")}}, nil, RoutePolicy{RequiredPermission: PermissionRead})} }()
+Expected: [0, {"allowed": false, "reason": "insufficient_permissions"}]
+Description: Unknown role grants zero permissions and is denied cleanly
+
+Input: func() any { p := ResolveUserPermissions([]Role{RoleEditor}); return []bool{HasPermission(p, PermissionRead), HasPermission(p, PermissionWrite), HasPermission(p, PermissionDelete), HasPermission(p, PermissionPublish)} }()
+Expected: [true, true, false, false]
+Description: Editor inherits read from viewer and has write, without delete or publish
+
+Input: func() any { return []any{len(ResolveUserPermissions([]Role{})), EvaluateRouteAccess(&UserContext{ID: "u5", Roles: []Role{RoleViewer, RoleEditor}}, nil, RoutePolicy{RequiredPermission: PermissionWrite}), EvaluateRouteAccess(&UserContext{ID: "u5", Roles: []Role{RoleViewer}}, nil, RoutePolicy{RequiredPermission: PermissionWrite, AllowOwner: true})} }()
+Expected: [0, {"allowed": true}, {"allowed": false, "reason": "insufficient_permissions"}]
+Description: Empty roles grant nothing, multiple roles combine permissions, and AllowOwner with nil resource falls back safely
 
 ---REFERENCE---
-// policy.go
 package main
 
+type RoleConfig struct {
+	Permissions []Permission
+	Inherits    []Role
+}
+
+var RoleHierarchy = map[Role]RoleConfig{
+	RoleViewer: {
+		Permissions: []Permission{PermissionRead},
+	},
+	RoleEditor: {
+		Permissions: []Permission{PermissionWrite},
+		Inherits:    []Role{RoleViewer},
+	},
+	RoleAdmin: {
+		Permissions: []Permission{PermissionDelete, PermissionPublish},
+		Inherits:    []Role{RoleEditor},
+	},
+}
+
+// ResolveUserPermissions resolves all direct and inherited permissions for a slice of roles.
 func ResolveUserPermissions(roles []Role) map[Permission]bool {
 	permissions := make(map[Permission]bool)
 	visitedRoles := make(map[Role]bool)
@@ -1125,13 +1555,12 @@ func ResolveUserPermissions(roles []Role) map[Permission]bool {
 	return permissions
 }
 
+// HasPermission checks if a required permission exists in the resolved permission set.
 func HasPermission(userPermissions map[Permission]bool, required Permission) bool {
 	return userPermissions[required]
 }
 
-// route_guard.go
-package main
-
+// EvaluateRouteAccess checks if a user is permitted to access a route under policy.
 func EvaluateRouteAccess(
 	user *UserContext,
 	resource *ResourceContext,
@@ -1158,68 +1587,113 @@ func EvaluateRouteAccess(
   },
   {
     id: 'go-l6-optimistic-lock-store',
-    label: 'Track 2 (Level 6) - Optimistic Locking Document Store (Go)',
-    track: 2,
+    label: 'Track 6 (Level 6) - Fix Optimistic Version Check in Go Store (Go)',
+    track: 6,
     level: 6,
-    type: 'Build Feature',
+    type: 'Fix Bug',
     language: 'Go',
     raw: `---METADATA---
-track: 2
+track: 6
 level: 6
-type: Build Feature
-topic: State & Async Race Conditions
-title: Optimistic Locking Store with Conflict Resolution
+type: Fix Bug
+topic: CRUD & Querying
+title: Fix Optimistic Version Check in Go Store
+summary: Two warehouse clerks update the same parcel record and the second edit silently erases the first. Fix the Go version check so stale writes are rejected.
 editableLanguage: go
-editableFiles: versioned_store.go, mutation_coordinator.go
+editableFiles: versioned_store.go
 
 ---TASK---
 ACTION:
-BUILD
+FIX BUG
 
-GOAL:
-Build a multi-file optimistic concurrency store where updates check document version tags and automatic rollback is triggered when concurrent mutations conflict.
+REAL-LIFE STORY:
+- Two warehouse clerks open the same parcel record. Clerk A marks the weight, and Clerk B changes the destination a moment later.
+- Right now, \`UpdateWithVersion\` ignores \`expectedVersion\`, so Clerk B's save silently overwrites Clerk A's weight.
+- Also, \`ExecuteOptimisticMutation\` never runs the \`onConflict\` callback, so the caller never learns what the latest record looks like.
+- version = an integer on each record that goes up by 1 on every save.
+- optimistic locking = every record stores a \`Version\` integer. An update sends the version it read; if the stored version changed meanwhile, the save is rejected instead of overwriting the newer edit.
+- stale write = an update built on an old version of the record.
+- conflict = two updates tried to change the same version of a record.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix \`UpdateWithVersion\` and \`ExecuteOptimisticMutation\` in \`versioned_store.go\`.
+- The question \`UpdateWithVersion\` answers: does \`expectedVersion\` match the stored \`Version\`, and if so, what is the updated record?
 
 CURRENT VS EXPECTED BEHAVIOR:
-- Current: Last write wins, silently overwriting concurrent updates and losing data.
-- Expected: Verifies expectedVersion == current.Version before applying updates and increments version; rejects and triggers conflict callback on version mismatch.
+- Current: \`UpdateWithVersion\` applies updates even when \`expectedVersion\` does not match \`existing.Version\`, and \`ExecuteOptimisticMutation\` skips \`onConflict\`.
+- Expected: a version mismatch returns \`Success: false\`, \`Reason: "conflict"\`, \`CurrentVersion: existing.Version\`, and leaves the stored record unchanged.
+- Expected: \`ExecuteOptimisticMutation\` calls \`onConflict\` with the latest record only when \`Reason == "conflict"\` and \`onConflict != nil\`.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: Optimistic Concurrency Control (OCC) and version vectors (Search: "optimistic concurrency control version field go")
-- Syntax: Go map storage, struct pointer methods, and callback functions (Search: "golang optimistic lock store map")
+LEARN FIRST:
+- Nil function check = in Go, calling a \`nil\` function value panics. Always check \`fn != nil\` before calling an optional callback.
+    package main
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: Always increment Version by 1 on every successful mutation.
-- Tip: In mutation_coordinator.go, if store.UpdateWithVersion returns conflict and onConflict callback is non-nil, invoke onConflict with the current document state.
+    import "fmt"
 
-WHERE TO WORK:
-- Edit: versioned_store.go (Target methods: Insert, Get, UpdateWithVersion)
-- Edit: mutation_coordinator.go (Target function: ExecuteOptimisticMutation)
-- Reference: models.go (readonly VersionedDoc and MutationOutcome structs)
+    func notify(msg string, onDone func(string)) {
+        if onDone != nil {
+            onDone(msg)
+        }
+    }
+
+    func main() {
+        notify("skipped", nil)
+        notify("saved", func(s string) { fmt.Println(s) })
+    }
+    // prints: saved
+
+BUSINESS LOGIC:
+- Missing records must return \`MutationOutcome{Success: false, Reason: "not_found"}\`.
+- Reject stale updates before modifying anything. If \`existing.Version != expectedVersion\`, return \`MutationOutcome{Success: false, Reason: "conflict", CurrentVersion: existing.Version}\`.
+- A rejected update must leave both \`Version\` and \`Data\` in the store unchanged.
+- On a matching version, merge \`newData\` into a copy of \`existing.Data\` and increment \`Version\` by exactly 1.
+- In \`ExecuteOptimisticMutation\`, invoke \`onConflict(*latest)\` only when \`!outcome.Success && outcome.Reason == "conflict" && onConflict != nil\`.
+
+TARGET BOUNDARY:
+- Edit: \`versioned_store.go\`, method \`UpdateWithVersion\` and function \`ExecuteOptimisticMutation\`.
+- Reference: \`models.go\` defines \`VersionedDoc\` and \`MutationOutcome\`. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- Every successful update increments \`Version\` by exactly 1.
+- A rejected update never mutates the stored document's \`Version\` or \`Data\`.
+- Calling \`ExecuteOptimisticMutation\` with \`onConflict == nil\` never panics (a Go crash that stops the program).
+- \`onConflict\` is never called on \`"not_found"\` or on a successful update.
 
 HOW TO APPROACH THIS:
-1. In versioned_store.go, check if the document exists. If missing, return MutationOutcome{Success: false, Reason: "not_found"}.
-2. Check if existing.Version == expectedVersion. If mismatched, return MutationOutcome{Success: false, Reason: "conflict", CurrentVersion: existing.Version}.
-3. Merge newData into existing document data, bump Version by 1, save, and return MutationOutcome{Success: true, Doc: &updated}.
-4. In mutation_coordinator.go, invoke store.UpdateWithVersion. If conflict occurs and onConflict is provided, fetch latest document and invoke onConflict.
+1. Read \`UpdateWithVersion\` and notice where \`expectedVersion\` is ignored before the merge.
+2. Add the version mismatch check right after the existence check, returning \`conflict\` and \`CurrentVersion\`.
+3. Read \`ExecuteOptimisticMutation\` and add the \`onConflict\` notification when a conflict occurs.
 
-EDGE CASES TO WATCH:
-- Document not found: returns Success: false with Reason: "not_found".
-- Version mismatch: returns Success: false with Reason: "conflict" and CurrentVersion set.
+EDGE CASES & CONSTRAINTS:
+- Missing document ID -> \`{"success": false, "reason": "not_found"}\`.
+- Stored version 2, \`expectedVersion\` 1 -> \`{"success": false, "reason": "conflict", "currentVersion": 2}\`, stored doc unchanged.
+- Matching version 1 -> updated doc has \`Version: 2\` and keeps untouched keys in \`Data\`.
+- Negative \`expectedVersion\` or \`newData == nil\` -> negative version gives \`conflict\`; \`nil\` data on matching version bumps \`Version\` without crashing.
+- \`ExecuteOptimisticMutation\` with \`onConflict != nil\` -> called only on \`"conflict"\`; with \`onConflict == nil\` -> no panic.
+
+FINISH CHECKLIST:
+- \`VersionedStore.UpdateWithVersion\` rejects stale versions, returns \`not_found\` for missing IDs, increments \`Version\` by 1, and leaves rejected records unchanged (tests 1 to 5, 7).
+- \`ExecuteOptimisticMutation\` calls \`onConflict\` only on \`"conflict"\` and handles \`nil\` callbacks safely (test 6).
+
+HINTS:
+- Hint 1: Compare \`existing.Version\` with \`expectedVersion\` right after checking \`exists\`.
+- Hint 2: On mismatch, return a \`"conflict"\` outcome with \`CurrentVersion\` set to \`existing.Version\` without writing to \`s.docs\`.
+- Hint 3: In \`ExecuteOptimisticMutation\`, capture the outcome first, then if it failed with \`"conflict"\` and \`onConflict\` is non-nil, fetch the latest record and pass it to \`onConflict\`.
 
 ---FILE: models.go (readonly)---
 package main
 
 type VersionedDoc struct {
-	ID      string
-	Version int
-	Data    map[string]interface{}
+	ID      string                 \`json:"id"\`
+	Version int                    \`json:"version"\`
+	Data    map[string]interface{} \`json:"data"\`
 }
 
 type MutationOutcome struct {
-	Success        bool
-	Reason         string
-	CurrentVersion int
-	Doc            *VersionedDoc
+	Success        bool          \`json:"success"\`
+	Reason         string        \`json:"reason,omitempty"\`
+	CurrentVersion int           \`json:"currentVersion,omitempty"\`
+	Doc            *VersionedDoc \`json:"doc,omitempty"\`
 }
 
 ---FILE: versioned_store.go---
@@ -1254,12 +1728,34 @@ func (s *VersionedStore) Get(id string) (*VersionedDoc, bool) {
 }
 
 func (s *VersionedStore) UpdateWithVersion(id string, expectedVersion int, newData map[string]interface{}) MutationOutcome {
-	// TODO: Verify expectedVersion matches current version, increment version, and save
-	return MutationOutcome{Success: false, Reason: "not_found"}
-}
+	if s.docs == nil {
+		return MutationOutcome{Success: false, Reason: "not_found"}
+	}
+	existing, exists := s.docs[id]
+	if !exists {
+		return MutationOutcome{Success: false, Reason: "not_found"}
+	}
 
----FILE: mutation_coordinator.go---
-package main
+	mergedData := make(map[string]interface{})
+	for k, v := range existing.Data {
+		mergedData[k] = v
+	}
+	for k, v := range newData {
+		mergedData[k] = v
+	}
+
+	updated := VersionedDoc{
+		ID:      id,
+		Version: existing.Version + 1,
+		Data:    mergedData,
+	}
+
+	s.docs[id] = updated
+	return MutationOutcome{
+		Success: true,
+		Doc:     &updated,
+	}
+}
 
 func ExecuteOptimisticMutation(
 	store *VersionedStore,
@@ -1268,26 +1764,68 @@ func ExecuteOptimisticMutation(
 	newData map[string]interface{},
 	onConflict func(currentDoc VersionedDoc),
 ) MutationOutcome {
-	// TODO: Execute update, call onConflict callback if conflict occurs, return outcome
 	return store.UpdateWithVersion(id, expectedVersion, newData)
 }
 
 ---TESTS---
-Input: s := NewVersionedStore(); s.Insert(VersionedDoc{ID: "doc1", Version: 1, Data: map[string]interface{}{"name": "A"}}); s.UpdateWithVersion("doc1", 1, map[string]interface{}{"name": "B"})
-Expected: MutationOutcome{Success: true, Doc: &VersionedDoc{ID: "doc1", Version: 2, Data: map[string]interface{}{"name": "B"}}}
-Description: Matching version successfully updates document and increments version to 2
+Input: func() any { s := NewVersionedStore(); s.Insert(VersionedDoc{ID: "doc1", Version: 1, Data: map[string]interface{}{"name": "A"}}); return s.UpdateWithVersion("doc1", 1, map[string]interface{}{"name": "B"}) }()
+Expected: {"success": true, "doc": {"id": "doc1", "version": 2, "data": {"name": "B"}}}
+Description: Matching version updates the document and increments version by 1
 
-Input: s := NewVersionedStore(); s.Insert(VersionedDoc{ID: "doc1", Version: 2, Data: map[string]interface{}{"name": "A"}}); s.UpdateWithVersion("doc1", 1, map[string]interface{}{"name": "C"})
-Expected: MutationOutcome{Success: false, Reason: "conflict", CurrentVersion: 2}
-Description: Stale version 1 on version 2 document is rejected with conflict reason
+Input: func() any { s := NewVersionedStore(); s.Insert(VersionedDoc{ID: "doc1", Version: 2, Data: map[string]interface{}{"name": "A"}}); return s.UpdateWithVersion("doc1", 1, map[string]interface{}{"name": "C"}) }()
+Expected: {"success": false, "reason": "conflict", "currentVersion": 2}
+Description: Version mismatch rejects the stale update with conflict and currentVersion
 
-Input: s := NewVersionedStore(); s.UpdateWithVersion("missing", 1, map[string]interface{}{"name": "X"})
-Expected: MutationOutcome{Success: false, Reason: "not_found"}
-Description: Non-existent document ID returns not_found
+Input: func() any { s := NewVersionedStore(); s.Insert(VersionedDoc{ID: "doc1", Version: 2, Data: map[string]interface{}{"name": "A"}}); out := s.UpdateWithVersion("doc1", 1, map[string]interface{}{"name": "C"}); doc, _ := s.Get("doc1"); return []any{out.Success, doc} }()
+Expected: [false, {"id": "doc1", "version": 2, "data": {"name": "A"}}]
+Description: Rejected update leaves the stored version and data unchanged
+
+Input: func() any { s := NewVersionedStore(); return s.UpdateWithVersion("missing", 1, map[string]interface{}{"name": "X"}) }()
+Expected: {"success": false, "reason": "not_found"}
+Description: Missing document ID returns not_found
+
+Input: func() any { s := NewVersionedStore(); s.Insert(VersionedDoc{ID: "doc1", Version: 1, Data: map[string]interface{}{"name": "A", "qty": 5}}); r1 := s.UpdateWithVersion("doc1", 1, map[string]interface{}{"name": "B"}); r2 := s.UpdateWithVersion("doc1", 2, map[string]interface{}{"qty": 4}); return []any{r1.Doc.Version, r2} }()
+Expected: [2, {"success": true, "doc": {"id": "doc1", "version": 3, "data": {"name": "B", "qty": 4}}}]
+Description: Sequential updates increment version by 1 each time and keep untouched fields
+
+Input: func() any { s := NewVersionedStore(); s.Insert(VersionedDoc{ID: "doc1", Version: 2, Data: map[string]interface{}{"name": "A"}}); seen := []int{}; ExecuteOptimisticMutation(s, "doc1", 1, map[string]interface{}{"name": "B"}, func(d VersionedDoc) { seen = append(seen, d.Version) }); ExecuteOptimisticMutation(s, "doc1", 1, map[string]interface{}{"name": "B"}, nil); ExecuteOptimisticMutation(s, "doc1", 2, map[string]interface{}{"name": "B"}, func(d VersionedDoc) { seen = append(seen, d.Version) }); ExecuteOptimisticMutation(s, "missing", 1, map[string]interface{}{"name": "X"}, func(d VersionedDoc) { seen = append(seen, d.Version) }); return seen }()
+Expected: [2]
+Description: ExecuteOptimisticMutation calls onConflict only on conflict and safely ignores nil callback
+
+Input: func() any { s := NewVersionedStore(); s.Insert(VersionedDoc{ID: "doc1", Version: 1, Data: map[string]interface{}{"name": "A"}}); bad := s.UpdateWithVersion("doc1", -1, map[string]interface{}{"name": "X"}); ok := s.UpdateWithVersion("doc1", 1, nil); return []any{bad, ok} }()
+Expected: [{"success": false, "reason": "conflict", "currentVersion": 1}, {"success": true, "doc": {"id": "doc1", "version": 2, "data": {"name": "A"}}}]
+Description: Negative expectedVersion returns conflict and nil newData on matching version bumps version while keeping existing data
 
 ---REFERENCE---
-// versioned_store.go
 package main
+
+type VersionedStore struct {
+	docs map[string]VersionedDoc
+}
+
+func NewVersionedStore() *VersionedStore {
+	return &VersionedStore{
+		docs: make(map[string]VersionedDoc),
+	}
+}
+
+func (s *VersionedStore) Insert(doc VersionedDoc) {
+	if s.docs == nil {
+		s.docs = make(map[string]VersionedDoc)
+	}
+	s.docs[doc.ID] = doc
+}
+
+func (s *VersionedStore) Get(id string) (*VersionedDoc, bool) {
+	if s.docs == nil {
+		return nil, false
+	}
+	doc, exists := s.docs[id]
+	if !exists {
+		return nil, false
+	}
+	return &doc, true
+}
 
 func (s *VersionedStore) UpdateWithVersion(id string, expectedVersion int, newData map[string]interface{}) MutationOutcome {
 	if s.docs == nil {
@@ -1327,9 +1865,6 @@ func (s *VersionedStore) UpdateWithVersion(id string, expectedVersion int, newDa
 	}
 }
 
-// mutation_coordinator.go
-package main
-
 func ExecuteOptimisticMutation(
 	store *VersionedStore,
 	id string,
@@ -1355,56 +1890,120 @@ func ExecuteOptimisticMutation(
   // ==========================================
   {
     id: 'go-l10-idempotent-webhook-dispatcher',
-    label: 'Track 5 (Level 10) - Idempotent Webhook Event Dispatcher (Go)',
-    track: 5,
+    label: 'Track 8 (Level 10) - Fix Go Webhook Idempotency and Leases (Go)',
+    track: 8,
     level: 10,
-    type: 'Security Hardening',
+    type: 'Fix Bug',
     language: 'Go',
     raw: `---METADATA---
-track: 5
+track: 8
 level: 10
-type: Security Hardening
-topic: Distributed Systems & Workers
-title: Idempotent Webhook Dispatcher with Lease Locks and Deduplication
+type: Fix Bug
+topic: Distributed Systems
+title: Fix Go Webhook Idempotency and Leases
+summary: A pharmacy app sends duplicate refill SMS alerts when partner lab webhooks retry or fail mid-run. Fix the Go idempotency registry and dispatcher so leases, boundaries, and error cleanup stay safe.
 editableLanguage: go
-editableFiles: idempotency_registry.go, event_pipeline.go
+editableFiles: event_pipeline.go
 
 ---TASK---
 ACTION:
-BUILD
+FIX BUG
 
-GOAL:
-Build a distributed webhook delivery engine across idempotency_registry.go and event_pipeline.go that prevents duplicate executions, handles concurrency leases, and records delivery statuses.
+REAL-LIFE STORY:
+- A pharmacy portal receives "prescription ready" webhooks from partner labs. When a lab sends an event, a worker texts the patient and records the pickup code.
+- Partner labs retry webhooks on slow networks, and several workers pull from the same queue. Right now, a failed text leaves the event locked, an expired lease cannot be taken at the exact expiry millisecond, and a late release can wipe a completed record.
+- webhook = an automatic HTTP message a partner server sends when an event happens.
+- idempotency = processing the same event twice produces the same result as processing it once.
+- lease = a timed lock (\`ExpiresAtMs\`) held by one worker while it runs the handler.
+- mutex = a Go lock (\`sync.Mutex\`) that lets only one goroutine read or write a shared map at a time.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix \`IdempotencyRegistry\` and \`ProcessWebhookEvent\` in \`event_pipeline.go\`.
+- The question \`ProcessWebhookEvent\` answers: should this worker run the handler, replay the saved result, or return \`LOCKED\`?
 
 CURRENT VS EXPECTED BEHAVIOR:
-- Current: Incoming webhook retries execute handlers multiple times, creating duplicate database writes or double billing.
-- Expected: Deduplicates events by event ID, uses lease locks with expiration to guard in-flight processing, and returns cached results on duplicate delivery.
+- Current: expired leases stay blocked at \`nowMs == ExpiresAtMs\`, bad inputs are accepted, \`ReleaseLease\` can delete \`COMPLETED\` records, and handler errors leave leases stuck.
+- Expected: \`nowMs >= ExpiresAtMs\` allows takeover, bad inputs return \`false\`, \`COMPLETED\` records stay safe, and failed handlers release their lease.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: Idempotency keys, distributed leasing, and replay attacks (Search: "stripe webhook idempotency key pattern go")
-- Syntax: Go map state machine, lease expiration checks, and callback handlers (Search: "golang idempotency lease store")
+LEARN FIRST:
+- Guard shared maps with \`sync.Mutex\` = lock before touching the map and \`defer mu.Unlock()\` so concurrent goroutines never corrupt it. Never hold the lock while calling an external handler.
+    package main
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: If a lock lease is expired (nowMs >= lease.ExpiresAtMs), consider the lease abandoned and allow re-acquisition.
-- Tip: When execution fails, release the lease so subsequent retries can proceed immediately.
+    import (
+    	"fmt"
+    	"sync"
+    )
 
-WHERE TO WORK:
-- Edit: idempotency_registry.go (Target methods: AcquireLease, MarkCompleted, ReleaseLease, GetRecord)
-- Edit: event_pipeline.go (Target function: ProcessWebhookEvent)
-- Reference: types.go (readonly WebhookEvent, DispatchResult, LeaseRecord structs)
+    type Counter struct {
+    	mu     sync.Mutex
+    	counts map[string]int
+    }
+
+    func (c *Counter) Inc(k string) int {
+    	c.mu.Lock()
+    	defer c.mu.Unlock()
+    	c.counts[k]++
+    	return c.counts[k]
+    }
+
+    func main() {
+    	c := &Counter{counts: make(map[string]int)}
+    	fmt.Println(c.Inc("sms")) // prints: 1
+    }
+
+BUSINESS LOGIC:
+- If an event is already \`StatusCompleted\`, \`ProcessWebhookEvent\` returns \`DispatchResult{Status: "DUPLICATE", EventID: event.ID, Response: existing.Result}\` without running the handler again. Patients must never get two refill SMS alerts.
+- \`AcquireLease(eventID, leaseDurationMs, nowMs)\` returns \`false\` when \`eventID\` is blank or \`leaseDurationMs <= 0\`. Broken inputs must not create stuck records.
+- \`AcquireLease\` returns \`false\` when the event is \`StatusCompleted\` or when it is \`StatusProcessing\` and \`nowMs < existing.ExpiresAtMs\`. At \`nowMs == existing.ExpiresAtMs\`, the lease has expired and a new worker can take over.
+- \`ProcessWebhookEvent\` acquires a 5000 ms lease (\`DefaultLeaseMs = 5000\`) before calling \`handler(event)\` without holding the mutex.
+- If \`handler(event)\` returns an error, \`ProcessWebhookEvent\` must call \`registry.ReleaseLease(event.ID)\` and return that error. Releasing immediately lets the next retry run without waiting 5000 ms.
+- \`ReleaseLease(eventID)\` deletes the record only if its status is not \`StatusCompleted\`. A late release must never erase a completed event's saved response.
+- Every method on \`IdempotencyRegistry\` locks \`r.mu\` while reading or modifying \`r.records\`.
+
+TARGET BOUNDARY:
+- Edit: \`event_pipeline.go\`, \`IdempotencyRegistry\` methods and \`ProcessWebhookEvent\`.
+- Reference: \`types.go\` has \`EventStatus\`, \`WebhookEvent\`, \`DispatchResult\`, \`LeaseRecord\`, \`EventHandler\`, and \`DefaultLeaseMs\`. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- A \`StatusCompleted\` event never runs its handler again and is never deleted by \`ReleaseLease\`.
+- At most one concurrent worker acquires an active lease for the same \`eventID\`.
+- A failed handler never leaves a dangling \`StatusProcessing\` lease behind.
+- \`nowMs\` is always injected; never call \`time.Now()\`.
 
 HOW TO APPROACH THIS:
-1. In idempotency_registry.go, check if the event is already marked COMPLETED. If so, refuse lease acquisition.
-2. Check if an active lease exists (PROCESSING and nowMs < ExpiresAtMs). If active, refuse lease.
-3. If unleased or expired, set status to PROCESSING with ExpiresAtMs = nowMs + leaseDurationMs.
-4. In event_pipeline.go, return DUPLICATE if already completed, LOCKED if lease cannot be acquired, and execute handler on success.
+1. Check \`AcquireLease\`: reject blank \`eventID\` or \`leaseDurationMs <= 0\`, and check \`nowMs < existing.ExpiresAtMs\` for active leases.
+2. Check \`ReleaseLease\`: refuse to delete \`StatusCompleted\` records.
+3. Check \`ProcessWebhookEvent\`: when \`handler(event)\` returns an error, call \`registry.ReleaseLease(event.ID)\` before returning.
+4. Keep the \`r.mu\` lock in every registry method so concurrent goroutines stay safe.
 
-EDGE CASES TO WATCH:
-- Expired in-flight lease: allows recovery and re-processing.
-- Concurrent duplicate: immediate rejection with LOCKED without invoking the handler twice.
+EDGE CASES & CONSTRAINTS:
+- First delivery -> \`Status: "PROCESSED"\` with handler response.
+- Repeat delivery -> \`Status: "DUPLICATE"\` with saved response, handler called once total.
+- Active lease at \`nowMs = 5999\` (expires at 6000) -> \`Status: "LOCKED"\`.
+- Exact expiry at \`nowMs = 6000\` -> lease is taken over, \`Status: "PROCESSED"\`.
+- Handler returns an error -> lease is released, immediate retry succeeds with \`Status: "PROCESSED"\`.
+- \`ReleaseLease\` called on a completed event -> record remains \`StatusCompleted\`.
+- \`AcquireLease("", 5000, 1000)\` or \`AcquireLease("e1", 0, 1000)\` -> returns \`false\`.
+- 8 concurrent goroutines calling \`ProcessWebhookEvent\` for the same event -> exactly 1 \`PROCESSED\`, 7 \`LOCKED\` or \`DUPLICATE\`.
+
+FINISH CHECKLIST:
+- \`IdempotencyRegistry\` methods are mutex-safe and enforce boundary, validation, and \`StatusCompleted\` protection (tests 1 to 8).
+- \`ProcessWebhookEvent\` replays \`DUPLICATE\`, blocks with \`LOCKED\`, and releases on error (tests 1 to 8).
+
+HINTS:
+- Hint 1: Check the comparison in \`AcquireLease\` when \`nowMs\` equals \`ExpiresAtMs\`.
+- Hint 2: Check what \`ReleaseLease\` does when \`existing.Status == StatusCompleted\`, and what \`ProcessWebhookEvent\` skips when \`err != nil\`.
+- Hint 3: Fix \`AcquireLease\` first for bad inputs and the expiry boundary. Then protect completed records in \`ReleaseLease\`, and release the lease on error in \`ProcessWebhookEvent\`.
 
 ---FILE: types.go (readonly)---
 package main
+
+import (
+	"errors"
+	"sync"
+)
+
+var ErrSMSDown = errors.New("sms gateway down")
 
 type EventStatus string
 
@@ -1415,28 +2014,61 @@ const (
 	StatusFailed     EventStatus = "FAILED"
 )
 
+const DefaultLeaseMs int64 = 5000
+
 type WebhookEvent struct {
-	ID        string
-	EventType string
-	Payload   map[string]interface{}
+	ID        string                 \`json:"id"\`
+	EventType string                 \`json:"eventType"\`
+	Payload   map[string]interface{} \`json:"payload"\`
 }
 
 type DispatchResult struct {
-	Status   string
-	EventID  string
-	Response interface{}
+	Status   string      \`json:"status"\`
+	EventID  string      \`json:"eventId"\`
+	Response interface{} \`json:"response,omitempty"\`
 }
 
 type LeaseRecord struct {
-	Status      EventStatus
-	ExpiresAtMs int64
-	Result      interface{}
+	Status      EventStatus \`json:"status"\`
+	ExpiresAtMs int64       \`json:"expiresAtMs"\`
+	Result      interface{} \`json:"result,omitempty"\`
 }
 
----FILE: idempotency_registry.go---
+type EventHandler func(event WebhookEvent) (interface{}, error)
+
+// runConcurrentDispatch launches n goroutines for the same event and counts PROCESSED results.
+func runConcurrentDispatch(reg *IdempotencyRegistry, ev WebhookEvent, n int) int {
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	processed := 0
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := ProcessWebhookEvent(reg, ev, 1000, func(e WebhookEvent) (interface{}, error) {
+				return "ok", nil
+			})
+			if err == nil && res.Status == "PROCESSED" {
+				mu.Lock()
+				processed++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	return processed
+}
+
+---FILE: event_pipeline.go---
 package main
 
+import (
+	"strings"
+	"sync"
+)
+
 type IdempotencyRegistry struct {
+	mu      sync.Mutex
 	records map[string]LeaseRecord
 }
 
@@ -1447,19 +2079,58 @@ func NewIdempotencyRegistry() *IdempotencyRegistry {
 }
 
 func (r *IdempotencyRegistry) AcquireLease(eventID string, leaseDurationMs, nowMs int64) bool {
-	// TODO: Return true if lease acquired; false if already processing or completed
-	return false
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.records == nil {
+		r.records = make(map[string]LeaseRecord)
+	}
+	_ = strings.TrimSpace
+	existing, exists := r.records[eventID]
+	if exists {
+		if existing.Status == StatusCompleted {
+			return false
+		}
+		if existing.Status == StatusProcessing && nowMs <= existing.ExpiresAtMs {
+			return false
+		}
+	}
+
+	r.records[eventID] = LeaseRecord{
+		Status:      StatusProcessing,
+		ExpiresAtMs: nowMs + leaseDurationMs,
+	}
+	return true
 }
 
 func (r *IdempotencyRegistry) MarkCompleted(eventID string, result interface{}) {
-	// TODO: Set status to COMPLETED and store result
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.records == nil {
+		r.records = make(map[string]LeaseRecord)
+	}
+	r.records[eventID] = LeaseRecord{
+		Status:      StatusCompleted,
+		ExpiresAtMs: 0,
+		Result:      result,
+	}
 }
 
 func (r *IdempotencyRegistry) ReleaseLease(eventID string) {
-	// TODO: Delete or reset lease on failure
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.records == nil {
+		return
+	}
+	delete(r.records, eventID)
 }
 
 func (r *IdempotencyRegistry) GetRecord(eventID string) (LeaseRecord, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	if r.records == nil {
 		return LeaseRecord{}, false
 	}
@@ -1467,41 +2138,102 @@ func (r *IdempotencyRegistry) GetRecord(eventID string) (LeaseRecord, bool) {
 	return rec, ok
 }
 
----FILE: event_pipeline.go---
-package main
-
-type EventHandler func(event WebhookEvent) (interface{}, error)
-
 func ProcessWebhookEvent(
 	registry *IdempotencyRegistry,
 	event WebhookEvent,
 	nowMs int64,
 	handler EventHandler,
 ) (DispatchResult, error) {
-	// TODO: 1. Check existing record for completion
-	// 2. Try acquire lease
-	// 3. Execute handler, mark completed, or release on error
-	return DispatchResult{Status: "LOCKED", EventID: event.ID}, nil
+	existing, exists := registry.GetRecord(event.ID)
+	if exists && existing.Status == StatusCompleted {
+		return DispatchResult{
+			Status:   "DUPLICATE",
+			EventID:  event.ID,
+			Response: existing.Result,
+		}, nil
+	}
+
+	acquired := registry.AcquireLease(event.ID, DefaultLeaseMs, nowMs)
+	if !acquired {
+		return DispatchResult{
+			Status:  "LOCKED",
+			EventID: event.ID,
+		}, nil
+	}
+
+	res, err := handler(event)
+	if err != nil {
+		return DispatchResult{}, err
+	}
+
+	registry.MarkCompleted(event.ID, res)
+	return DispatchResult{
+		Status:   "PROCESSED",
+		EventID:  event.ID,
+		Response: res,
+	}, nil
 }
 
 ---TESTS---
-Input: reg := NewIdempotencyRegistry(); res, _ := ProcessWebhookEvent(reg, WebhookEvent{ID: "evt_1", EventType: "payment", Payload: nil}, 1000, func(e WebhookEvent) (interface{}, error) { return map[string]bool{"paid": true}, nil })
-Expected: DispatchResult{Status: "PROCESSED", EventID: "evt_1", Response: map[string]bool{"paid": true}}
-Description: First event delivery executes handler and records completion
+Input: func() any { reg := NewIdempotencyRegistry(); res, err := ProcessWebhookEvent(reg, WebhookEvent{ID: "evt_1", EventType: "rx.ready", Payload: nil}, 1000, func(e WebhookEvent) (interface{}, error) { return map[string]bool{"sent": true}, nil }); return []any{err == nil, res} }()
+Expected: [true, {"status": "PROCESSED", "eventId": "evt_1", "response": {"sent": true}}]
+Description: First webhook delivery runs the handler and returns PROCESSED
 
-Input: reg := NewIdempotencyRegistry(); ProcessWebhookEvent(reg, WebhookEvent{ID: "evt_1", EventType: "payment", Payload: nil}, 1000, func(e WebhookEvent) (interface{}, error) { return map[string]bool{"paid": true}, nil }); res, _ := ProcessWebhookEvent(reg, WebhookEvent{ID: "evt_1", EventType: "payment", Payload: nil}, 1100, func(e WebhookEvent) (interface{}, error) { return map[string]bool{"paid": false}, nil })
-Expected: DispatchResult{Status: "DUPLICATE", EventID: "evt_1", Response: map[string]bool{"paid": true}}
-Description: Duplicate event returns cached response without re-executing handler
+Input: func() any { reg := NewIdempotencyRegistry(); calls := 0; ev := WebhookEvent{ID: "evt_1", EventType: "rx.ready"}; _, _ = ProcessWebhookEvent(reg, ev, 1000, func(e WebhookEvent) (interface{}, error) { calls++; return map[string]int{"code": 42}, nil }); res, _ := ProcessWebhookEvent(reg, ev, 1100, func(e WebhookEvent) (interface{}, error) { calls++; return map[string]int{"code": 99}, nil }); return []any{res, calls} }()
+Expected: [{"status": "DUPLICATE", "eventId": "evt_1", "response": {"code": 42}}, 1]
+Description: Duplicate delivery returns DUPLICATE with the saved response and does not call handler again
 
-Input: reg := NewIdempotencyRegistry(); reg.AcquireLease("evt_2", 5000, 1000); res, _ := ProcessWebhookEvent(reg, WebhookEvent{ID: "evt_2", EventType: "payment", Payload: nil}, 2000, func(e WebhookEvent) (interface{}, error) { return nil, nil })
-Expected: DispatchResult{Status: "LOCKED", EventID: "evt_2"}
-Description: Concurrent request during active lease returns LOCKED status
+Input: func() any { reg := NewIdempotencyRegistry(); reg.AcquireLease("evt_2", 5000, 1000); res, err := ProcessWebhookEvent(reg, WebhookEvent{ID: "evt_2", EventType: "rx.ready"}, 5999, func(e WebhookEvent) (interface{}, error) { return nil, nil }); return []any{err == nil, res} }()
+Expected: [true, {"status": "LOCKED", "eventId": "evt_2"}]
+Description: Active lease at nowMs 5999 blocks a second worker and returns LOCKED
+
+Input: func() any { reg := NewIdempotencyRegistry(); reg.AcquireLease("evt_2", 5000, 1000); res, err := ProcessWebhookEvent(reg, WebhookEvent{ID: "evt_2", EventType: "rx.ready"}, 6000, func(e WebhookEvent) (interface{}, error) { return map[string]bool{"takeover": true}, nil }); return []any{err == nil, res} }()
+Expected: [true, {"status": "PROCESSED", "eventId": "evt_2", "response": {"takeover": true}}]
+Description: Exact expiry boundary nowMs == ExpiresAtMs (6000) allows a new worker to take over
+
+Input: func() any { reg := NewIdempotencyRegistry(); ev := WebhookEvent{ID: "evt_3", EventType: "rx.ready"}; _, err := ProcessWebhookEvent(reg, ev, 1000, func(e WebhookEvent) (interface{}, error) { return nil, ErrSMSDown }); retry, err2 := ProcessWebhookEvent(reg, ev, 1050, func(e WebhookEvent) (interface{}, error) { return map[string]bool{"ok": true}, nil }); return []any{err != nil, err2 == nil, retry} }()
+Expected: [true, true, {"status": "PROCESSED", "eventId": "evt_3", "response": {"ok": true}}]
+Description: Handler error releases the lease immediately so the next retry succeeds
+
+Input: func() any { reg := NewIdempotencyRegistry(); ev := WebhookEvent{ID: "evt_4", EventType: "rx.ready"}; _, _ = ProcessWebhookEvent(reg, ev, 1000, func(e WebhookEvent) (interface{}, error) { return "done", nil }); reg.ReleaseLease("evt_4"); canAcq := reg.AcquireLease("evt_4", 5000, 2000); dup, _ := ProcessWebhookEvent(reg, ev, 2100, func(e WebhookEvent) (interface{}, error) { return "new", nil }); return []any{canAcq, dup} }()
+Expected: [false, {"status": "DUPLICATE", "eventId": "evt_4", "response": "done"}]
+Description: ReleaseLease and AcquireLease cannot erase or overwrite a StatusCompleted record
+
+Input: func() any { reg := NewIdempotencyRegistry(); _, ok := reg.GetRecord("missing"); return []any{reg.AcquireLease("", 5000, 1000), reg.AcquireLease("  ", 5000, 1000), reg.AcquireLease("evt_5", 0, 1000), reg.AcquireLease("evt_5", -5, 1000), ok} }()
+Expected: [false, false, false, false, false]
+Description: Invalid eventID or non-positive leaseDurationMs is rejected and missing keys return false
+
+Input: runConcurrentDispatch(NewIdempotencyRegistry(), WebhookEvent{ID: "evt_6", EventType: "rx.ready"}, 8)
+Expected: 1
+Description: Concurrent goroutines for the same event only allow one worker to process it
 
 ---REFERENCE---
-// idempotency_registry.go
 package main
 
+import (
+	"strings"
+	"sync"
+)
+
+type IdempotencyRegistry struct {
+	mu      sync.Mutex
+	records map[string]LeaseRecord
+}
+
+func NewIdempotencyRegistry() *IdempotencyRegistry {
+	return &IdempotencyRegistry{
+		records: make(map[string]LeaseRecord),
+	}
+}
+
 func (r *IdempotencyRegistry) AcquireLease(eventID string, leaseDurationMs, nowMs int64) bool {
+	if strings.TrimSpace(eventID) == "" || leaseDurationMs <= 0 {
+		return false
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	if r.records == nil {
 		r.records = make(map[string]LeaseRecord)
 	}
@@ -1523,6 +2255,9 @@ func (r *IdempotencyRegistry) AcquireLease(eventID string, leaseDurationMs, nowM
 }
 
 func (r *IdempotencyRegistry) MarkCompleted(eventID string, result interface{}) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	if r.records == nil {
 		r.records = make(map[string]LeaseRecord)
 	}
@@ -1534,6 +2269,9 @@ func (r *IdempotencyRegistry) MarkCompleted(eventID string, result interface{}) 
 }
 
 func (r *IdempotencyRegistry) ReleaseLease(eventID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	if r.records == nil {
 		return
 	}
@@ -1543,8 +2281,16 @@ func (r *IdempotencyRegistry) ReleaseLease(eventID string) {
 	}
 }
 
-// event_pipeline.go
-package main
+func (r *IdempotencyRegistry) GetRecord(eventID string) (LeaseRecord, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.records == nil {
+		return LeaseRecord{}, false
+	}
+	rec, ok := r.records[eventID]
+	return rec, ok
+}
 
 func ProcessWebhookEvent(
 	registry *IdempotencyRegistry,
@@ -1561,7 +2307,7 @@ func ProcessWebhookEvent(
 		}, nil
 	}
 
-	acquired := registry.AcquireLease(event.ID, 5000, nowMs)
+	acquired := registry.AcquireLease(event.ID, DefaultLeaseMs, nowMs)
 	if !acquired {
 		return DispatchResult{
 			Status:  "LOCKED",
@@ -1586,72 +2332,148 @@ func ProcessWebhookEvent(
   },
   {
     id: 'go-l10-distributed-sliding-window-limiter',
-    label: 'Track 5 (Level 10) - Sliding Window Counter with Drift Tolerance (Go)',
-    track: 5,
+    label: 'Track 7 (Level 10) - Fix Go Sliding Window Rate Limiter (Go)',
+    track: 7,
     level: 10,
-    type: 'Security Hardening',
+    type: 'Fix Bug',
     language: 'Go',
     raw: `---METADATA---
-track: 5
+track: 7
 level: 10
-type: Security Hardening
-topic: Distributed Systems & Workers
-title: Sliding-Window Rate Limiter with Sub-Second Slicing and Drift Tolerance
+type: Fix Bug
+topic: Rate Limiting
+title: Fix Go Sliding Window Rate Limiter
+summary: A bank OTP service runs across four API servers, but a noisy caller blocks other users, blocked retries keep counting, and boundary buckets vanish early. Fix the Go sliding-window limiter.
 editableLanguage: go
-editableFiles: sub_window_counter.go, traffic_gate.go
+editableFiles: traffic_gate.go
 
 ---TASK---
 ACTION:
-BUILD
+FIX BUG
 
-GOAL:
-Implement a high-throughput sliding-window rate limiter divided into granular sub-windows that tracks hit counters, evicts expired slices, and compensates for clock drift.
+REAL-LIFE STORY:
+- A bank app runs four API servers that send SMS login codes. All four servers share one rate-limit store so bots cannot flood a phone number with texts.
+- Right now, a blocked caller's retries still increment the counter, the oldest active bucket gets deleted one slice too early, and one noisy caller blocks every other user.
+- rate limiter = a guard that counts recent requests and blocks callers that pass their allowed limit.
+- sub-window = a smaller time slice inside the full window (for example, ten 1-second buckets in a 10-second window).
+- shared store = one central \`KeyedLimiter\` that all API servers call together.
+- mutex = a Go lock (\`sync.Mutex\`) that lets only one goroutine read or update the shared map at a time.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix \`SubWindowCounter\`, \`CheckTrafficLimit\`, and \`KeyedLimiter\` in \`traffic_gate.go\`.
+- The question \`KeyedLimiter.Check\` answers: across all API servers, how many codes has this phone key requested in the sliding window, and can this request proceed?
 
 CURRENT VS EXPECTED BEHAVIOR:
-- Current: Uses fixed window counters that allow 2x burst traffic across window boundaries.
-- Expected: Slices window into multiple sub-windows (e.g. 10 slices of 1000ms in a 10000ms window), dynamically summing hits within [nowMs - windowMs, nowMs] and rejecting traffic exceeding MaxRequests.
+- Current: \`PruneExpired\` deletes \`key <= minKey\`, \`CheckTrafficLimit\` records a hit even when rejected, invalid configs are not guarded, and \`KeyedLimiter\` shares one counter across all keys.
+- Expected: \`PruneExpired\` deletes only \`key < minKey\`, negative timestamps use floor division, rejected requests never increment the counter, invalid configs or blank keys return \`Allowed: false\` safely, and \`KeyedLimiter\` isolates keys.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: Sliding window counter algorithm vs fixed window (Search: "sliding window counter rate limiting algorithm")
-- Syntax: Sub-window bucket division, map eviction, and range aggregation (Search: "golang sliding window rate limiter")
+LEARN FIRST:
+- Floor division for negative numbers = in Go, \`/\` rounds toward zero (\`-1500 / 1000 == -1\`), not down (\`-2\`). When \`nowMs < windowMs\`, \`nowMs - windowMs\` is negative, so use a \`floorDiv\` helper for bucket keys.
+    package main
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: Sub-window key can be timestampMs / subWindowMs.
-- Tip: Delete sub-windows whose key < (nowMs - windowMs) / subWindowMs to prevent memory leak.
+    import "fmt"
 
-WHERE TO WORK:
-- Edit: sub_window_counter.go (Target methods: RecordHit, GetWindowCount, PruneExpired)
-- Edit: traffic_gate.go (Target function: CheckTrafficLimit)
-- Reference: clock.go (readonly GateConfig and GateDecision structs)
+    func floorDiv(a, b int64) int64 {
+    	q := a / b
+    	if a%b != 0 && (a < 0) != (b < 0) {
+    		q--
+    	}
+    	return q
+    }
+
+    func main() {
+    	fmt.Println(-1500/1000, floorDiv(-1500, 1000)) // prints: -1 -2
+    }
+
+BUSINESS LOGIC:
+- \`CheckTrafficLimit(counter, config, nowMs)\` returns \`GateDecision{Allowed: false, CurrentCount: 0, ResetMs: 0}\` if \`config.WindowMs <= 0\`, \`config.SubWindowMs <= 0\`, or \`config.MaxRequests <= 0\`. Invalid config must never divide by zero.
+- \`PruneExpired(nowMs, windowMs, subWindowMs)\` computes \`minKey = floorDiv(nowMs - windowMs, subWindowMs)\` and deletes only buckets with \`key < minKey\`. Keeping \`key == minKey\` preserves the boundary slice that still overlaps the window.
+- \`GetWindowCount(nowMs, windowMs, subWindowMs)\` prunes expired buckets first, then sums buckets from \`minKey\` to \`maxKey = floorDiv(nowMs, subWindowMs)\` inclusive.
+- In \`CheckTrafficLimit\`, read \`currentCount\` first. If \`currentCount >= config.MaxRequests\`, return \`Allowed: false\` with \`currentCount\` and \`config.WindowMs\` without calling \`RecordHit\`. Blocked retries must not keep a caller locked out forever.
+- \`KeyedLimiter.Check(key, config, nowMs)\` rejects blank \`key\` (\`strings.TrimSpace(key) == ""\`) with \`GateDecision{Allowed: false, CurrentCount: 0, ResetMs: 0}\`.
+- \`KeyedLimiter\` keeps a separate \`*SubWindowCounter\` per \`key\` and guards its map and counters with \`sync.Mutex\`. Exhausting one key must never affect another key, even under concurrent goroutines.
+
+TARGET BOUNDARY:
+- Edit: \`traffic_gate.go\`, \`SubWindowCounter\` methods, \`CheckTrafficLimit\`, and \`KeyedLimiter.Check\`.
+- Reference: \`clock.go\` has \`GateConfig\`, \`GateDecision\`, and \`runConcurrentChecks\`. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- Total allowed hits for a key in any sliding window never exceed \`config.MaxRequests\`.
+- Rejected requests never increase \`CurrentCount\`.
+- One key hitting its limit never blocks another key.
+- Concurrent goroutines sharing one \`KeyedLimiter\` never race or exceed \`config.MaxRequests\`.
+- \`nowMs\` is always injected; never call \`time.Now()\`.
 
 HOW TO APPROACH THIS:
-1. In sub_window_counter.go, map sub-window keys to integer hit counts.
-2. In RecordHit, increment the count for current sub-window (timestampMs / subWindowMs).
-3. In PruneExpired, delete bucket keys strictly less than (nowMs - windowMs) / subWindowMs.
-4. In GetWindowCount, aggregate counts from minKey to maxKey.
-5. In traffic_gate.go, check if current count >= config.MaxRequests. If so, return GateDecision{Allowed: false}; otherwise increment and return GateDecision{Allowed: true}.
+1. Check \`PruneExpired\` first: compare \`key <= minKey\` against the boundary rule \`key < minKey\`, and check negative division with \`floorDiv\`.
+2. Check \`CheckTrafficLimit\`: validate \`config\`, then check \`currentCount >= config.MaxRequests\` before calling \`RecordHit\`.
+3. Check \`KeyedLimiter.Check\`: validate \`key\`, keep the \`l.mu\` lock, look up or create the per-key \`*SubWindowCounter\`, and call \`CheckTrafficLimit\`.
+4. Test concurrent callers with \`runConcurrentChecks\` to verify only \`MaxRequests\` pass.
 
-EDGE CASES TO WATCH:
-- Clock drift: Small negative timestamp variations handled safely within sub-windows.
-- Boundary transitions: Smoothly transitions traffic without doubling rate at boundary.
+EDGE CASES & CONSTRAINTS:
+- First request -> \`Allowed: true, CurrentCount: 1, ResetMs: 10000\`.
+- 5 allowed requests then 2 blocked retries -> both blocked retries return \`Allowed: false, CurrentCount: 5\`.
+- Boundary bucket at \`1000\` (window 10000, sub 1000) -> still active at \`nowMs = 11000\`, pruned at \`nowMs = 12000\`.
+- Sliding transition: 3 hits at \`5000\` + 2 hits at \`9000\` (max 5) -> blocked at \`12000\`, allowed at \`16000\` with \`CurrentCount: 3\`.
+- Per-key isolation: \`"bot"\` blocked at 2, \`"alice"\` still gets \`Allowed: true, CurrentCount: 1\`.
+- Invalid config (\`SubWindowMs: 0\`) or blank key \`"  "\` -> \`Allowed: false, CurrentCount: 0, ResetMs: 0\`.
+- 10 concurrent goroutines for \`"phone_1"\` with \`MaxRequests: 3\` -> exactly 3 allowed.
+
+FINISH CHECKLIST:
+- \`SubWindowCounter\` prunes strictly \`key < minKey\` and sums \`[minKey, maxKey]\` using \`floorDiv\` (tests 1 to 4).
+- \`CheckTrafficLimit\` validates config and never records rejected hits (tests 1, 2, 7).
+- \`KeyedLimiter.Check\` isolates keys and is safe under \`sync.Mutex\` (tests 5, 6, 8).
+
+HINTS:
+- Hint 1: Look at \`PruneExpired\` and \`CheckTrafficLimit\` line by line: which bucket is deleted too early, and when is \`RecordHit\` called?
+- Hint 2: Look at \`KeyedLimiter.Check\`: it currently ignores \`key\` and uses one \`shared\` counter for every caller.
+- Hint 3: Guard \`config\` and \`key\` first, use \`floorDiv\` and keep the boundary bucket in \`PruneExpired\`, check the limit before calling \`RecordHit\`, and look up a per-key counter in \`KeyedLimiter.Check\`.
 
 ---FILE: clock.go (readonly)---
 package main
 
+import "sync"
+
 type GateConfig struct {
-	WindowMs    int64
-	SubWindowMs int64
-	MaxRequests int
+	WindowMs    int64 \`json:"windowMs"\`
+	SubWindowMs int64 \`json:"subWindowMs"\`
+	MaxRequests int   \`json:"maxRequests"\`
 }
 
 type GateDecision struct {
-	Allowed      bool
-	CurrentCount int
-	ResetMs      int64
+	Allowed      bool  \`json:"allowed"\`
+	CurrentCount int   \`json:"currentCount"\`
+	ResetMs      int64 \`json:"resetMs"\`
 }
 
----FILE: sub_window_counter.go---
+// runConcurrentChecks launches n goroutines against one KeyedLimiter and counts allowed calls.
+func runConcurrentChecks(l *KeyedLimiter, key string, cfg GateConfig, nowMs int64, n int) int {
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	allowed := 0
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			d := l.Check(key, cfg, nowMs)
+			if d.Allowed {
+				mu.Lock()
+				allowed++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	return allowed
+}
+
+---FILE: traffic_gate.go---
 package main
+
+import (
+	"strings"
+	"sync"
+)
 
 type SubWindowCounter struct {
 	buckets map[int64]int
@@ -1662,50 +2484,6 @@ func NewSubWindowCounter() *SubWindowCounter {
 		buckets: make(map[int64]int),
 	}
 }
-
-func (c *SubWindowCounter) RecordHit(timestampMs, subWindowMs int64) {
-	// TODO: Calculate sub-window bucket key and increment count
-}
-
-func (c *SubWindowCounter) GetWindowCount(nowMs, windowMs, subWindowMs int64) int {
-	// TODO: Sum counts of all buckets falling within [nowMs - windowMs, nowMs]
-	return 0
-}
-
-func (c *SubWindowCounter) PruneExpired(nowMs, windowMs, subWindowMs int64) {
-	// TODO: Remove buckets older than nowMs - windowMs
-}
-
----FILE: traffic_gate.go---
-package main
-
-func CheckTrafficLimit(
-	counter *SubWindowCounter,
-	config GateConfig,
-	nowMs int64,
-) GateDecision {
-	// TODO: 1. Prune expired buckets
-	// 2. Query current window count
-	// 3. If under limit, record hit and allow; otherwise reject
-	return GateDecision{Allowed: true, CurrentCount: 0, ResetMs: 0}
-}
-
----TESTS---
-Input: c := NewSubWindowCounter(); CheckTrafficLimit(c, GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 5}, 1000)
-Expected: GateDecision{Allowed: true, CurrentCount: 1, ResetMs: 10000}
-Description: First request within window is permitted and incremented
-
-Input: c := NewSubWindowCounter(); for i := 0; i < 5; i++ { CheckTrafficLimit(c, GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 5}, 1000) }; CheckTrafficLimit(c, GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 5}, 1000)
-Expected: GateDecision{Allowed: false, CurrentCount: 5, ResetMs: 10000}
-Description: Request exceeding 5 requests within sliding window is rejected
-
-Input: c := NewSubWindowCounter(); for i := 0; i < 5; i++ { CheckTrafficLimit(c, GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 5}, 1000) }; CheckTrafficLimit(c, GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 5}, 12000)
-Expected: GateDecision{Allowed: true, CurrentCount: 1, ResetMs: 10000}
-Description: Requests in past window expire, permitting new requests
-
----REFERENCE---
-// sub_window_counter.go
-package main
 
 func (c *SubWindowCounter) RecordHit(timestampMs, subWindowMs int64) {
 	if c.buckets == nil {
@@ -1722,7 +2500,7 @@ func (c *SubWindowCounter) PruneExpired(nowMs, windowMs, subWindowMs int64) {
 	minTime := nowMs - windowMs
 	minKey := minTime / subWindowMs
 	for key := range c.buckets {
-		if key < minKey {
+		if key <= minKey {
 			delete(c.buckets, key)
 		}
 	}
@@ -1744,17 +2522,160 @@ func (c *SubWindowCounter) GetWindowCount(nowMs, windowMs, subWindowMs int64) in
 	return total
 }
 
-// traffic_gate.go
+func CheckTrafficLimit(
+	counter *SubWindowCounter,
+	config GateConfig,
+	nowMs int64,
+) GateDecision {
+	counter.RecordHit(nowMs, config.SubWindowMs)
+	currentCount := counter.GetWindowCount(nowMs, config.WindowMs, config.SubWindowMs)
+
+	if currentCount > config.MaxRequests {
+		return GateDecision{
+			Allowed:      false,
+			CurrentCount: currentCount,
+			ResetMs:      config.WindowMs,
+		}
+	}
+
+	return GateDecision{
+		Allowed:      true,
+		CurrentCount: currentCount,
+		ResetMs:      config.WindowMs,
+	}
+}
+
+type KeyedLimiter struct {
+	mu       sync.Mutex
+	counters map[string]*SubWindowCounter
+	shared   *SubWindowCounter
+}
+
+func NewKeyedLimiter() *KeyedLimiter {
+	return &KeyedLimiter{
+		counters: make(map[string]*SubWindowCounter),
+		shared:   NewSubWindowCounter(),
+	}
+}
+
+func (l *KeyedLimiter) Check(key string, config GateConfig, nowMs int64) GateDecision {
+	_ = strings.TrimSpace
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return CheckTrafficLimit(l.shared, config, nowMs)
+}
+
+---TESTS---
+Input: CheckTrafficLimit(NewSubWindowCounter(), GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 5}, 1000)
+Expected: {"allowed": true, "currentCount": 1, "resetMs": 10000}
+Description: First request within the window is allowed with currentCount 1
+
+Input: func() any { c := NewSubWindowCounter(); cfg := GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 5}; for i := 0; i < 5; i++ { CheckTrafficLimit(c, cfg, 1000) }; return []any{CheckTrafficLimit(c, cfg, 1000), CheckTrafficLimit(c, cfg, 1000)} }()
+Expected: [{"allowed": false, "currentCount": 5, "resetMs": 10000}, {"allowed": false, "currentCount": 5, "resetMs": 10000}]
+Description: Rejected retries above MaxRequests do not increment currentCount
+
+Input: func() any { c := NewSubWindowCounter(); cfg := GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 5}; for i := 0; i < 5; i++ { CheckTrafficLimit(c, cfg, 1000) }; return []any{CheckTrafficLimit(c, cfg, 11000).Allowed, CheckTrafficLimit(c, cfg, 12000)} }()
+Expected: [false, {"allowed": true, "currentCount": 1, "resetMs": 10000}]
+Description: Boundary bucket at 1000 stays active at 11000 and expires at 12000
+
+Input: func() any { c := NewSubWindowCounter(); cfg := GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 5}; for i := 0; i < 3; i++ { CheckTrafficLimit(c, cfg, 5000) }; for i := 0; i < 2; i++ { CheckTrafficLimit(c, cfg, 9000) }; return []any{CheckTrafficLimit(c, cfg, 12000), CheckTrafficLimit(c, cfg, 16000)} }()
+Expected: [{"allowed": false, "currentCount": 5, "resetMs": 10000}, {"allowed": true, "currentCount": 3, "resetMs": 10000}]
+Description: Sliding window carries recent sub-windows across boundaries and drops expired ones
+
+Input: func() any { l := NewKeyedLimiter(); cfg := GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 3}; d1 := l.Check("phone_1", cfg, 2000); d2 := l.Check("phone_1", cfg, 2500); d3 := l.Check("phone_1", cfg, 3000); d4 := l.Check("phone_1", cfg, 3500); return []any{d1.CurrentCount, d2.CurrentCount, d3.CurrentCount, d4} }()
+Expected: [1, 2, 3, {"allowed": false, "currentCount": 3, "resetMs": 10000}]
+Description: Shared KeyedLimiter across servers enforces combined per-key limit
+
+Input: func() any { l := NewKeyedLimiter(); cfg := GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 2}; l.Check("bot", cfg, 1000); l.Check("bot", cfg, 1000); return []any{l.Check("bot", cfg, 1000).Allowed, l.Check("alice", cfg, 1000)} }()
+Expected: [false, {"allowed": true, "currentCount": 1, "resetMs": 10000}]
+Description: Exhausting one key does not block another key in KeyedLimiter
+
+Input: func() any { l := NewKeyedLimiter(); return []any{CheckTrafficLimit(NewSubWindowCounter(), GateConfig{WindowMs: 10000, SubWindowMs: 0, MaxRequests: 5}, 1000), CheckTrafficLimit(NewSubWindowCounter(), GateConfig{WindowMs: 0, SubWindowMs: 1000, MaxRequests: 5}, 1000), CheckTrafficLimit(NewSubWindowCounter(), GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 0}, 1000), l.Check("  ", GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 5}, 1000)} }()
+Expected: [{"allowed": false, "currentCount": 0, "resetMs": 0}, {"allowed": false, "currentCount": 0, "resetMs": 0}, {"allowed": false, "currentCount": 0, "resetMs": 0}, {"allowed": false, "currentCount": 0, "resetMs": 0}]
+Description: Invalid config or blank key returns Allowed false without dividing by zero
+
+Input: runConcurrentChecks(NewKeyedLimiter(), "phone_9", GateConfig{WindowMs: 10000, SubWindowMs: 1000, MaxRequests: 3}, 1000, 10)
+Expected: 3
+Description: Concurrent goroutines for the same key allow at most MaxRequests calls
+
+Input: func() any { c := NewSubWindowCounter(); c.RecordHit(-1500, 1000); c.RecordHit(-500, 1000); return c.GetWindowCount(500, 1000, 1000) }()
+Expected: 1
+Description: Negative timestamps use floor division so older sub-windows are pruned and recent ones remain
+
+---REFERENCE---
 package main
+
+import (
+	"strings"
+	"sync"
+)
+
+func floorDiv(a, b int64) int64 {
+	q := a / b
+	if a%b != 0 && (a < 0) != (b < 0) {
+		q--
+	}
+	return q
+}
+
+type SubWindowCounter struct {
+	buckets map[int64]int
+}
+
+func NewSubWindowCounter() *SubWindowCounter {
+	return &SubWindowCounter{
+		buckets: make(map[int64]int),
+	}
+}
+
+func (c *SubWindowCounter) RecordHit(timestampMs, subWindowMs int64) {
+	if subWindowMs <= 0 {
+		return
+	}
+	if c.buckets == nil {
+		c.buckets = make(map[int64]int)
+	}
+	key := floorDiv(timestampMs, subWindowMs)
+	c.buckets[key] = c.buckets[key] + 1
+}
+
+func (c *SubWindowCounter) PruneExpired(nowMs, windowMs, subWindowMs int64) {
+	if c.buckets == nil || subWindowMs <= 0 {
+		return
+	}
+	minKey := floorDiv(nowMs-windowMs, subWindowMs)
+	for key := range c.buckets {
+		if key < minKey {
+			delete(c.buckets, key)
+		}
+	}
+}
+
+func (c *SubWindowCounter) GetWindowCount(nowMs, windowMs, subWindowMs int64) int {
+	c.PruneExpired(nowMs, windowMs, subWindowMs)
+	if c.buckets == nil || subWindowMs <= 0 {
+		return 0
+	}
+	minKey := floorDiv(nowMs-windowMs, subWindowMs)
+	maxKey := floorDiv(nowMs, subWindowMs)
+
+	total := 0
+	for k := minKey; k <= maxKey; k++ {
+		total += c.buckets[k]
+	}
+	return total
+}
 
 func CheckTrafficLimit(
 	counter *SubWindowCounter,
 	config GateConfig,
 	nowMs int64,
 ) GateDecision {
-	counter.PruneExpired(nowMs, config.WindowMs, config.SubWindowMs)
-	currentCount := counter.GetWindowCount(nowMs, config.WindowMs, config.SubWindowMs)
+	if counter == nil || config.WindowMs <= 0 || config.SubWindowMs <= 0 || config.MaxRequests <= 0 {
+		return GateDecision{Allowed: false, CurrentCount: 0, ResetMs: 0}
+	}
 
+	currentCount := counter.GetWindowCount(nowMs, config.WindowMs, config.SubWindowMs)
 	if currentCount >= config.MaxRequests {
 		return GateDecision{
 			Allowed:      false,
@@ -1769,6 +2690,36 @@ func CheckTrafficLimit(
 		CurrentCount: currentCount + 1,
 		ResetMs:      config.WindowMs,
 	}
+}
+
+type KeyedLimiter struct {
+	mu       sync.Mutex
+	counters map[string]*SubWindowCounter
+}
+
+func NewKeyedLimiter() *KeyedLimiter {
+	return &KeyedLimiter{
+		counters: make(map[string]*SubWindowCounter),
+	}
+}
+
+func (l *KeyedLimiter) Check(key string, config GateConfig, nowMs int64) GateDecision {
+	if strings.TrimSpace(key) == "" || config.WindowMs <= 0 || config.SubWindowMs <= 0 || config.MaxRequests <= 0 {
+		return GateDecision{Allowed: false, CurrentCount: 0, ResetMs: 0}
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.counters == nil {
+		l.counters = make(map[string]*SubWindowCounter)
+	}
+	c, ok := l.counters[key]
+	if !ok {
+		c = NewSubWindowCounter()
+		l.counters[key] = c
+	}
+	return CheckTrafficLimit(c, config, nowMs)
 }
 `,
   },
