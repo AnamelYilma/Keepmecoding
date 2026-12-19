@@ -1,0 +1,196 @@
+---METADATA---
+track: 5
+level: 5
+type: Build Logic
+topic: Notifications
+title: Route Notifications by Preferences and Quiet Hours
+summary: Decide which channels send a school portal alert, respecting each parent's preferences, midnight-crossing quiet hours, and urgent security alerts.
+editableLanguage: typescript
+editableFiles: src/router.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A school portal sends alerts to parents by email, SMS, or phone push.
+- Parents set quiet hours from 22:00 to 07:00 so a late homework alert does not wake them up at midnight.
+- If the routing code gets quiet hours wrong, parents get woken up at 02:00 and turn off all alerts. Worse, if a security alert is silenced, a parent misses a warning that a stranger logged into their account.
+- channel = a way to reach the user, here "email", "sms", or "push".
+- quiet hours = a daily time window when noisy phone alerts ("sms" and "push") are held back, while silent "email" still goes out.
+- minute of day = the number of minutes since 00:00, from 0 (00:00) to 1439 (23:59). For example, 22:00 is 22 * 60 = 1320.
+
+GOAL:
+- Write isQuietHour and routeNotification in src/router.ts.
+- Together they answer one question: given this alert, the parent's settings, and the time of day, which channels should fire right now?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: isQuietHour always returns false, and routeNotification returns empty lists with "no_channels".
+- Expected: isQuietHour handles both normal windows and windows that cross midnight. routeNotification picks the parent's chosen channels, holds back noisy ones during quiet hours, and lets security alerts through at any hour.
+
+LEARN FIRST:
+- Record type = a TypeScript type that maps every key in a union to a value type, so no key can be forgotten.
+    type Kind = "news" | "bill";
+    const labels: Record<Kind, string> = { news: "Daily News", bill: "Invoice" };
+    console.log(labels["bill"]); // prints: Invoice
+- Wrapped range = a range that wraps past the end back to 0, like 340 to 20 on a compass. Use "or" instead of "and".
+    const deg = 350;
+    console.log(deg >= 340 && deg < 20, deg >= 340 || deg < 20); // prints: false true
+
+BUSINESS LOGIC:
+- Use the parent's preference list for that alert kind. A parent who only wants email for homework must never get an SMS for homework.
+- Quiet hours include startMinute and stop right before endMinute. At exactly 07:00 (420), the morning alert is allowed again.
+- If quietHours is null, or startMinute equals endMinute, quiet hours are off. A zero-length window must never silence anything.
+- During quiet hours, hold back "sms" and "push", and still send "email". Email does not buzz the phone on a bedside table.
+- Security alerts always ignore quiet hours and send on every channel the parent chose for security. Account safety matters more than sleep.
+- If the parent has no channels listed for that alert kind, return reason "no_channels" with empty send and suppressed lists.
+- Never return or change the array stored inside prefs in place. Return fresh arrays so callers cannot accidentally alter saved settings.
+
+WHERE TO WORK:
+- Edit: src/router.ts, functions isQuietHour and routeNotification.
+- Reference: src/types.ts has Channel, NotificationEvent, QuietHours, UserPreferences, and RouteDecision. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Build isQuietHour first. Handle the "off" cases (null or equal start and end) before comparing numbers.
+2. Separate same-day windows (start < end) from midnight-crossing windows (start > end).
+3. In routeNotification, look up the wanted channels for event.kind and handle the empty case first.
+4. Check if quiet hours apply. Remember that security alerts ignore quiet hours, while other kinds split noisy channels from email.
+
+EDGE CASES TO WATCH:
+- Same-day window 10:00 to 14:00 (600 to 840) at 12:00 (720) -> quiet is true; at 14:00 (840) -> quiet is false.
+- Midnight-crossing window 22:00 to 07:00 (1320 to 420) at 23:30 (1410) -> quiet is true.
+- Midnight-crossing window 22:00 to 07:00 at 06:59 (419) -> quiet is true; at 07:00 (420) -> quiet is false.
+- Exact startMinute (1320) -> quiet is true.
+- startMinute equals endMinute (like 600 and 600) -> quiet is false.
+- Security alert at 23:30 with ["email", "sms"] -> send ["email", "sms"], suppressed [], reason "security_override".
+- Homework alert during quiet hours with only ["email"] -> nothing suppressed, so send ["email"], suppressed [], reason "ok".
+
+FINISH CHECKLIST:
+- isQuietHour(nowMinute, quietHours) returns true only inside the window, including midnight-crossing windows (tests 1, 2, 3).
+- routeNotification(event, prefs, nowMinute) returns { send, suppressed, reason } with fresh arrays (tests 1 to 5).
+
+HINTS:
+- Hint 1: Draw a 24-hour line from 0 to 1440. Shade 1320..1440 and 0..420 to see why "and" fails when start > end.
+- Hint 2: Check whether the event is a security alert before splitting channels. When quiet hours are active, a security alert still sends all its channels and reports "security_override".
+- Hint 3: In routeNotification, copy the wanted channels, check empty, check security, then if quiet split into email vs non-email and pick the reason from whether anything was suppressed.
+
+---FILE: src/types.ts (readonly)---
+export type Channel = "email" | "sms" | "push";
+
+export type NotificationEvent =
+  | { kind: "homework"; course: string }
+  | { kind: "bus_delay"; minutesLate: number }
+  | { kind: "security"; action: string };
+
+export type NotificationKind = NotificationEvent["kind"];
+
+export interface QuietHours {
+  startMinute: number; // 0..1439
+  endMinute: number;   // 0..1439
+}
+
+export interface UserPreferences {
+  channels: Record<NotificationKind, Channel[]>;
+  quietHours: QuietHours | null;
+}
+
+export type RouteReason = "ok" | "quiet_hours" | "no_channels" | "security_override";
+
+export interface RouteDecision {
+  send: Channel[];
+  suppressed: Channel[];
+  reason: RouteReason;
+}
+
+---FILE: src/router.ts---
+import type { NotificationEvent, QuietHours, RouteDecision, UserPreferences } from "./types";
+
+export function isQuietHour(nowMinute: number, quietHours: QuietHours | null): boolean {
+  // TODO: return true when nowMinute is inside quietHours (including midnight-crossing windows).
+  return false;
+}
+
+export function routeNotification(
+  event: NotificationEvent,
+  prefs: UserPreferences,
+  nowMinute: number,
+): RouteDecision {
+  // TODO: route event to channels based on prefs, quiet hours, and security priority.
+  return { send: [], suppressed: [], reason: "no_channels" };
+}
+
+---TESTS---
+Input: const prefs = { channels: { homework: ["email", "push"], bus_delay: ["sms"], security: ["email", "sms"] }, quietHours: { startMinute: 1320, endMinute: 420 } }; [routeNotification({ kind: "homework", course: "Math" }, prefs, 1410), routeNotification({ kind: "bus_delay", minutesLate: 10 }, prefs, 419)]
+Expected: [{ "send": ["email"], "suppressed": ["push"], "reason": "quiet_hours" }, { "send": [], "suppressed": ["sms"], "reason": "quiet_hours" }]
+Description: Midnight-crossing quiet hours (22:00 to 07:00) hold back push and sms at 23:30 and 06:59 while keeping email
+
+Input: const q = { startMinute: 1320, endMinute: 420 }; const day = { startMinute: 600, endMinute: 840 }; [isQuietHour(1320, q), isQuietHour(420, q), isQuietHour(720, day), isQuietHour(840, day), isQuietHour(600, { startMinute: 600, endMinute: 600 }), isQuietHour(100, null)]
+Expected: [true, false, true, false, false, false]
+Description: Same-day and midnight-crossing windows include startMinute, exclude endMinute, and treat equal bounds or null as off
+
+Input: const prefs = { channels: { homework: ["email"], bus_delay: ["sms"], security: ["email", "sms"] }, quietHours: { startMinute: 1320, endMinute: 420 } }; [routeNotification({ kind: "security", action: "new_device" }, prefs, 1410), routeNotification({ kind: "security", action: "new_device" }, prefs, 720)]
+Expected: [{ "send": ["email", "sms"], "suppressed": [], "reason": "security_override" }, { "send": ["email", "sms"], "suppressed": [], "reason": "ok" }]
+Description: Security alerts ignore quiet hours and report security_override during quiet hours or ok outside them
+
+Input: const prefs = { channels: { homework: ["email"], bus_delay: [], security: ["email"] }, quietHours: { startMinute: 1320, endMinute: 420 } }; [routeNotification({ kind: "homework", course: "Art" }, prefs, 1410), routeNotification({ kind: "bus_delay", minutesLate: 5 }, prefs, 720)]
+Expected: [{ "send": ["email"], "suppressed": [], "reason": "ok" }, { "send": [], "suppressed": [], "reason": "no_channels" }]
+Description: Email-only during quiet hours suppresses nothing so reason is ok, and empty channel list returns no_channels
+
+Input: const hw = ["email", "push"] as ("email" | "push")[]; const prefs = { channels: { homework: hw, bus_delay: [], security: [] }, quietHours: null }; const out = routeNotification({ kind: "homework", course: "Science" }, prefs, 600); [out.send, out.send !== hw]
+Expected: [["email", "push"], true]
+Description: Returning channels creates a fresh array so prefs.channels is not shared
+
+---REFERENCE---
+import type { Channel, NotificationEvent, QuietHours, RouteDecision, UserPreferences } from "./types";
+
+export function isQuietHour(nowMinute: number, quietHours: QuietHours | null): boolean {
+  if (quietHours === null) return false;
+  const { startMinute, endMinute } = quietHours;
+  if (startMinute === endMinute) return false;
+  if (nowMinute < 0 || nowMinute >= 1440) return false;
+  if (startMinute < endMinute) {
+    return nowMinute >= startMinute && nowMinute < endMinute;
+  }
+  return nowMinute >= startMinute || nowMinute < endMinute;
+}
+
+export function routeNotification(
+  event: NotificationEvent,
+  prefs: UserPreferences,
+  nowMinute: number,
+): RouteDecision {
+  const wanted = [...prefs.channels[event.kind]];
+  if (wanted.length === 0) {
+    return { send: [], suppressed: [], reason: "no_channels" };
+  }
+
+  const inQuiet = isQuietHour(nowMinute, prefs.quietHours);
+
+  if (event.kind === "security") {
+    return {
+      send: wanted,
+      suppressed: [],
+      reason: inQuiet ? "security_override" : "ok",
+    };
+  }
+
+  if (!inQuiet) {
+    return { send: wanted, suppressed: [], reason: "ok" };
+  }
+
+  const send: Channel[] = [];
+  const suppressed: Channel[] = [];
+  for (const ch of wanted) {
+    if (ch === "email") {
+      send.push(ch);
+    } else {
+      suppressed.push(ch);
+    }
+  }
+
+  return {
+    send,
+    suppressed,
+    reason: suppressed.length > 0 ? "quiet_hours" : "ok",
+  };
+}
