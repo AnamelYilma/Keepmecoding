@@ -1,0 +1,205 @@
+---METADATA---
+track: 7
+level: 4
+type: Fix Bug
+topic: Operations
+title: Fix Map API Token Bucket in Go
+summary: Fix two bugs in a Go token bucket rate limiter so idle driver apps cannot exceed max capacity and backward clock skew never drains tokens.
+editableLanguage: go
+editableFiles: solution.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A ride-share dispatch server limits how many map route lookups each driver app can make per second.
+- Right now, two bugs break the limiter in production. Idle drivers build up more tokens than MaxCapacity and flood the map API in one giant burst. When two servers have slightly different clocks, an older timestamp subtracts tokens instead of being ignored.
+- token bucket = a counter of available request permits that refills over time up to a cap.
+- clock skew = two servers disagreeing by a second or two about the current time.
+
+GOAL:
+- Fix TokenBucket.Consume so refilling respects MaxCapacity and ignores timestamps that are not newer than LastRefillSec.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Consume refills even when nowSec is older than LastRefillSec (draining tokens), and never caps Tokens at MaxCapacity.
+- Expected: Consume only refills when nowSec > LastRefillSec, caps Tokens at MaxCapacity, and returns Allowed: true only when Tokens >= tokensRequested.
+
+LEARN FIRST:
+- Monotonic time guard = checking "if nowSec <= lastRefillSec" before computing elapsed time so backward clocks never produce a negative duration.
+    last := int64(100)
+    now := int64(98)
+    if now > last {
+        fmt.Println("refill", now-last)
+    } else {
+        fmt.Println("skip")
+    }
+    // prints: skip
+- Clamping with math.Min = keeping a float64 at or below a ceiling.
+    capped := math.Min(10.0, 14.5)
+    fmt.Println(capped) // prints: 10
+
+BUSINESS LOGIC:
+- Only refill when nowSec is strictly greater than LastRefillSec. If nowSec <= LastRefillSec, leave Tokens and LastRefillSec unchanged.
+- Cap Tokens at MaxCapacity after adding tokens for the elapsed seconds. An idle driver must not save up an unlimited burst.
+- If tokensRequested is 0 or negative, reject it with Allowed: false without changing Tokens.
+- Only subtract tokensRequested when Tokens >= tokensRequested, and floor RemainingTokens in the returned RateLimitResult.
+
+WHERE TO WORK:
+- Edit: solution.go, method Consume on *TokenBucket.
+- Reference: types.go has RateLimitResult. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Read Consume and trace what happens when nowSec is smaller than LastRefillSec.
+2. Guard the refill block so it only runs when time moved forward, and clamp Tokens to MaxCapacity.
+3. Check that non-positive requests are rejected safely before deducting tokens.
+
+EDGE CASES TO WATCH:
+- Normal consume within capacity -> Allowed: true, RemainingTokens decreases.
+- Over-capacity request -> Allowed: false, Tokens unchanged.
+- Idle refill past MaxCapacity -> capped at MaxCapacity.
+- Backward timestamp (nowSec < LastRefillSec) -> Tokens not drained, LastRefillSec not rewound.
+- Zero or negative tokensRequested -> Allowed: false.
+
+FINISH CHECKLIST:
+- TokenBucket.Consume enforces MaxCapacity and monotonic refill time (tests 1 to 4).
+- All structs marshal cleanly to JSON with the expected field values (tests 1 to 4).
+
+HINTS:
+- Hint 1: Look at the elapsed calculation in Consume. What happens if nowSec is 5 and LastRefillSec is 10?
+- Hint 2: After adding the new tokens, which standard math function keeps the total at or below MaxCapacity?
+- Hint 3: The order is: guard refill so it only runs when time moves forward, clamp Tokens to MaxCapacity, then keep the non-positive check and capacity check.
+
+---FILE: types.go (readonly)---
+package main
+
+// RateLimitResult reports whether a request was permitted and how many whole tokens remain.
+type RateLimitResult struct {
+	Allowed         bool    `json:"allowed"`
+	RemainingTokens float64 `json:"remainingTokens"`
+}
+
+---FILE: solution.go---
+package main
+
+import "math"
+
+// TokenBucket tracks refillable request capacity over time.
+type TokenBucket struct {
+	MaxCapacity      float64
+	RefillRatePerSec float64
+	Tokens           float64
+	LastRefillSec    int64
+}
+
+// NewTokenBucket creates a full TokenBucket starting at initialTimeSec.
+func NewTokenBucket(maxCapacity, refillRatePerSec float64, initialTimeSec int64) *TokenBucket {
+	return &TokenBucket{
+		MaxCapacity:      maxCapacity,
+		RefillRatePerSec: refillRatePerSec,
+		Tokens:           maxCapacity,
+		LastRefillSec:    initialTimeSec,
+	}
+}
+
+// Consume refills tokens for nowSec and deducts tokensRequested if enough capacity exists.
+func (tb *TokenBucket) Consume(tokensRequested float64, nowSec int64) RateLimitResult {
+	elapsed := float64(nowSec - tb.LastRefillSec)
+	tb.Tokens += elapsed * tb.RefillRatePerSec
+	tb.LastRefillSec = nowSec
+
+	if tokensRequested <= 0 {
+		return RateLimitResult{
+			Allowed:         false,
+			RemainingTokens: math.Floor(tb.Tokens),
+		}
+	}
+
+	if tb.Tokens >= tokensRequested {
+		tb.Tokens -= tokensRequested
+		return RateLimitResult{
+			Allowed:         true,
+			RemainingTokens: math.Floor(tb.Tokens),
+		}
+	}
+
+	return RateLimitResult{
+		Allowed:         false,
+		RemainingTokens: math.Floor(tb.Tokens),
+	}
+}
+
+---TESTS---
+Input: func() any { b := NewTokenBucket(10, 2, 0); return b.Consume(5, 0) }()
+Expected: {"allowed": true, "remainingTokens": 5}
+Description: Consuming tokens within capacity succeeds and decrements count
+
+Input: func() any { b := NewTokenBucket(10, 2, 0); b.Consume(8, 0); return b.Consume(5, 0) }()
+Expected: {"allowed": false, "remainingTokens": 2}
+Description: Consuming more tokens than remaining capacity is rejected without draining tokens
+
+Input: func() any { b := NewTokenBucket(10, 2, 0); b.Consume(10, 0); return []any{b.Consume(3, 2), b.Consume(1, 100)} }()
+Expected: [{"allowed": true, "remainingTokens": 1}, {"allowed": true, "remainingTokens": 9}]
+Description: Tokens refill over elapsed time and are capped at MaxCapacity after idle time
+
+Input: func() any { b := NewTokenBucket(10, 2, 10); b.Consume(4, 10); return []any{b.Consume(2, 5), b.Consume(0, 10)} }()
+Expected: [{"allowed": true, "remainingTokens": 4}, {"allowed": false, "remainingTokens": 4}]
+Description: Backward timestamp does not drain tokens and zero tokensRequested is rejected
+
+---REFERENCE---
+package main
+
+import "math"
+
+// TokenBucket tracks refillable request capacity over time.
+type TokenBucket struct {
+	MaxCapacity      float64
+	RefillRatePerSec float64
+	Tokens           float64
+	LastRefillSec    int64
+}
+
+// NewTokenBucket creates a full TokenBucket starting at initialTimeSec.
+func NewTokenBucket(maxCapacity, refillRatePerSec float64, initialTimeSec int64) *TokenBucket {
+	return &TokenBucket{
+		MaxCapacity:      maxCapacity,
+		RefillRatePerSec: refillRatePerSec,
+		Tokens:           maxCapacity,
+		LastRefillSec:    initialTimeSec,
+	}
+}
+
+func (tb *TokenBucket) refill(nowSec int64) {
+	if nowSec <= tb.LastRefillSec {
+		return
+	}
+	elapsed := float64(nowSec - tb.LastRefillSec)
+	added := elapsed * tb.RefillRatePerSec
+	tb.Tokens = math.Min(tb.MaxCapacity, tb.Tokens+added)
+	tb.LastRefillSec = nowSec
+}
+
+// Consume refills tokens for nowSec and deducts tokensRequested if enough capacity exists.
+func (tb *TokenBucket) Consume(tokensRequested float64, nowSec int64) RateLimitResult {
+	tb.refill(nowSec)
+
+	if tokensRequested <= 0 {
+		return RateLimitResult{
+			Allowed:         false,
+			RemainingTokens: math.Floor(tb.Tokens),
+		}
+	}
+
+	if tb.Tokens >= tokensRequested {
+		tb.Tokens -= tokensRequested
+		return RateLimitResult{
+			Allowed:         true,
+			RemainingTokens: math.Floor(tb.Tokens),
+		}
+	}
+
+	return RateLimitResult{
+		Allowed:         false,
+		RemainingTokens: math.Floor(tb.Tokens),
+	}
+}
