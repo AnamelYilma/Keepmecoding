@@ -1,0 +1,146 @@
+---METADATA---
+track: 1
+level: 3
+type: Build Logic
+topic: Auth & Access
+title: Parse Bearer Auth Header in Go
+summary: Read an HTTP Authorization header in Go, verify the Bearer scheme without case sensitivity, and return the trimmed token or a clear error reason.
+editableLanguage: go
+editableFiles: solution.go
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A school portal API checks every incoming request for a student login ticket in the Authorization header.
+- If the parser mixes up a missing header with a wrong scheme, support logs show the wrong error and debugging takes twice as long.
+- Authorization header = the HTTP request text that carries who is calling, usually written as "Bearer <token>".
+- Bearer = a standard word meaning "whoever holds this token is allowed in".
+- scheme = the word at the start of the header that names the login method, such as "Bearer" or "Basic".
+
+GOAL:
+- Write ParseBearerToken.
+- It answers one question: does this header hold a valid Bearer token, or which exact error happened?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: ParseBearerToken always returns AuthHeaderResult{Valid: false, Error: "missing_header"}.
+- Expected: a valid "Bearer <token>" header returns AuthHeaderResult{Valid: true, Token: token}. Missing headers, wrong schemes, and empty tokens each return their own Error string.
+
+LEARN FIRST:
+- strings.TrimSpace and strings.EqualFold = TrimSpace removes leading and trailing spaces. EqualFold compares two strings while ignoring upper and lower case.
+    package main
+
+    import (
+        "fmt"
+        "strings"
+    )
+
+    func main() {
+        s := strings.TrimSpace("  key:123  ")
+        fmt.Println(strings.EqualFold(s[:3], "KEY"), s[4:]) // prints: true 123
+    }
+- panic = a crash that stops the program when Go hits an invalid operation, such as slicing past the end of a string. Check string length before slicing with s[:n].
+
+BUSINESS LOGIC:
+- An empty or all-whitespace header returns Error "missing_header". The client sent no credentials, so the API should ask for a login.
+- The scheme must be "Bearer" in any letter case, followed by whitespace or end of string. Other schemes like "Basic" or "BearerToken" return Error "invalid_scheme".
+- A header with "Bearer" and nothing after it (or only spaces) returns Error "missing_token". Logs need to distinguish an empty token from a wrong scheme.
+- Trim extra spaces around the token before returning it. Copy-pasted tokens often have trailing spaces that break token lookup.
+
+WHERE TO WORK:
+- Edit: solution.go, function ParseBearerToken.
+- Reference: types.go defines AuthHeaderResult. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Trim whitespace from headerValue first. If nothing is left, return missing_header.
+2. Check whether the trimmed text is long enough to start with "bearer", and compare the prefix with EqualFold.
+3. Separate bare "bearer" (no token) from "bearer" followed by a non-space character (wrong scheme).
+4. Trim the remaining slice after the prefix and return missing_token if empty, or the valid token if present.
+
+EDGE CASES TO WATCH:
+- "" or "   " -> Valid: false, Error: "missing_header".
+- "Basic dXNlcjpwYXNz" or "BearerToken" -> Valid: false, Error: "invalid_scheme".
+- "Bearer    " or "Bearer" -> Valid: false, Error: "missing_token".
+- "  bearer   tok_abc123  " -> Valid: true, Token: "tok_abc123".
+
+FINISH CHECKLIST:
+- ParseBearerToken returns Valid true and the trimmed Token for valid headers (tests 1 and 2).
+- ParseBearerToken returns "invalid_scheme" for non-Bearer headers (test 3).
+- ParseBearerToken returns "missing_header" for blank headers (test 4).
+- ParseBearerToken returns "missing_token" when Bearer has no token after it (test 4).
+
+HINTS:
+- Hint 1: Call strings.TrimSpace first and handle an empty result before slicing.
+- Hint 2: Slicing a string shorter than the scheme length will panic, so check the length before comparing the prefix with EqualFold.
+- Hint 3: The shape is: guard empty input, check the scheme prefix and what follows it (nothing, non-space, or space), then trim and validate the token.
+
+---FILE: types.go (readonly)---
+package main
+
+type AuthHeaderResult struct {
+	Valid bool   `json:"valid"`
+	Token string `json:"token"`
+	Error string `json:"error"`
+}
+
+---FILE: solution.go---
+package main
+
+// ParseBearerToken validates an Authorization header and extracts the bearer token.
+func ParseBearerToken(headerValue string) AuthHeaderResult {
+	// TODO: Parse and validate Bearer scheme
+	return AuthHeaderResult{Valid: false, Error: "missing_header"}
+}
+
+---TESTS---
+Input: ParseBearerToken("Bearer eyJhbGciOiJIUzI1NiJ9")
+Expected: {"valid": true, "token": "eyJhbGciOiJIUzI1NiJ9", "error": ""}
+Description: Valid Bearer header returns the parsed token
+
+Input: ParseBearerToken("  bearer   tok_school_42  ")
+Expected: {"valid": true, "token": "tok_school_42", "error": ""}
+Description: Case-insensitive scheme and extra spaces around the token are trimmed
+
+Input: []AuthHeaderResult{ParseBearerToken("Basic dXNlcjpwYXNz"), ParseBearerToken("BearerToken123"), ParseBearerToken("tok")}
+Expected: [{"valid": false, "token": "", "error": "invalid_scheme"}, {"valid": false, "token": "", "error": "invalid_scheme"}, {"valid": false, "token": "", "error": "invalid_scheme"}]
+Description: Non-Bearer scheme, missing space after Bearer, or short non-Bearer text returns invalid_scheme
+
+Input: []AuthHeaderResult{ParseBearerToken(""), ParseBearerToken("   "), ParseBearerToken("Bearer    "), ParseBearerToken("Bearer")}
+Expected: [{"valid": false, "token": "", "error": "missing_header"}, {"valid": false, "token": "", "error": "missing_header"}, {"valid": false, "token": "", "error": "missing_token"}, {"valid": false, "token": "", "error": "missing_token"}]
+Description: Blank header returns missing_header and Bearer without a token returns missing_token
+
+---REFERENCE---
+package main
+
+import (
+	"strings"
+	"unicode"
+)
+
+// ParseBearerToken validates an Authorization header and extracts the bearer token.
+func ParseBearerToken(headerValue string) AuthHeaderResult {
+	trimmed := strings.TrimSpace(headerValue)
+	if trimmed == "" {
+		return AuthHeaderResult{Valid: false, Error: "missing_header"}
+	}
+
+	if len(trimmed) < 6 || !strings.EqualFold(trimmed[:6], "bearer") {
+		return AuthHeaderResult{Valid: false, Error: "invalid_scheme"}
+	}
+
+	if len(trimmed) == 6 {
+		return AuthHeaderResult{Valid: false, Error: "missing_token"}
+	}
+
+	if !unicode.IsSpace(rune(trimmed[6])) {
+		return AuthHeaderResult{Valid: false, Error: "invalid_scheme"}
+	}
+
+	token := strings.TrimSpace(trimmed[6:])
+	if token == "" {
+		return AuthHeaderResult{Valid: false, Error: "missing_token"}
+	}
+
+	return AuthHeaderResult{Valid: true, Token: token}
+}
