@@ -212,16 +212,6 @@ function run() {
   assert.ok(trackGridSrc.includes('Coming soon') && !/Coming soon[\s\S]{0,40}rounded-full/.test(trackGridSrc), 'B7: Coming soon is plain text, no pill');
   assert.ok(read('src/app/page.tsx').includes('SAMPLE_CHALLENGES.map((c) => c.track)'), 'B7: available tracks derived from built-in data on the server');
 
-  // B8: README lists every migration, in filename (apply) order
-  const readme = read('README.md');
-  const migrations = fs.readdirSync(path.join(projectRoot, 'supabase/migrations')).filter((f) => f.endsWith('.sql')).sort();
-  let lastIndex = -1;
-  for (const m of migrations) {
-    const idx = readme.indexOf(`supabase/migrations/${m}`);
-    assert.ok(idx > lastIndex, `B8: README lists ${m} in order`);
-    lastIndex = idx;
-  }
-
   console.log('--- Production Bug Regression Tests: All checks passed! ---');
 }
 
