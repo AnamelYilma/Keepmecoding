@@ -1,0 +1,267 @@
+---METADATA---
+track: 9
+level: 5
+type: Build Logic
+topic: Data Import
+title: Import Shop Products from CSV
+summary: Build a CSV importer for a shop catalog that parses quoted fields like "Addis Ababa, Bole" and escaped quotes, matches columns by header name, reports per-row errors, and catches duplicate SKUs.
+editableLanguage: typescript
+editableFiles: src/importer.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A shop owner uploads a CSV file of products to add to the online store.
+- Product titles and warehouse notes often contain commas or quotes, like "Addis Ababa, Bole" or "12"" Ceramic Plate". Splitting on every comma breaks those rows.
+- Spreadsheets also export columns in different orders, and staff sometimes upload the same SKU twice with different letter case.
+- CSV = a plain text table where each line is a row and commas split the columns.
+- header = the first non-blank line of the CSV, which names each column.
+- field = one cell in a row, split by commas outside quotes.
+- quoted field = a cell wrapped in double quotes so commas inside it do not split the column.
+- escaped quote = two double quotes ("") inside a quoted field, which represent one literal quote (").
+- normalize = trim spaces and make lowercase so two spellings of the same key match.
+- duplicate key = the normalized SKU used to spot a repeated product.
+- SKU = a unique product code (like "COF-001") used to identify each item.
+
+GOAL:
+- Write parseCsvLine and importProducts in src/importer.ts so quoted fields parse cleanly, columns match by header name, bad rows report their line number, and duplicate SKUs are counted and skipped.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: parseCsvLine returns null and importProducts always returns { ok: false, code: "empty_file", missing: [] }.
+- Expected: parseCsvLine splits one CSV line into fields, keeping commas inside quotes and turning "" into ", or returns null for an unclosed quote. importProducts matches headers by name, skips blank lines, reports per-row errors with 1-based line numbers, and detects duplicate SKUs.
+
+LEARN FIRST:
+- state flag = a boolean variable (like inside) that tracks whether the loop is currently inside markers or quotes.
+- lookahead = checking text[i + 1] lets you spot a doubled character (like ** or "") and step past it with i++.
+    function readMarked(text: string): string | null {
+      let out = "";
+      let inside = false;
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (inside && ch === "*" && text[i + 1] === "*") {
+          out += "*";
+          i++;
+        } else if (ch === "*") {
+          inside = !inside;
+        } else if (inside) {
+          out += ch;
+        }
+      }
+      return inside ? null : out;
+    }
+    console.log(readMarked("hi *a **b** c* bye")); // prints: a *b* c
+    console.log(readMarked("*oops")); // prints: null
+
+BUSINESS LOGIC:
+- Split the input by lines (handling both "\r\n" and "\n"). Skip blank lines, while keeping the 1-based line number of each line so the shop owner can find any bad row in their spreadsheet.
+- The first non-blank line is the header. Match sku, title, and priceCents by name (trimmed and lowercased), in any order.
+- If there is no header (empty or blank-only file), return { ok: false, code: "empty_file", missing: [] }. If any required column is missing, return { ok: false, code: "missing_columns", missing } listing the missing names from REQUIRED_COLUMNS.
+- For each data row, call parseCsvLine. If it returns null or the wrong number of columns, add a RowError with line and "invalid csv row", and increment failed.
+- Otherwise validate the fields with validateProductRow from src/helpers.ts. If invalid, add a RowError with line and reason and increment failed. Good rows still import, so one typo does not block the rest of the catalog.
+- Normalize the SKU with trim and toLowerCase. Staff often type extra spaces or different letter case, so normalizing stops the same product from being added twice. If it is already in existingSkus or already imported from this file, increment duplicates and skip it.
+
+WHERE TO WORK:
+- Edit: src/importer.ts, functions parseCsvLine and importProducts.
+- Reference: src/types.ts holds Product, RowError, ImportResult, and REQUIRED_COLUMNS. src/helpers.ts holds validateProductRow. Do not change them.
+
+HOW TO APPROACH THIS:
+1. Build parseCsvLine first. Walk character by character with an inQuotes flag, handling "" inside quotes and "," outside quotes.
+2. In importProducts, split into lines and find the first non-blank line as the header, keeping its index.
+3. Map header names (trimmed and lowercased) to column indexes, and check REQUIRED_COLUMNS before reading data rows.
+4. Loop over the remaining lines: skip blanks, parse each line, validate with validateProductRow, and check the normalized SKU against a Set of seen SKUs.
+
+EDGE CASES TO WATCH:
+- Quoted comma like "Addis Ababa, Bole" -> one field "Addis Ababa, Bole", not two.
+- Escaped quote like "12"" Plate" -> one field 12" Plate.
+- Unclosed quote like "broken -> parseCsvLine returns null, row fails with its line number.
+- Blank line between rows -> skipped, and later rows still report their true 1-based line number.
+- Missing required column (for example "sku,title") -> { ok: false, code: "missing_columns", missing: ["priceCents"] }.
+- Duplicate SKU " cof-001 " when "COF-001" is in existingSkus or earlier in the file -> duplicates increases by 1, not imported.
+
+FINISH CHECKLIST:
+- parseCsvLine(line) parses quoted commas and "" quotes, and returns null for unclosed quotes (tests 1, 4).
+- importProducts(csvText, existingSkus) returns { ok: false, code: "empty_file" | "missing_columns", missing } when the file has no header or misses required columns (test 2).
+- Reordered columns, blank lines, per-row errors with line numbers, and duplicate SKUs all work together (tests 3, 4, 5).
+
+HINTS:
+- Hint 1: In parseCsvLine, check inQuotes first on each character so a comma inside quotes is added to the current cell instead of ending it.
+- Hint 2: Split the text into lines (handling both "\r\n" and "\n") and loop by index so each line's 1-based line number stays exact even when blank lines are skipped.
+- Hint 3: Build a Set of normalized existing SKUs first. For each valid row, check if its normalized SKU is already in the Set before adding it to imported.
+
+---FILE: src/types.ts (readonly)---
+export interface Product {
+  sku: string;
+  title: string;
+  priceCents: number;
+}
+
+export interface RowError {
+  line: number;
+  reason: string;
+}
+
+export type ImportResult =
+  | {
+      ok: true;
+      imported: Product[];
+      failed: number;
+      duplicates: number;
+      errors: RowError[];
+    }
+  | {
+      ok: false;
+      code: "empty_file" | "missing_columns";
+      missing: string[];
+    };
+
+export const REQUIRED_COLUMNS = ["sku", "title", "priceCents"] as const;
+
+---FILE: src/helpers.ts (readonly)---
+import type { Product } from "./types";
+
+export function validateProductRow(
+  skuRaw: string,
+  titleRaw: string,
+  priceRaw: string
+): { ok: true; product: Product } | { ok: false; reason: string } {
+  const sku = skuRaw.trim();
+  const title = titleRaw.trim();
+  const priceText = priceRaw.trim();
+
+  if (sku === "") return { ok: false, reason: "sku is required" };
+  if (title === "") return { ok: false, reason: "title is required" };
+  const priceCents = Number(priceText);
+  if (!Number.isInteger(priceCents) || priceCents <= 0) {
+    return { ok: false, reason: "priceCents must be a positive integer" };
+  }
+  return { ok: true, product: { sku, title, priceCents } };
+}
+
+---FILE: src/importer.ts---
+import { REQUIRED_COLUMNS, type ImportResult, type Product, type RowError } from "./types";
+import { validateProductRow } from "./helpers";
+
+export function parseCsvLine(line: string): string[] | null {
+  // TODO: split one CSV line into fields, handling quoted commas and "" escapes.
+  return null;
+}
+
+export function importProducts(csvText: string, existingSkus: string[]): ImportResult {
+  // TODO: parse header by name, validate each row, and detect duplicate SKUs.
+  return { ok: false, code: "empty_file", missing: [] };
+}
+
+---TESTS---
+Input: [parseCsvLine('COF-01,"Addis Ababa, Bole",1250'), parseCsvLine('PLT-12,"12"" Ceramic Plate",3400'), parseCsvLine('BAD,"unclosed')]
+Expected: [["COF-01", "Addis Ababa, Bole", "1250"], ["PLT-12", "12\" Ceramic Plate", "3400"], null]
+Description: parseCsvLine keeps commas inside quotes, unescapes doubled quotes, and returns null for unclosed quotes
+
+Input: [importProducts("", []), importProducts("sku,title\nCOF-01,Beans\n", [])]
+Expected: [{ "ok": false, "code": "empty_file", "missing": [] }, { "ok": false, "code": "missing_columns", "missing": ["priceCents"] }]
+Description: Empty files and missing required columns fail the whole file with clear error codes
+
+Input: importProducts(' Title , notes , priceCents , SKU \r\n"Coffee, Yirgacheffe",top,1500,COF-01\r\n"Tea, Spiced",new,800,TEA-01\r\n', [])
+Expected: { "ok": true, "imported": [{ "sku": "COF-01", "title": "Coffee, Yirgacheffe", "priceCents": 1500 }, { "sku": "TEA-01", "title": "Tea, Spiced", "priceCents": 800 }], "failed": 0, "duplicates": 0, "errors": [] }
+Description: Reordered header columns with extra spaces, unknown columns, CRLF endings, and quoted titles import cleanly
+
+Input: importProducts('sku,title,priceCents\nCOF-01,Beans,1200\n\nBAD,only_two\nCOF-02,Roast,-50\nBAD2,"unclosed,900\nCOF-03,Ground,1400\n', [])
+Expected: { "ok": true, "imported": [{ "sku": "COF-01", "title": "Beans", "priceCents": 1200 }, { "sku": "COF-03", "title": "Ground", "priceCents": 1400 }], "failed": 3, "duplicates": 0, "errors": [{ "line": 4, "reason": "invalid csv row" }, { "line": 5, "reason": "priceCents must be a positive integer" }, { "line": 6, "reason": "invalid csv row" }] }
+Description: Blank lines are skipped while bad rows (too few fields, invalid price, unclosed quote) report true 1-based line numbers and valid rows still import
+
+Input: importProducts('sku,title,priceCents\n  cof-01 ,Beans,1200\nTEA-01,Green Tea,900\ntea-01,Green Tea Copy,950\n', ["  COF-01 "])
+Expected: { "ok": true, "imported": [{ "sku": "TEA-01", "title": "Green Tea", "priceCents": 900 }], "failed": 0, "duplicates": 2, "errors": [] }
+Description: Duplicate SKUs are detected against existingSkus and within the file regardless of spaces or letter case
+
+---REFERENCE---
+import { REQUIRED_COLUMNS, type ImportResult, type Product, type RowError } from "./types";
+import { validateProductRow } from "./helpers";
+
+export function parseCsvLine(line: string): string[] | null {
+  const cells: string[] = [];
+  let cell = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"' && line[i + 1] === '"') {
+        cell += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      cells.push(cell);
+      cell = "";
+    } else {
+      cell += ch;
+    }
+  }
+
+  return inQuotes ? null : [...cells, cell];
+}
+
+export function importProducts(csvText: string, existingSkus: string[]): ImportResult {
+  const lines = csvText.split(/\r?\n/);
+  const headerIndex = lines.findIndex((line) => line.trim() !== "");
+  if (headerIndex === -1) {
+    return { ok: false, code: "empty_file", missing: [] };
+  }
+
+  const headerCells = parseCsvLine(lines[headerIndex]);
+  if (headerCells === null) {
+    return { ok: false, code: "missing_columns", missing: [...REQUIRED_COLUMNS] };
+  }
+
+  const cols = new Map<string, number>();
+  headerCells.forEach((h, idx) => cols.set(h.trim().toLowerCase(), idx));
+
+  const missing = REQUIRED_COLUMNS.filter((col) => !cols.has(col.toLowerCase()));
+  if (missing.length > 0) {
+    return { ok: false, code: "missing_columns", missing };
+  }
+
+  const skuIdx = cols.get("sku")!;
+  const titleIdx = cols.get("title")!;
+  const priceIdx = cols.get("pricecents")!;
+
+  const seen = new Set(existingSkus.map((s) => s.trim().toLowerCase()).filter((s) => s !== ""));
+  const imported: Product[] = [];
+  const errors: RowError[] = [];
+  let failed = 0;
+  let duplicates = 0;
+
+  for (let i = headerIndex + 1; i < lines.length; i++) {
+    if (lines[i].trim() === "") continue;
+    const lineNum = i + 1;
+    const row = parseCsvLine(lines[i]);
+    if (row === null || row.length !== headerCells.length) {
+      failed++;
+      errors.push({ line: lineNum, reason: "invalid csv row" });
+      continue;
+    }
+
+    const check = validateProductRow(row[skuIdx], row[titleIdx], row[priceIdx]);
+    if (!check.ok) {
+      failed++;
+      errors.push({ line: lineNum, reason: check.reason });
+      continue;
+    }
+
+    const key = check.product.sku.toLowerCase();
+    if (seen.has(key)) {
+      duplicates++;
+      continue;
+    }
+    seen.add(key);
+    imported.push(check.product);
+  }
+
+  return { ok: true, imported, failed, duplicates, errors };
+}
