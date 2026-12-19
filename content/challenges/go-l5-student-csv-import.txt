@@ -1,0 +1,324 @@
+---METADATA---
+track: 9
+level: 5
+type: Fix Bug
+topic: Data Import
+title: Fix Student Roster CSV Import
+summary: A school portal imports student CSV files, but reordered columns scramble names and emails, and uppercase duplicate emails slip through. Fix the importer so columns match by header name and duplicates are caught reliably.
+editableLanguage: go
+editableFiles: import.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A school portal lets teachers upload a CSV file of new students at the start of term.
+- Teachers export files from different spreadsheets, so the columns come in different orders like "email,grade,name" instead of "name,email,grade".
+- Today the importer reads columns by fixed position and compares raw emails. It saves emails as names, crashes with an index out of range error when a column is missing, and lets "Abebe@Example.com" enroll twice when "abebe@example.com" is already in the system.
+- CSV = a plain text table where each line is a row and commas split the columns.
+- header = the first non-blank line of the CSV, which names each column.
+- field = one cell in a row, between commas.
+- normalize = trim spaces and make lowercase so two spellings of the same value match.
+- duplicate key = the normalized email used to spot a student who is already enrolled.
+
+GOAL:
+- Fix ImportStudents in import.go so it matches columns by header name, fails fast when a required column is missing, and catches duplicate emails regardless of spaces or letter case.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: ImportStudents reads column 0 as name, column 1 as email, and column 2 as grade, crashes when fewer than 3 columns exist, and checks duplicates using the raw email string.
+- Expected: ImportStudents reads the header row to find where name, email, and grade sit, returns ErrMissingColumn if any is missing, and treats " Abebe@Example.com " as a duplicate of "abebe@example.com".
+
+LEARN FIRST:
+- header map = a map[string]int from column name to its slice index, built from the first CSV row.
+- csv.NewReader = Go's standard CSV reader. It skips blank lines, checks column counts against the header, and reports each row's 1-based line number via FieldPos(0).
+    package main
+
+    import (
+        "encoding/csv"
+        "fmt"
+        "io"
+        "strings"
+    )
+
+    func main() {
+        raw := "score,player\n\n95,Hana\n80,Dawit\n"
+        r := csv.NewReader(strings.NewReader(raw))
+        head, _ := r.Read()
+        cols := map[string]int{}
+        for i, name := range head {
+            cols[strings.ToLower(strings.TrimSpace(name))] = i
+        }
+        for {
+            row, err := r.Read()
+            if err == io.EOF {
+                break
+            }
+            line, _ := r.FieldPos(0)
+            fmt.Printf("line %d: %s -> %s\n", line, row[cols["player"]], row[cols["score"]])
+        }
+    }
+    // prints: line 3: Hana -> 95
+    // prints: line 4: Dawit -> 80
+
+BUSINESS LOGIC:
+- The first non-blank line is the header. Column names are matched by name (trimmed and lowercased), never by fixed position, because different schools export columns in different orders.
+- Required columns are name, email, and grade. If the file is empty or any required column is missing, stop and return an error for the whole file (ErrEmptyCSV or ErrMissingColumn) instead of importing broken records.
+- Each data row is checked on its own. A bad row adds an entry to Errors with its 1-based line number and reason, and increments Failed.
+- Good rows still import, so teachers only fix the bad lines. A row is bad if it has the wrong column count, an empty name, an email without "@", or a grade outside 1 to 12.
+- Duplicate emails are checked using a normalized key (spaces trimmed, all lowercase) against both existingEmails and emails already imported from the same file. A duplicate increments Duplicates and is not imported again, so two spellings of the same email never enroll one student twice.
+- Blank lines are skipped, and line numbers still match the original file so teachers can find the bad row in their spreadsheet.
+
+WHERE TO WORK:
+- Edit: import.go, function ImportStudents (and helper normalizeEmail if needed).
+- Reference: types.go holds Student, RowError, ImportResult, ErrEmptyCSV, and ErrMissingColumn. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Look at how the header row is currently read and ignored. Ask: what map do I need so any column order works?
+2. Check what happens when a required column is missing or the file has no header at all.
+3. Look at how seen and existingEmails are keyed. Ask: what two strings should count as the same email?
+4. Trace a file with a blank line and a bad row to confirm line numbers still match the file.
+
+EDGE CASES TO WATCH:
+- Empty input "" -> returns ErrEmptyCSV.
+- Header "name,email" (missing grade) -> returns ErrMissingColumn.
+- Header "email,grade,name" -> imports students with the right name, email, and grade.
+- Blank line between rows -> skipped, and the next row keeps its real file line number (for example line 4, not line 3).
+- Duplicate "  ABEBE@Example.COM " when "abebe@example.com" is in existingEmails or earlier in the file -> Duplicates increases by 1, not imported.
+- One bad row (grade "15" or wrong column count) -> Failed increases, Errors records the line number, and other valid rows still import.
+
+FINISH CHECKLIST:
+- ImportStudents(input, existingEmails) returns ErrEmptyCSV on empty input and ErrMissingColumn when any required column is missing (test 2).
+- Reordered columns like "email,grade,name" map to the right fields (test 1).
+- Duplicate emails differing only in spaces or case are counted in Duplicates (test 3).
+- Bad rows record their real 1-based line number in Errors while good rows still import (test 4).
+
+HINTS:
+- Hint 1: Look at the header read near the top of ImportStudents and how row[0], row[1], and row[2] are used inside the loop.
+- Hint 2: Build a map[string]int from trimmed, lowercased header names, then verify all three required keys exist before reading data rows.
+- Hint 3: First build the header map and check all three required columns. Next normalize every email (trim spaces and lowercase) before checking or adding to the seen set.
+
+---FILE: types.go (readonly)---
+package main
+
+import "errors"
+
+var (
+	ErrEmptyCSV      = errors.New("csv file is empty")
+	ErrMissingColumn = errors.New("missing required column")
+)
+
+// Student is one valid student record ready to save.
+type Student struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+	Grade int    `json:"grade"`
+}
+
+// RowError describes why one CSV line failed validation.
+type RowError struct {
+	Line   int    `json:"line"`
+	Reason string `json:"reason"`
+}
+
+// ImportResult summarizes a completed CSV import.
+type ImportResult struct {
+	Imported   []Student  `json:"imported"`
+	Failed     int        `json:"failed"`
+	Duplicates int        `json:"duplicates"`
+	Errors     []RowError `json:"errors"`
+}
+
+---FILE: import.go---
+package main
+
+import (
+	"encoding/csv"
+	"io"
+	"strconv"
+	"strings"
+)
+
+// ImportStudents parses a student CSV, validates each row, and skips duplicate emails.
+func ImportStudents(input string, existingEmails []string) (ImportResult, error) {
+	r := csv.NewReader(strings.NewReader(input))
+
+	_, err := r.Read()
+	if err == io.EOF {
+		return ImportResult{}, ErrEmptyCSV
+	}
+	if err != nil {
+		return ImportResult{}, err
+	}
+
+	seen := make(map[string]bool, len(existingEmails))
+	for _, e := range existingEmails {
+		seen[e] = true
+	}
+
+	res := ImportResult{
+		Imported: []Student{},
+		Errors:   []RowError{},
+	}
+
+	for {
+		row, err := r.Read()
+		if err == io.EOF {
+			break
+		}
+		line, _ := r.FieldPos(0)
+		if err != nil {
+			res.Failed++
+			res.Errors = append(res.Errors, RowError{Line: line, Reason: "wrong column count"})
+			continue
+		}
+
+		name := strings.TrimSpace(row[0])
+		email := strings.TrimSpace(row[1])
+		gradeText := strings.TrimSpace(row[2])
+
+		if name == "" {
+			res.Failed++
+			res.Errors = append(res.Errors, RowError{Line: line, Reason: "name is required"})
+			continue
+		}
+		if !strings.Contains(email, "@") {
+			res.Failed++
+			res.Errors = append(res.Errors, RowError{Line: line, Reason: "invalid email"})
+			continue
+		}
+		grade, err := strconv.Atoi(gradeText)
+		if err != nil || grade < 1 || grade > 12 {
+			res.Failed++
+			res.Errors = append(res.Errors, RowError{Line: line, Reason: "grade must be 1 to 12"})
+			continue
+		}
+
+		if seen[email] {
+			res.Duplicates++
+			continue
+		}
+		seen[email] = true
+		res.Imported = append(res.Imported, Student{
+			Name:  name,
+			Email: email,
+			Grade: grade,
+		})
+	}
+
+	return res, nil
+}
+
+---TESTS---
+Input: func() any { csv := " Email , notes , GRADE , Name \nabebe@example.com,new,10,Abebe Bikila\nsara@example.com,transfer,8,Sara Tadesse\n"; res, err := ImportStudents(csv, nil); return map[string]any{"err": err != nil, "imported": res.Imported, "failed": res.Failed, "dups": res.Duplicates} }()
+Expected: {"err": false, "imported": [{"name": "Abebe Bikila", "email": "abebe@example.com", "grade": 10}, {"name": "Sara Tadesse", "email": "sara@example.com", "grade": 8}], "failed": 0, "dups": 0}
+Description: Reordered header columns with extra spaces, mixed case, and unknown columns map to the right student fields
+
+Input: func() any { _, e1 := ImportStudents("", nil); _, e2 := ImportStudents("name,email\nAbebe,abebe@example.com\n", nil); return []any{e1 != nil && e1.Error() == ErrEmptyCSV.Error(), e2 != nil && e2.Error() == ErrMissingColumn.Error()} }()
+Expected: [true, true]
+Description: Empty CSV returns ErrEmptyCSV and a missing required column returns ErrMissingColumn
+
+Input: func() any { csv := "name,email,grade\nAbebe,  ABEBE@Example.COM ,10\nHana,hana@example.com,9\nHana Two,HANA@example.com,9\n"; res, err := ImportStudents(csv, []string{"  Abebe@Example.COM "}); return map[string]any{"err": err != nil, "count": len(res.Imported), "dups": res.Duplicates, "first": res.Imported[0].Name} }()
+Expected: {"err": false, "count": 1, "dups": 2, "first": "Hana"}
+Description: Duplicate emails are caught across existing records and within the file regardless of case or spaces
+
+Input: func() any { csv := "name,email,grade\nAbebe,abebe@example.com,10\n\nBadRow\nHana,hana@example.com,15\nDawit,dawit@example.com,11\n"; res, err := ImportStudents(csv, nil); return map[string]any{"err": err != nil, "imported": len(res.Imported), "failed": res.Failed, "errors": res.Errors} }()
+Expected: {"err": false, "imported": 2, "failed": 2, "errors": [{"line": 4, "reason": "wrong column count"}, {"line": 5, "reason": "grade must be 1 to 12"}]}
+Description: Blank lines are skipped while bad rows report their true file line numbers and good rows still import
+
+---REFERENCE---
+package main
+
+import (
+	"encoding/csv"
+	"io"
+	"strconv"
+	"strings"
+)
+
+func normalizeEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
+// ImportStudents parses a student CSV, validates each row, and skips duplicate emails.
+func ImportStudents(input string, existingEmails []string) (ImportResult, error) {
+	r := csv.NewReader(strings.NewReader(input))
+
+	head, err := r.Read()
+	if err == io.EOF {
+		return ImportResult{}, ErrEmptyCSV
+	}
+	if err != nil {
+		return ImportResult{}, err
+	}
+
+	cols := make(map[string]int, len(head))
+	for i, h := range head {
+		cols[strings.ToLower(strings.TrimSpace(h))] = i
+	}
+	for _, req := range []string{"name", "email", "grade"} {
+		if _, ok := cols[req]; !ok {
+			return ImportResult{}, ErrMissingColumn
+		}
+	}
+
+	seen := make(map[string]bool, len(existingEmails))
+	for _, e := range existingEmails {
+		if key := normalizeEmail(e); key != "" {
+			seen[key] = true
+		}
+	}
+
+	res := ImportResult{
+		Imported: []Student{},
+		Errors:   []RowError{},
+	}
+
+	for {
+		row, err := r.Read()
+		if err == io.EOF {
+			break
+		}
+		line, _ := r.FieldPos(0)
+		if err != nil {
+			res.Failed++
+			res.Errors = append(res.Errors, RowError{Line: line, Reason: "wrong column count"})
+			continue
+		}
+
+		name := strings.TrimSpace(row[cols["name"]])
+		email := strings.TrimSpace(row[cols["email"]])
+		gradeText := strings.TrimSpace(row[cols["grade"]])
+
+		if name == "" {
+			res.Failed++
+			res.Errors = append(res.Errors, RowError{Line: line, Reason: "name is required"})
+			continue
+		}
+		if !strings.Contains(email, "@") {
+			res.Failed++
+			res.Errors = append(res.Errors, RowError{Line: line, Reason: "invalid email"})
+			continue
+		}
+		grade, err := strconv.Atoi(gradeText)
+		if err != nil || grade < 1 || grade > 12 {
+			res.Failed++
+			res.Errors = append(res.Errors, RowError{Line: line, Reason: "grade must be 1 to 12"})
+			continue
+		}
+
+		key := normalizeEmail(email)
+		if seen[key] {
+			res.Duplicates++
+			continue
+		}
+		seen[key] = true
+		res.Imported = append(res.Imported, Student{
+			Name:  name,
+			Email: email,
+			Grade: grade,
+		})
+	}
+
+	return res, nil
+}
