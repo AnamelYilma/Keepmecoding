@@ -1,0 +1,128 @@
+---METADATA---
+track: 7
+level: 4
+type: Build Logic
+topic: Security
+title: Compare Webhook Secrets in Constant Time
+summary: Compare two webhook secret strings without stopping early on the first mismatch so attackers cannot guess a secret by timing requests.
+editableLanguage: typescript
+editableFiles: src/solution.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A food delivery app sends order updates to a restaurant kitchen server using a secret token in the header.
+- Normal "===" stops as soon as it sees the first wrong character. By sending thousands of guesses and measuring tiny reply delays, an attacker can figure out the secret one letter at a time.
+- timing attack = guessing a secret by measuring how long a server takes to say no.
+- constant-time comparison = checking every character in the same way so a mismatch at the start takes the same work as a mismatch at the end.
+
+GOAL:
+- Write timingSafeEqual. It checks whether two secret strings match while doing the same comparison work across all characters.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: timingSafeEqual always returns false, so valid kitchen webhook requests are rejected.
+- Expected: timingSafeEqual returns true only when both strings have the same length and exact same characters, and verifyToken rejects non-string inputs. Unit tests only check boolean results and edge cases, because JavaScript tests cannot reliably measure nanosecond timing. The constant-time loop is required by the rules and checked by review.
+
+LEARN FIRST:
+- Bitwise XOR ("^") and OR ("|") = a ^ b is 0 only when a and b are equal. Using diff |= a ^ b records any mismatch without an early return.
+    const a = [10, 20, 30];
+    const b = [10, 99, 30];
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) {
+      diff |= a[i] ^ b[i];
+    }
+    console.log(diff === 0); // prints: false
+- charCodeAt(i) = returns the numeric code of character i in a string so you can combine it with XOR.
+    console.log("A".charCodeAt(0), "B".charCodeAt(0) ^ "B".charCodeAt(0)); // prints: 65 0
+
+BUSINESS LOGIC:
+- Even when lengths differ, do not return early right away. Record the length mismatch in your tracker and still loop over the full max length so length differences do not leak as fast exits.
+- Compare character codes with XOR and accumulate with OR. That avoids branching on each character inside the loop.
+- Two empty strings "" and "" are equal and return true.
+- charCodeAt reads 16-bit UTF-16 code units, so exact matching works for Unicode strings as well as ASCII.
+- verifyToken must guard against non-string runtime inputs and return false safely instead of crashing.
+
+WHERE TO WORK:
+- Edit: src/solution.ts, function timingSafeEqual (and keep verifyToken working).
+- Keep both exported function names and signatures unchanged.
+
+HOW TO APPROACH THIS:
+1. Track length equality in a numeric mismatch flag (0 when equal, non-zero when different).
+2. Find the larger of the two string lengths so the loop runs across every position.
+3. In the loop, read each character code (using 0 if past the end of the shorter string) and fold their XOR into the mismatch flag.
+4. Return true only if the final mismatch flag is still 0.
+
+EDGE CASES TO WATCH:
+- Identical tokens -> true.
+- Same length, differ only at the last character -> false.
+- Different lengths, such as "whsec_test" vs "whsec_test_longer" -> false.
+- Empty strings "" and "" -> true.
+
+FINISH CHECKLIST:
+- timingSafeEqual(a, b) returns true for identical or empty strings and false for any mismatch (tests 1 to 5).
+- verifyToken(expectedToken, providedToken) rejects wrong or non-string tokens and accepts matching ones (tests 4 and 5).
+
+HINTS:
+- Hint 1: Start your mismatch number at 0 if a.length === b.length, or 1 if they differ.
+- Hint 2: Loop up to Math.max(a.length, b.length) and use 0 as the fallback code when an index is past a string's length.
+- Hint 3: Inside the loop, combine the two codes with XOR and fold into mismatch with bitwise OR, then check mismatch === 0 at the end.
+
+---FILE: src/solution.ts---
+export function timingSafeEqual(a: string, b: string): boolean {
+  // TODO: Compare every character without returning early
+  return false;
+}
+
+export function verifyToken(expectedToken: string, providedToken: string): boolean {
+  if (typeof expectedToken !== "string" || typeof providedToken !== "string") {
+    return false;
+  }
+  return timingSafeEqual(expectedToken, providedToken);
+}
+
+---TESTS---
+Input: timingSafeEqual("whsec_test_fake_123", "whsec_test_fake_123")
+Expected: true
+Description: Identical tokens return true
+
+Input: timingSafeEqual("whsec_test_fake_123", "whsec_test_fake_999")
+Expected: false
+Description: Tokens differing at the end return false
+
+Input: timingSafeEqual("whsec_test", "whsec_test_longer")
+Expected: false
+Description: Tokens of different lengths return false
+
+Input: [timingSafeEqual("", ""), verifyToken("whsec_test_fake", "whsec_test_fake"), verifyToken("whsec_test_fake", "wrong")]
+Expected: [true, true, false]
+Description: Empty strings match and verifyToken accepts matching tokens while rejecting wrong ones
+
+Input: [timingSafeEqual("cafe\u0301", "cafe\u0301"), timingSafeEqual("cafe\u0301", "caf\u00e9"), verifyToken("whsec_test_fake", null as unknown as string)]
+Expected: [true, false, false]
+Description: Matching Unicode strings return true, different UTF-16 sequences return false, and non-string tokens fail safely
+
+---REFERENCE---
+export function timingSafeEqual(a: string, b: string): boolean {
+  const lenA = a.length;
+  const lenB = b.length;
+
+  let mismatch = lenA === lenB ? 0 : 1;
+  const compareLen = Math.max(lenA, lenB);
+
+  for (let i = 0; i < compareLen; i++) {
+    const codeA = i < lenA ? a.charCodeAt(i) : 0;
+    const codeB = i < lenB ? b.charCodeAt(i) : 0;
+    mismatch |= codeA ^ codeB;
+  }
+
+  return mismatch === 0;
+}
+
+export function verifyToken(expectedToken: string, providedToken: string): boolean {
+  if (typeof expectedToken !== "string" || typeof providedToken !== "string") {
+    return false;
+  }
+  return timingSafeEqual(expectedToken, providedToken);
+}
