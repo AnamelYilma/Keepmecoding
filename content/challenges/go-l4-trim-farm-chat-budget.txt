@@ -1,0 +1,317 @@
+---METADATA---
+track: 5
+level: 4
+type: Fix Bug
+topic: AI
+title: Fix Chat History Trimming in Go
+summary: A farm advice bot drops its system instructions and leaves broken tool results when trimming long chats. Fix the Go trimmer so it keeps system rules, the newest question, and tool pairs.
+editableLanguage: go
+editableFiles: trimmer.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A farm advice bot answers farmers' questions about crops, soil, and local weather.
+- When a chat grows long, TrimHistory trims old messages to fit the AI model's token limit.
+- Farmers noticed the bot started giving unsafe answers because its top instructions vanished. Worse, the AI API rejected requests because a tool result was sent without the tool call that asked for it.
+- token = a small piece of text the AI model counts.
+- budget = the total number of tokens one request can spend.
+- role = a typed label on each message ("system", "user", "assistant", or "tool") showing who sent it.
+- system message = the instructions at the top telling the bot how to behave.
+- tool call = an assistant message with a ToolCallID that asks an external tool (like a soil checker) to run.
+- tool result = the tool message right after a tool call that returns the tool's output.
+
+GOAL:
+- Fix TrimHistory in trimmer.go so it keeps every system message, keeps the newest user message, and never splits a tool pair when dropping old messages.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: TrimHistory drops system messages when trimming, and can drop an assistant tool call while leaving its tool result behind.
+- Expected: TrimHistory keeps every system message and the newest user message. It drops oldest unpinned units first until the total fits, drops tool pairs together, and returns ErrBudgetTooSmall if pinned messages exceed the budget.
+
+LEARN FIRST:
+- Typed string constants = a custom type on string (like "type Role string") so the compiler catches wrong values.
+    type Status string
+    const (
+        StatusOpen Status = "open"
+        StatusDone Status = "done"
+    )
+    func label(s Status) string {
+        if s == StatusDone {
+            return "finished"
+        }
+        return "active"
+    }
+    fmt.Println(label(StatusDone)) // prints: finished
+- Tracking kept items by index = mark items to drop in a separate bool slice so the caller's slice stays untouched.
+    costs := []int{5, 8, 4}
+    kept := []bool{true, true, true}
+    total := 17
+    for i := 0; i < len(costs) && total > 12; i++ {
+        kept[i] = false
+        total -= costs[i]
+    }
+    fmt.Println(kept[0], total) // prints: false 12
+
+BUSINESS LOGIC:
+- Each message costs MessageOverhead (4) tokens plus counter.Count(msg.Content). Counting overhead per message stops many short messages from slipping past the limit.
+- Always keep system messages (RoleSystem). Dropping them makes the bot ignore its safety rules.
+- Always keep the newest user message (the last RoleUser), even if assistant or tool messages come after it. Dropping it leaves the bot without the farmer's question.
+- Drop the oldest unpinned units first until total tokens <= budget. Farmers care most about their latest questions.
+- Keep remaining messages in their original order. Reordering messages confuses the model.
+- Never split an assistant tool call (RoleAssistant with ToolCallID != "") from its following RoleTool message. GroupUnits in types.go pairs them into one unit so you drop both or keep both.
+- If the pinned messages alone exceed budget, return ErrBudgetTooSmall. Never cut a message in half or send a broken request.
+- Never modify the caller's slice. Another goroutine may still be reading it.
+
+WHERE TO WORK:
+- Edit: trimmer.go, function TrimHistory.
+- Reference: types.go has Role, Message, MessageUnit, TokenCounter, ApproxCounter, MessageOverhead, ErrBudgetTooSmall, and GroupUnits. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Read the drop loop in TrimHistory. Which role is protected right now, and which role is missing?
+2. Look at what TrimHistory loops over. Why can an assistant tool call be dropped while its tool result stays?
+3. Switch TrimHistory to use GroupUnits(messages) so tool pairs and pinned flags are already handled.
+4. Sum tokens per unit, drop unpinned units from index 0 upward until total <= budget, then check if total still exceeds budget.
+
+EDGE CASES TO WATCH:
+- Empty or nil slice with budget >= 0 -> empty slice, 0 tokens, nil error.
+- Total equals budget exactly -> succeeds with nothing dropped.
+- System message + newest user message > budget -> ErrBudgetTooSmall.
+- Two tool pairs in a row -> each pair stays together as its own unit.
+- Nil counter passed to TrimHistory or MessageTokens -> falls back to ApproxCounter{}.
+- Caller's slice -> unchanged after TrimHistory returns.
+
+FINISH CHECKLIST:
+- TrimHistory(messages, budget, counter) keeps RoleSystem and newest RoleUser, dropping oldest unpinned units first (tests 1, 2, 3).
+- Tool pairs are dropped together and never split (tests 2 and 3).
+- Returns ErrBudgetTooSmall when pinned messages exceed budget (test 4).
+- Nil counter fallback, empty slice, and caller slice immutability work (tests 3 and 5).
+
+HINTS:
+- Hint 1: Look at the loop that drops messages in TrimHistory. Only one message is skipped right now, and it is not RoleSystem.
+- Hint 2: Looping over individual messages lets a tool call be dropped without its tool result. types.go already has GroupUnits to group them.
+- Hint 3: Build unit token costs from GroupUnits(messages), drop unpinned units from index 0 upward until total <= budget, then copy kept units into a new slice.
+
+---FILE: types.go (readonly)---
+package main
+
+import "errors"
+
+// Role identifies who sent a message in the chat.
+type Role string
+
+const (
+	RoleSystem    Role = "system"
+	RoleUser      Role = "user"
+	RoleAssistant Role = "assistant"
+	RoleTool      Role = "tool"
+)
+
+// Message is one entry in a farm advice chat.
+type Message struct {
+	Role       Role   `json:"role"`
+	Content    string `json:"content"`
+	ToolCallID string `json:"toolCallId,omitempty"`
+}
+
+// TokenCounter estimates how many tokens a piece of text uses.
+type TokenCounter interface {
+	Count(text string) int
+}
+
+// ApproxCounter estimates 1 token per 4 bytes, rounded up.
+type ApproxCounter struct{}
+
+func (ApproxCounter) Count(text string) int {
+	return (len(text) + 3) / 4
+}
+
+const MessageOverhead = 4
+
+var ErrBudgetTooSmall = errors.New("token budget too small for required messages")
+
+// MessageUnit groups one message, or an assistant tool call with its following tool result.
+type MessageUnit struct {
+	Messages []Message
+	Pinned   bool
+}
+
+// GroupUnits groups linked tool pairs into single units and marks system and newest user units as pinned.
+func GroupUnits(messages []Message) []MessageUnit {
+	lastUserIdx := -1
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == RoleUser {
+			lastUserIdx = i
+			break
+		}
+	}
+
+	units := make([]MessageUnit, 0, len(messages))
+	for i := 0; i < len(messages); i++ {
+		cur := messages[i]
+		isToolPair := cur.Role == RoleAssistant &&
+			cur.ToolCallID != "" &&
+			i+1 < len(messages) &&
+			messages[i+1].Role == RoleTool
+
+		var group []Message
+		if isToolPair {
+			group = []Message{cur, messages[i+1]}
+		} else {
+			group = []Message{cur}
+		}
+
+		pinned := cur.Role == RoleSystem || i == lastUserIdx
+		units = append(units, MessageUnit{Messages: group, Pinned: pinned})
+
+		if isToolPair {
+			i++
+		}
+	}
+	return units
+}
+
+---FILE: trimmer.go---
+package main
+
+// MessageTokens returns the token cost of a single message.
+func MessageTokens(msg Message, counter TokenCounter) int {
+	if counter == nil {
+		counter = ApproxCounter{}
+	}
+	return MessageOverhead + counter.Count(msg.Content)
+}
+
+// TrimHistory drops the oldest non-required messages so total tokens fit within budget.
+func TrimHistory(messages []Message, budget int, counter TokenCounter) ([]Message, int, error) {
+	if budget < 0 {
+		return nil, 0, ErrBudgetTooSmall
+	}
+	if len(messages) == 0 {
+		return []Message{}, 0, nil
+	}
+	if counter == nil {
+		counter = ApproxCounter{}
+	}
+
+	lastUserIdx := -1
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == RoleUser {
+			lastUserIdx = i
+			break
+		}
+	}
+
+	costs := make([]int, len(messages))
+	total := 0
+	for i, m := range messages {
+		costs[i] = MessageTokens(m, counter)
+		total += costs[i]
+	}
+
+	kept := make([]bool, len(messages))
+	for i := range kept {
+		kept[i] = true
+	}
+
+	for i := 0; i < len(messages) && total > budget; i++ {
+		if i == lastUserIdx {
+			continue
+		}
+		kept[i] = false
+		total -= costs[i]
+	}
+
+	if total > budget {
+		return nil, 0, ErrBudgetTooSmall
+	}
+
+	out := make([]Message, 0, len(messages))
+	for i, m := range messages {
+		if kept[i] {
+			out = append(out, m)
+		}
+	}
+	return out, total, nil
+}
+
+---TESTS---
+Input: func() any { msgs := []Message{{Role: RoleSystem, Content: "Give safe farm advice."}, {Role: RoleUser, Content: "Rain today?"}, {Role: RoleAssistant, Content: "Light showers."}, {Role: RoleUser, Content: "Soil dry?"}, {Role: RoleAssistant, Content: "Check top inch."}, {Role: RoleUser, Content: "Plant corn?"}}; out, tok, err := TrimHistory(msgs, 32, ApproxCounter{}); return []any{out, tok, err == nil} }()
+Expected: [[{"role": "system", "content": "Give safe farm advice."}, {"role": "user", "content": "Soil dry?"}, {"role": "assistant", "content": "Check top inch."}, {"role": "user", "content": "Plant corn?"}], 32, true]
+Description: Drops oldest unpinned messages first while keeping newer turns, system, and newest user at exact budget
+
+Input: func() any { msgs := []Message{{Role: RoleSystem, Content: "Safe."}, {Role: RoleAssistant, Content: "soil(ph)", ToolCallID: "c1"}, {Role: RoleTool, ToolCallID: "c1", Content: "6.5"}, {Role: RoleUser, Content: "Good for wheat?"}}; out, tok, err := TrimHistory(msgs, 19, ApproxCounter{}); return []any{out, tok, err == nil} }()
+Expected: [[{"role": "system", "content": "Safe."}, {"role": "user", "content": "Good for wheat?"}], 14, true]
+Description: Drops an assistant tool call and its tool result together without leaving an orphaned tool message
+
+Input: func() any { msgs := []Message{{Role: RoleUser, Content: "Check pH"}, {Role: RoleAssistant, Content: "ph()", ToolCallID: "c1"}, {Role: RoleTool, ToolCallID: "c1", Content: "6.5"}, {Role: RoleAssistant, Content: "rain()", ToolCallID: "c2"}, {Role: RoleTool, ToolCallID: "c2", Content: "0mm"}, {Role: RoleUser, Content: "Plant now?"}}; out, tok, err := TrimHistory(msgs, 24, nil); return []any{MessageTokens(msgs[0], nil), len(out), out[0].ToolCallID, tok, err == nil} }()
+Expected: [6, 3, "c2", 18, true]
+Description: Handles nil counter, no system message, and two tool pairs in a row by dropping only the older pair
+
+Input: func() any { msgs := []Message{{Role: RoleSystem, Content: "Give very detailed and careful crop guidance."}, {Role: RoleUser, Content: "How much water does winter wheat need?"}}; _, _, err := TrimHistory(msgs, 20, ApproxCounter{}); return err == ErrBudgetTooSmall }()
+Expected: true
+Description: Returns ErrBudgetTooSmall when system plus newest user alone exceed the budget
+
+Input: func() any { in := []Message{{Role: RoleSystem, Content: "Hi"}, {Role: RoleUser, Content: "Old"}, {Role: RoleUser, Content: "New"}}; emptyOut, emptyTok, emptyErr := TrimHistory(nil, 10, ApproxCounter{}); out, _, err := TrimHistory(in, 12, ApproxCounter{}); same := len(in) == 3 && in[0].Content == "Hi" && in[1].Content == "Old" && in[2].Content == "New"; return []any{len(emptyOut), emptyTok, emptyErr == nil, same, len(out), err == nil} }()
+Expected: [0, 0, true, true, 2, true]
+Description: Empty slice returns zero tokens and caller slice is never modified
+
+---REFERENCE---
+package main
+
+// MessageTokens returns the token cost of a single message.
+func MessageTokens(msg Message, counter TokenCounter) int {
+	if counter == nil {
+		counter = ApproxCounter{}
+	}
+	return MessageOverhead + counter.Count(msg.Content)
+}
+
+// TrimHistory drops the oldest non-required units so total tokens fit within budget.
+func TrimHistory(messages []Message, budget int, counter TokenCounter) ([]Message, int, error) {
+	if budget < 0 {
+		return nil, 0, ErrBudgetTooSmall
+	}
+	if len(messages) == 0 {
+		return []Message{}, 0, nil
+	}
+	if counter == nil {
+		counter = ApproxCounter{}
+	}
+
+	units := GroupUnits(messages)
+	unitTokens := make([]int, len(units))
+	total := 0
+	for i, u := range units {
+		for _, m := range u.Messages {
+			unitTokens[i] += MessageTokens(m, counter)
+		}
+		total += unitTokens[i]
+	}
+
+	kept := make([]bool, len(units))
+	for i := range kept {
+		kept[i] = true
+	}
+
+	for i := 0; i < len(units) && total > budget; i++ {
+		if units[i].Pinned {
+			continue
+		}
+		kept[i] = false
+		total -= unitTokens[i]
+	}
+
+	if total > budget {
+		return nil, 0, ErrBudgetTooSmall
+	}
+
+	out := make([]Message, 0, len(messages))
+	for i, u := range units {
+		if kept[i] {
+			out = append(out, u.Messages...)
+		}
+	}
+	return out, total, nil
+}
