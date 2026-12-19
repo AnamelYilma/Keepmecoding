@@ -1,0 +1,96 @@
+---METADATA---
+track: 7
+level: 1
+type: Build Logic
+topic: Security
+title: Clean Product Titles into URL Slugs
+summary: Turn messy product titles into clean, safe web addresses by removing punctuation, lowercasing letters, and joining words with single hyphens.
+editableLanguage: typescript
+editableFiles: src/solution.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- An online shop turns each product title into a web address, like /items/blue-cotton-shirt.
+- Sellers type titles with uppercase letters, quotes, question marks, and extra spaces. If those stay in the link, the web address breaks or looks messy when shared.
+- URL slug = the short, lowercase part at the end of a web address that names the page.
+- sanitize = remove unsafe or unwanted characters from user input before using it.
+
+GOAL:
+- Write slugify. It turns any raw product title into a clean, lowercase, hyphen-joined URL slug.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: slugify returns the raw text unchanged, leaving uppercase letters, spaces, and punctuation in place.
+- Expected: it returns a lowercase string with punctuation removed, spaces and underscores turned into single hyphens, and no leading or trailing hyphens.
+
+LEARN FIRST:
+- Regex replace = find every match of a pattern in a string and swap it for new text.
+    const raw = "  Order #42!!  ";
+    const clean = raw.trim().toLowerCase().replace(/[^a-z0-9\s]/g, "");
+    console.log(clean); // prints: order 42
+- Boundary trim with regex = remove unwanted characters only from the start (^) or end ($) of a string.
+    const code = "--vip-pass--";
+    console.log(code.replace(/^-+|-+$/g, "")); // prints: vip-pass
+
+BUSINESS LOGIC:
+- Keep only lowercase letters, digits, and single hyphens between words. Web addresses break or behave poorly when they contain spaces, quotes, or punctuation.
+- Collapse multiple spaces or underscores into one hyphen, so "clean   code" becomes "clean-code" instead of "clean---code".
+- Strip hyphens from the very start and end. A link like "/items/-shirt-" looks broken to shoppers.
+- If nothing is left after cleaning (like "!!!" or ""), return an empty string so the caller knows no valid slug could be built.
+
+WHERE TO WORK:
+- Edit: src/solution.ts, function slugify.
+- Reference: None. Everything is in this single file.
+
+HOW TO APPROACH THIS:
+1. Normalize case and outer whitespace first so every later check only deals with lowercase text.
+2. Decide which characters are safe to keep, and drop everything else.
+3. Turn word separators (spaces and underscores) into single hyphens.
+4. Check the start and end of the result for leftover hyphens.
+
+EDGE CASES TO WATCH:
+- Multiple spaces: "   Clean   Code   " -> "clean-code".
+- Leading or trailing symbols: "---Keep_Coding---" -> "keep-coding".
+- Punctuation inside words: "What's New in 2026!?" -> "whats-new-in-2026".
+- Only punctuation: "!!!" -> "".
+- Empty input: "" -> "".
+
+FINISH CHECKLIST:
+- slugify(text) returns a lowercase hyphenated slug for normal titles (test 1).
+- It strips punctuation, collapses spaces and underscores, and removes boundary hyphens (tests 2 and 3).
+
+HINTS:
+- Hint 1: Start by calling toLowerCase() and trim() on text before cleaning characters.
+- Hint 2: In a regex character class like [^a-z0-9\s_-], the leading ^ means "anything NOT in this list".
+- Hint 3: Work in four small steps: normalize case and outer spaces, strip unsafe characters, collapse separators into "-", then strip edge hyphens.
+
+---FILE: src/solution.ts---
+export function slugify(text: string): string {
+  // TODO: Lowercase, remove unsafe characters, collapse spaces/underscores to hyphens, and trim edge hyphens.
+  return text;
+}
+
+---TESTS---
+Input: slugify("Hello World")
+Expected: "hello-world"
+Description: Simple two-word title becomes a lowercase hyphenated slug
+
+Input: slugify("What's New in 2026!?")
+Expected: "whats-new-in-2026"
+Description: Punctuation and question or exclamation marks are removed
+
+Input: [slugify("   Clean   Code   "), slugify("---Keep_Coding---"), slugify("!!!"), slugify("")]
+Expected: ["clean-code", "keep-coding", "", ""]
+Description: Extra spaces, underscores, boundary hyphens, punctuation-only, and empty input are cleaned
+
+---REFERENCE---
+export function slugify(text: string): string {
+  return text
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9\s_-]/g, '')
+    .replace(/[\s_]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
