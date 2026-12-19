@@ -1,0 +1,284 @@
+---METADATA---
+track: 7
+level: 5
+type: Fix Bug
+topic: Webhooks
+title: Fix Webhook Signature and Time Check
+summary: A school fees portal fails to verify real mobile money payment alerts and lets far-future timestamps slip through. Fix the Go webhook check so only fresh, properly signed requests pass.
+editableLanguage: go
+editableFiles: webhook.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A school fees portal gets payment alerts from a mobile money provider. When a parent pays, the provider calls the school server URL to mark the invoice paid.
+- Right now, real payment alerts are rejected, and requests stamped hours in the future slip past the time check. Parents pay twice or wait days for their receipt.
+- webhook = an HTTP call a partner server sends to your server when an event happens.
+- shared secret = a private key string known only to your server and the payment partner.
+- HMAC-SHA256 = a keyed hash made from a shared secret and message bytes, proving the sender knows the secret.
+- hex = a text format that writes each byte as two characters from 0-9 and a-f.
+- replay attack = sending a captured valid request again later to trigger the same action twice.
+- constant-time compare = checking two byte slices in the same time no matter where they differ, so attackers cannot guess a signature byte by byte.
+
+GOAL:
+- Fix VerifyWebhook and withinTolerance in webhook.go.
+- The code answers one question: did our payment partner really send these exact bytes within the allowed time window?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: VerifyWebhook hashes only the body bytes without the timestamp, so real alerts fail. Also, withinTolerance only rejects old timestamps and lets far-future timestamps pass.
+- Expected: withinTolerance rejects timestamps too far in the past or future. VerifyWebhook hashes "<timestamp>.<body>" and compares the tag bytes in constant time.
+
+LEARN FIRST:
+- hmac.New and hmac.Equal = build an HMAC-SHA256 tag over bytes and compare two tags in constant time.
+    mac := hmac.New(sha256.New, []byte("test_key"))
+    mac.Write([]byte("100.hello"))
+    tag := mac.Sum(nil)
+    got, _ := hex.DecodeString(hex.EncodeToString(tag))
+    fmt.Println(hmac.Equal(got, tag)) // prints: true
+- Two-sided time window = now.Sub(t) is positive when t is in the past and negative when t is in the future.
+    now := time.Unix(1000, 0).UTC()
+    future := time.Unix(1500, 0).UTC()
+    diff := now.Sub(future)
+    fmt.Println(diff > 60*time.Second, diff < -60*time.Second) // prints: false true
+
+BUSINESS LOGIC:
+- Parse the signature header "t=<unix>,v1=<hex>" first. A missing or broken part returns ErrBadHeader, because you cannot trust a malformed header.
+- Check the timestamp against now in both directions. Any request older or newer than tolerance returns ErrExpiredTimestamp to stop replay attacks.
+- Recompute the HMAC-SHA256 over "<timestamp>." followed by the exact rawBody bytes. Signing the timestamp together with the body stops an attacker from reusing an old body signature with a new timestamp.
+- Compare the decoded v1 bytes and the computed tag bytes using hmac.Equal. A normal == check can leak how many leading bytes matched through tiny timing differences.
+
+WHERE TO WORK:
+- Edit: webhook.go, functions withinTolerance and VerifyWebhook.
+- Reference: types.go has the sentinel errors and test helpers (at, signWebhook, errIs). Do not change it.
+
+HOW TO APPROACH THIS:
+1. Read VerifyWebhook and parseSignatureHeader to see what values are already extracted from the header.
+2. Check withinTolerance first: ask what sign now.Sub(tsTime) has when tsTime is after now.
+3. Look at what bytes VerifyWebhook feeds into hmac.New, and compare that to the "<timestamp>.<body>" rule.
+4. Confirm the tag check uses hmac.Equal on the decoded byte slices.
+
+EDGE CASES TO WATCH:
+- Timestamp equal to now minus tolerance or now plus tolerance -> allowed (returns nil).
+- Timestamp 1 second past tolerance in the past or future -> ErrExpiredTimestamp.
+- Valid signature for body A, sent with tampered body B -> ErrBadSignature.
+- Valid signature for timestamp A, sent with timestamp B -> ErrBadSignature.
+- Empty body signed with a valid timestamp -> allowed (returns nil).
+- Missing t= or v1=, duplicate t=, non-numeric t=, or invalid hex in v1= -> ErrBadHeader.
+- Uppercase hex in v1=, or v1= before t= -> still valid once parsed and decoded.
+
+FINISH CHECKLIST:
+- VerifyWebhook returns nil for a fresh, validly signed webhook (tests 1 and 3).
+- VerifyWebhook returns ErrBadSignature when the body or signature is tampered (test 2).
+- VerifyWebhook returns ErrExpiredTimestamp when the timestamp is outside tolerance in either direction (tests 3 and 4).
+- VerifyWebhook returns ErrBadHeader when the header is missing or malformed (test 5).
+
+HINTS:
+- Hint 1: Look at withinTolerance first. Test in your head what now.Sub(tsTime) returns when tsTime is 10 minutes after now.
+- Hint 2: In VerifyWebhook, compare what is written to the HMAC against the rule that both the timestamp and body must be signed together.
+- Hint 3: Fix the two-sided time check in withinTolerance, then feed the timestamp, a dot, and the raw body into the HMAC in order before comparing tags.
+
+---FILE: types.go (readonly)---
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"time"
+)
+
+var (
+	// ErrBadHeader means the signature header is missing t= or v1=, or has invalid values.
+	ErrBadHeader = errors.New("bad signature header")
+	// ErrBadSignature means the computed HMAC does not match the v1 signature.
+	ErrBadSignature = errors.New("invalid signature")
+	// ErrExpiredTimestamp means the header timestamp is outside the allowed time window.
+	ErrExpiredTimestamp = errors.New("timestamp outside tolerance")
+)
+
+// at builds a fixed UTC time from a Unix timestamp in seconds.
+func at(unixSec int64) time.Time {
+	return time.Unix(unixSec, 0).UTC()
+}
+
+// signWebhook builds a valid t=<ts>,v1=<hex> header for tests.
+func signWebhook(secret string, ts int64, body []byte) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(fmt.Sprintf("%d.", ts)))
+	mac.Write(body)
+	return fmt.Sprintf("t=%d,v1=%s", ts, hex.EncodeToString(mac.Sum(nil)))
+}
+
+// mins builds a time.Duration in minutes for tests.
+func mins(m int) time.Duration {
+	return time.Duration(m) * time.Minute
+}
+
+// errIs reports whether err matches target using errors.Is.
+func errIs(err, target error) bool {
+	return errors.Is(err, target)
+}
+
+---FILE: webhook.go---
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// parseSignatureHeader extracts the Unix timestamp and decoded v1 signature bytes.
+func parseSignatureHeader(header string) (int64, []byte, error) {
+	var tsRaw, sigHex string
+	for _, part := range strings.Split(header, ",") {
+		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		switch k {
+		case "t":
+			if tsRaw != "" {
+				return 0, nil, ErrBadHeader
+			}
+			tsRaw = v
+		case "v1":
+			sigHex = v
+		}
+	}
+	if tsRaw == "" || sigHex == "" {
+		return 0, nil, ErrBadHeader
+	}
+	ts, err := strconv.ParseInt(tsRaw, 10, 64)
+	if err != nil {
+		return 0, nil, ErrBadHeader
+	}
+	sig, err := hex.DecodeString(sigHex)
+	if err != nil || len(sig) == 0 {
+		return 0, nil, ErrBadHeader
+	}
+	return ts, sig, nil
+}
+
+// withinTolerance reports whether tsTime is within tolerance of now.
+func withinTolerance(tsTime, now time.Time, tolerance time.Duration) bool {
+	return now.Sub(tsTime) <= tolerance
+}
+
+// VerifyWebhook checks the signature header, timestamp window, and HMAC-SHA256 tag.
+func VerifyWebhook(secret string, header string, rawBody []byte, now time.Time, tolerance time.Duration) error {
+	ts, sig, err := parseSignatureHeader(header)
+	if err != nil {
+		return err
+	}
+	if !withinTolerance(time.Unix(ts, 0).UTC(), now, tolerance) {
+		return ErrExpiredTimestamp
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(rawBody)
+	if !hmac.Equal(sig, mac.Sum(nil)) {
+		return ErrBadSignature
+	}
+	return nil
+}
+
+---TESTS---
+Input: func() any { body := []byte(`{"invoice":"INV-101","amount":5000}`); hdr := signWebhook("whsec_test_fake_123", 1700000000, body); err := VerifyWebhook("whsec_test_fake_123", hdr, body, at(1700000060), mins(5)); return err == nil }()
+Expected: true
+Description: Valid webhook signed within the 5-minute window passes verification
+
+Input: func() any { body := []byte(`{"invoice":"INV-101","amount":5000}`); tampered := []byte(`{"invoice":"INV-101","amount":500}`); hdr := signWebhook("whsec_test_fake_123", 1700000000, body); err := VerifyWebhook("whsec_test_fake_123", hdr, tampered, at(1700000060), mins(5)); return errIs(err, ErrBadSignature) }()
+Expected: true
+Description: Tampered raw body bytes are rejected with ErrBadSignature
+
+Input: func() any { body := []byte(`{"invoice":"INV-102","amount":2500}`); hdr := signWebhook("whsec_test_fake_123", 1700000000, body); okExact := VerifyWebhook("whsec_test_fake_123", hdr, body, at(1700000300), mins(5)) == nil; tooOld := errIs(VerifyWebhook("whsec_test_fake_123", hdr, body, at(1700000301), mins(5)), ErrExpiredTimestamp); return []any{okExact, tooOld} }()
+Expected: [true, true]
+Description: Exact 5-minute boundary passes while 1 second past tolerance fails with ErrExpiredTimestamp
+
+Input: func() any { body := []byte(`{"invoice":"INV-103","amount":8000}`); hdr := signWebhook("whsec_test_fake_123", 1700000300, body); okExact := VerifyWebhook("whsec_test_fake_123", hdr, body, at(1700000000), mins(5)) == nil; tooFar := errIs(VerifyWebhook("whsec_test_fake_123", signWebhook("whsec_test_fake_123", 1700000301, body), body, at(1700000000), mins(5)), ErrExpiredTimestamp); return []any{okExact, tooFar} }()
+Expected: [true, true]
+Description: Exact 5-minute future boundary passes while 1 second past tolerance fails with ErrExpiredTimestamp
+
+Input: func() any { body := []byte(`{"invoice":"INV-104","amount":1000}`); missV1 := errIs(VerifyWebhook("whsec_test_fake_123", "t=1700000000", body, at(1700000000), mins(5)), ErrBadHeader); dupT := errIs(VerifyWebhook("whsec_test_fake_123", "t=1700000000,t=1700000001,v1=deadbeef", body, at(1700000000), mins(5)), ErrBadHeader); badHex := errIs(VerifyWebhook("whsec_test_fake_123", "t=1700000000,v1=zzzz", body, at(1700000000), mins(5)), ErrBadHeader); badTs := errIs(VerifyWebhook("whsec_test_fake_123", "t=abc,v1=deadbeef", body, at(1700000000), mins(5)), ErrBadHeader); return []any{missV1, dupT, badHex, badTs} }()
+Expected: [true, true, true, true]
+Description: Missing parts, duplicate timestamp, invalid hex, and non-numeric timestamp all return ErrBadHeader
+
+---REFERENCE---
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// parseSignatureHeader extracts the Unix timestamp and decoded v1 signature bytes.
+func parseSignatureHeader(header string) (int64, []byte, error) {
+	var tsRaw, sigHex string
+	for _, part := range strings.Split(header, ",") {
+		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		switch k {
+		case "t":
+			if tsRaw != "" {
+				return 0, nil, ErrBadHeader
+			}
+			tsRaw = v
+		case "v1":
+			sigHex = v
+		}
+	}
+	if tsRaw == "" || sigHex == "" {
+		return 0, nil, ErrBadHeader
+	}
+	ts, err := strconv.ParseInt(tsRaw, 10, 64)
+	if err != nil {
+		return 0, nil, ErrBadHeader
+	}
+	sig, err := hex.DecodeString(sigHex)
+	if err != nil || len(sig) == 0 {
+		return 0, nil, ErrBadHeader
+	}
+	return ts, sig, nil
+}
+
+// withinTolerance reports whether tsTime is within tolerance of now.
+func withinTolerance(tsTime, now time.Time, tolerance time.Duration) bool {
+	diff := now.Sub(tsTime)
+	return diff <= tolerance && diff >= -tolerance
+}
+
+// VerifyWebhook checks the signature header, timestamp window, and HMAC-SHA256 tag.
+func VerifyWebhook(secret string, header string, rawBody []byte, now time.Time, tolerance time.Duration) error {
+	ts, sig, err := parseSignatureHeader(header)
+	if err != nil {
+		return err
+	}
+	if !withinTolerance(time.Unix(ts, 0).UTC(), now, tolerance) {
+		return ErrExpiredTimestamp
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(strconv.FormatInt(ts, 10)))
+	mac.Write([]byte("."))
+	mac.Write(rawBody)
+	if !hmac.Equal(sig, mac.Sum(nil)) {
+		return ErrBadSignature
+	}
+	return nil
+}
