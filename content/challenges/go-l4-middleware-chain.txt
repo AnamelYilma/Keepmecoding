@@ -1,0 +1,325 @@
+---METADATA---
+track: 6
+level: 4
+type: Fix Bug
+topic: HTTP & API
+title: Fix the Go Middleware Chain
+summary: A shop server runs a few safety steps before it shows a customer's orders. The steps run in the wrong order, strangers can still see orders, and one crash breaks the request. Fix all three.
+editableLanguage: go
+editableFiles: middleware.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- An online shop has a Go server. The page GET /orders shows the orders of the logged-in customer.
+- Last week a tester sent a wrong token. The server said "unauthorized", then printed the order list anyway.
+- The same week, one database timeout crashed a request and nothing caught it.
+- handler = the code that answers one request. In Go it is an http.Handler.
+- middleware = a function that wraps a handler in a new handler that does extra work around it. Its type is func(http.Handler) http.Handler.
+- token = a secret string the app sends to prove who the customer is. It comes in the header "Authorization: Bearer <token>".
+- panic = a Go crash. It climbs up through the callers until something recovers it.
+- 401 = HTTP status "you are not logged in". 500 = HTTP status "the server broke".
+
+GOAL:
+- Fix Chain, RequireAuth and Recover in middleware.go.
+- Each one answers a question. Chain: which layer runs first? RequireAuth: may this person go in? Recover: what if the handler crashes?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Chain runs the layers back to front. The last middleware in the list runs first.
+- Current: RequireAuth writes 401 for a bad token, but still runs the handler after it.
+- Current: Recover never catches anything. A panic in the handler escapes.
+- Expected: mws[0] is the outer layer. It starts first and ends last.
+- Expected: RequireAuth only accepts "Authorization: Bearer <token>" with a known token. Otherwise it answers 401 "unauthorized" and stops.
+- Expected: Recover answers 500 "internal error" and logs "panic: <value>". The customer never sees the panic text.
+
+LEARN FIRST:
+- Wrapping order = if you wrap a gift box in paper A and then in paper B, B is the outside layer. You open B first.
+    package main
+
+    import "fmt"
+
+    func wrap(name string, inner func()) func() {
+        return func() {
+            fmt.Print(name, "> ")
+            inner()
+            fmt.Print("<", name, " ")
+        }
+    }
+
+    func main() {
+        f := func() { fmt.Print("gift ") }
+        f = wrap("A", f)
+        f = wrap("B", f)
+        f() // prints: B> A> gift <A <B
+    }
+- defer + recover = recover only stops a panic when it is called inside a deferred function. Called anywhere else, it returns nil and does nothing.
+- A deferred function runs when the outer function ends, even when it ends because of a panic.
+    package main
+
+    import "fmt"
+
+    func safeDivide(a, b int) (result int, ok bool) {
+        defer func() {
+            if r := recover(); r != nil {
+                ok = false
+            }
+        }()
+        return a / b, true
+    }
+
+    func main() {
+        fmt.Println(safeDivide(6, 2)) // prints: 3 true
+        fmt.Println(safeDivide(6, 0)) // prints: 0 false
+    }
+
+BUSINESS LOGIC:
+- mws[0] must be the outer layer. The team lists Recover first on purpose, so it can catch a panic from any layer after it.
+- After RequireAuth writes 401, nothing else may run. Writing an error does not stop a Go function. Only leaving the function does.
+- The header must start with "Bearer ". A known token without that word is still a wrong request. The prefix check in the starter is already right.
+- A known token puts the user name into the request context. ordersHandler reads it with UserFrom to load the right customer.
+- Recover writes only "internal error" to the customer. The panic text can hold a server address or a password, so it goes only to the log.
+
+WHERE TO WORK:
+- Edit: middleware.go, functions Chain, RequireAuth, Recover.
+- Reference: helpers.go has the Middleware type, WithUser and UserFrom, the Logging middleware, the two handlers, and the call, trace and testLogger test helpers. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Start with Chain. Draw two layers on paper and follow your loop. Which layer ends up outside?
+2. In RequireAuth, read each line after the 401 and ask: does this line still run? Should it?
+3. In Recover, ask: at which moment does a panic happen? Is recover called at that moment, or before it?
+
+EDGE CASES TO WATCH:
+- Chain(h, trace("first"), trace("second")) -> first in, second in, second out, first out.
+- Header "Bearer tok_ana" with tok_ana known -> 200 "orders for ana".
+- Header "tok_ana" (no Bearer) -> 401. The handler does not run.
+- Empty header -> 401 "unauthorized" and nothing else in the body.
+- Handler panics -> 500 "internal error". Log line is "panic: db timeout at 10.0.0.5".
+- Full stack with a wrong token -> 401, and Logging still writes "GET /orders 401".
+
+FINISH CHECKLIST:
+- Chain(h, mws...) returns a handler where mws[0] is the outer layer (tests 1, 5).
+- RequireAuth(tokens) returns a middleware that stops with 401 or passes the user on in the context (tests 2, 3, 5).
+- Recover(logger) returns a middleware that turns a panic into a 500 and logs it (test 4).
+
+HINTS:
+- Hint 1: Run Chain in your head with two middlewares. After the first loop step, h is "A around handler". After the second, what is around what?
+- Hint 2: http.Error writes a response, but the Go function keeps going. In Recover, recover runs before next.ServeHTTP, when nothing has crashed yet.
+- Hint 3: The item you wrap last becomes the outside layer, so plan your loop order around that. In Recover, set up the safety net first, then call the next handler.
+
+---FILE: helpers.go (readonly)---
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+)
+
+// Middleware wraps a handler and returns a new handler.
+type Middleware func(http.Handler) http.Handler
+
+type userKey struct{}
+
+// WithUser stores the user name in the request context.
+func WithUser(ctx context.Context, user string) context.Context {
+	return context.WithValue(ctx, userKey{}, user)
+}
+
+// UserFrom reads the user name that RequireAuth stored.
+func UserFrom(ctx context.Context) string {
+	user, _ := ctx.Value(userKey{}).(string)
+	return user
+}
+
+// Logging writes one line per request: method, path and final status.
+func Logging(logger *log.Logger) Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+			next.ServeHTTP(sw, r)
+			logger.Printf("%s %s %d", r.Method, r.URL.Path, sw.status)
+		})
+	}
+}
+
+// statusWriter remembers the status code so Logging can print it.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusWriter) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
+}
+
+// ordersHandler is the real endpoint. It must only run for a logged-in customer.
+var ordersHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintf(w, "orders for %s", UserFrom(r.Context()))
+})
+
+// panicHandler crashes like a handler hit by a database timeout.
+var panicHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	panic("db timeout at 10.0.0.5")
+})
+
+// Result is what a test sees after one request.
+type Result struct {
+	Status int    `json:"status"`
+	Body   string `json:"body"`
+}
+
+// call sends GET /orders with the given Authorization header through h.
+func call(h http.Handler, authorization string) Result {
+	req := httptest.NewRequest(http.MethodGet, "/orders", nil)
+	if authorization != "" {
+		req.Header.Set("Authorization", authorization)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return Result{Status: rec.Code, Body: strings.TrimSpace(rec.Body.String())}
+}
+
+// trace records when a middleware enters and leaves, to show the order.
+func trace(name string, steps *[]string) Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			*steps = append(*steps, name+" in")
+			next.ServeHTTP(w, r)
+			*steps = append(*steps, name+" out")
+		})
+	}
+}
+
+// testLogger returns a logger and a function that reads the logged lines.
+func testLogger() (*log.Logger, func() []string) {
+	buf := &bytes.Buffer{}
+	lines := func() []string {
+		text := strings.TrimSpace(buf.String())
+		if text == "" {
+			return []string{}
+		}
+		return strings.Split(text, "\n")
+	}
+	return log.New(buf, "", 0), lines
+}
+
+---FILE: middleware.go---
+package main
+
+import (
+	"log"
+	"net/http"
+	"strings"
+)
+
+// Chain wraps h with mws. mws[0] is the outer layer: it starts first and ends last.
+func Chain(h http.Handler, mws ...Middleware) http.Handler {
+	for _, mw := range mws {
+		h = mw(h)
+	}
+	return h
+}
+
+// RequireAuth only lets a request through with "Authorization: Bearer <token>"
+// for a known token. It stores the user name in the request context.
+func RequireAuth(tokens map[string]string) Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			token, hasBearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			user, known := tokens[token]
+			if !hasBearer || !known {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+			}
+			next.ServeHTTP(w, r.WithContext(WithUser(r.Context(), user)))
+		})
+	}
+}
+
+// Recover turns a panic in a later layer into a 500 and logs the panic value.
+func Recover(logger *log.Logger) Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if v := recover(); v != nil {
+				logger.Printf("panic: %v", v)
+				http.Error(w, "internal error", http.StatusInternalServerError)
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+---TESTS---
+Input: func() any { var steps []string; call(Chain(ordersHandler, trace("first", &steps), trace("second", &steps)), ""); return steps }()
+Expected: ["first in", "second in", "second out", "first out"]
+Description: mws[0] is the outer layer, so it starts first and ends last
+
+Input: call(Chain(ordersHandler, RequireAuth(map[string]string{"tok_ana": "ana"})), "Bearer tok_ana")
+Expected: {"status": 200, "body": "orders for ana"}
+Description: A known Bearer token reaches the handler and the handler sees the user name
+
+Input: func() any { h := Chain(ordersHandler, RequireAuth(map[string]string{"tok_ana": "ana"})); return []any{call(h, ""), call(h, "tok_ana")} }()
+Expected: [{"status": 401, "body": "unauthorized"}, {"status": 401, "body": "unauthorized"}]
+Description: An empty header or a token without Bearer gets 401 and the handler never writes to the body
+
+Input: func() any { logger, lines := testLogger(); r := call(Chain(panicHandler, Recover(logger)), ""); return []any{r, lines()} }()
+Expected: [{"status": 500, "body": "internal error"}, ["panic: db timeout at 10.0.0.5"]]
+Description: A panic becomes a plain 500 and the panic text goes only to the log
+
+Input: func() any { logger, lines := testLogger(); h := Chain(ordersHandler, Recover(logger), Logging(logger), RequireAuth(map[string]string{"tok_ana": "ana"})); return []any{call(h, "Bearer nope"), lines()} }()
+Expected: [{"status": 401, "body": "unauthorized"}, ["GET /orders 401"]]
+Description: The full stack in the listed order logs the 401 for an unknown token and stops before the handler
+
+---REFERENCE---
+package main
+
+import (
+	"log"
+	"net/http"
+	"strings"
+)
+
+// Chain wraps h with mws. mws[0] is the outer layer: it starts first and ends last.
+func Chain(h http.Handler, mws ...Middleware) http.Handler {
+	for i := len(mws) - 1; i >= 0; i-- {
+		h = mws[i](h)
+	}
+	return h
+}
+
+// RequireAuth only lets a request through with "Authorization: Bearer <token>"
+// for a known token. It stores the user name in the request context.
+func RequireAuth(tokens map[string]string) Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			token, hasBearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			user, known := tokens[token]
+			if !hasBearer || !known {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(WithUser(r.Context(), user)))
+		})
+	}
+}
+
+// Recover turns a panic in a later layer into a 500 and logs the panic value.
+func Recover(logger *log.Logger) Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer func() {
+				if v := recover(); v != nil {
+					logger.Printf("panic: %v", v)
+					http.Error(w, "internal error", http.StatusInternalServerError)
+				}
+			}()
+			next.ServeHTTP(w, r)
+		})
+	}
+}
