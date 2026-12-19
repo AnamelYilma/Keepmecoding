@@ -95,9 +95,11 @@ assert(promptCardContent.includes('Configure Practice Prompt'), 'MasterPromptCar
 assert(!promptCardContent.includes('Select your focus track and difficulty level'), 'MasterPromptCard removed useless filler subtext');
 assert(!promptCardContent.includes('Skip to Paste'), 'MasterPromptCard removed useless Skip to Paste button');
 
-// Verify multi-file open tabs, read-only separation, and cross-file symbol outline
+// Verify duplicate top tabs and read-only banner are removed, compact read-only badge remains, and sidebar controls work
 const codeEditorContent = fs.readFileSync(path.join(projectRoot, 'src/components/workspace/CodeEditor.tsx'), 'utf8');
-assert(codeEditorContent.includes('aria-label="Open workspace files"'), 'CodeEditor renders open file tabs for all files');
+assert(!codeEditorContent.includes('aria-label="Open workspace files"'), 'CodeEditor removes duplicate top open file tabs bar');
+assert(!codeEditorContent.includes('role="status"'), 'CodeEditor removes full-width read-only status banner');
+assert(codeEditorContent.includes('Read-only'), 'CodeEditor keeps compact Read-only indicator in file header');
 assert(codeEditorContent.includes('readOnly={!file.isEditable}'), 'CodeEditor enforces readOnly on non-editable files');
 assert(codeEditorContent.includes('editable={file.isEditable}'), 'CodeEditor allows editing only editable files');
 assert(codeEditorContent.includes('key={file.path}'), 'CodeEditor isolates CodeMirror state per file path');
@@ -107,10 +109,15 @@ assert(fileListContent.includes('Editable (') && fileListContent.includes('Read-
 assert(fileListContent.includes('onClick={() => onSelectFile(file.path)}'), 'FileList allows opening every file including read-only files');
 
 const symbolOutlineContent = fs.readFileSync(path.join(projectRoot, 'src/components/workspace/SymbolOutline.tsx'), 'utf8');
-assert(symbolOutlineContent.includes('onSelectSymbol?.(sym.lineNumber, group.path)'), 'SymbolOutline passes file path when jumping to symbol');
+assert(symbolOutlineContent.includes('onSelectSymbol?.(sym.lineNumber, filePath)'), 'SymbolOutline passes active file path when jumping to symbol');
+assert(!symbolOutlineContent.includes('sourceFiles'), 'SymbolOutline shows symbols for the active open file only');
+assert(symbolOutlineContent.includes('aria-expanded={isOpen}'), 'SymbolOutline header is toggleable with aria-expanded');
 
 const workspaceLayoutContent = fs.readFileSync(path.join(projectRoot, 'src/components/workspace/WorkspaceLayout.tsx'), 'utf8');
-assert(workspaceLayoutContent.includes('files={files}') && workspaceLayoutContent.includes('onSelectFile={onSelectFile}'), 'WorkspaceLayout passes all files and selection handler to CodeEditor and SymbolOutline');
+assert(workspaceLayoutContent.includes('files={files}') && workspaceLayoutContent.includes('onSelectFile(path)'), 'WorkspaceLayout passes all files and selection handler to FileList');
+assert(workspaceLayoutContent.includes('isAnswerFile={activeFile.isAnswerFile}'), 'WorkspaceLayout scopes SymbolOutline to the active file');
+assert(workspaceLayoutContent.includes('aria-label="Resize plan and notes panel"'), 'WorkspaceLayout includes accessible resize handle for Plan & Notes');
+assert(workspaceLayoutContent.includes('onToggleOpen={toggleOutline}'), 'WorkspaceLayout controls toggleable SymbolOutline');
 
 const tsSymbols = extractOutlineSymbols('export interface PaginationParams {\n  page: number;\n}\nexport function parsePagination() {}');
 assert(tsSymbols.length === 2 && tsSymbols[0].name === 'PaginationParams' && tsSymbols[1].name === 'parsePagination', 'extractOutlineSymbols detects TS interface and function');
