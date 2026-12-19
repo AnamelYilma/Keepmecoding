@@ -1,0 +1,434 @@
+---METADATA---
+track: 8
+level: 6
+type: Build Logic
+topic: Real-time
+title: Live Classroom Quiz Room Hub
+summary: Build the Go hub goroutine that manages live quiz rooms, removes departing students cleanly, and skips slow tablets without freezing the class.
+editableLanguage: go
+editableFiles: hub.go
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A school quiz app lets teachers open live rooms like "math-101" and push questions to student tablets.
+- When one student loses Wi-Fi, their tablet stops reading messages. If the server waits on that tablet, the whole class freezes.
+- When a student closes the app, their connection must be closed and removed so empty rooms do not pile up in memory.
+- goroutine = a lightweight worker in Go that runs at the same time as other code.
+- hub = one background goroutine that owns the room map and handles join, leave and broadcast requests over channels.
+- channel = a Go pipe that sends values between goroutines safely. A buffered channel holds a few items before a sender must wait.
+- select = a Go block that waits on several channel operations and runs whichever one is ready first.
+- broadcast = sending one message to every student currently in a room.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Build the room hub logic in hub.go: addClient, removeClient, broadcastRoom and the select cases in run.
+- The question Hub answers: who is in each room right now, and how do we deliver a question to everyone ready to read it?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Join and Leave finish without updating any room, and Broadcast always returns 0 without sending anything.
+- Expected: Join adds a student to a room. Leave removes the student, closes their Send channel and deletes empty rooms. Broadcast sends to every ready student in that room and returns how many received it, skipping full channels.
+
+LEARN FIRST:
+- non-blocking send = sending to a channel inside select with a default branch so a full channel is skipped instead of blocking.
+    package main
+
+    import "fmt"
+
+    func main() {
+    	tray := make(chan string, 1)
+    	tray <- "Order 1"
+
+    	for _, order := range []string{"Order 2", "Order 3"} {
+    		select {
+    		case tray <- order:
+    			fmt.Println("queued:", order)
+    		default:
+    			fmt.Println("skipped:", order)
+    		}
+    	}
+    	fmt.Println("next:", <-tray)
+    }
+    // prints: skipped: Order 2
+    // prints: skipped: Order 3
+    // prints: next: Order 1
+
+BUSINESS LOGIC:
+- Only the run goroutine touches the rooms map. Reading or writing a Go map from two goroutines at once crashes the program.
+- Joining a room creates the inner room map if it does not exist yet, then adds the student. Writing to a nil map panics (crashes the program) in Go.
+- Broadcasting only sends to clients in the target room. Students in "bio-202" must never see questions from "math-101".
+- Broadcasting uses a non-blocking send. If a student's Send channel is full, skip that student and move on so the rest of the class stays fast.
+- Broadcast returns the count of students who actually received the message so the teacher knows how many tablets got it. Skipped students are not counted.
+- Leaving removes the student from the room and closes their Send channel so their reader goroutine can exit.
+- Leaving a room the student is not in, or leaving twice, must do nothing. Closing an already-closed channel panics in Go.
+- When the last student leaves a room, delete that room key from the rooms map so old classes do not leak memory.
+
+TARGET BOUNDARY:
+- Edit: hub.go, functions addClient, removeClient, broadcastRoom and the register, unregister and broadcast cases in run.
+- Reference: types.go has Client, NewClient and the internal request structs. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- The rooms map is never accessed outside run.
+- Every Leave for a joined client closes client.Send exactly once.
+- A slow client with a full Send channel never blocks Broadcast or other rooms.
+- Calling Leave twice for the same client never panics.
+
+HOW TO APPROACH THIS:
+1. Start with addClient. Make sure the inner map for a new room is initialized before writing to it.
+2. Next write removeClient. Check membership before deleting or closing Send, and clean up empty rooms.
+3. Then write broadcastRoom. Loop over the room's clients and send with select and default.
+4. Finally, connect addClient, removeClient and broadcastRoom inside run and signal each request's done or reply channel.
+
+EDGE CASES & CONSTRAINTS:
+- Join two clients to "math-101", Broadcast "Q1" -> both receive "Q1", count is 2.
+- Client A in "math-101", Client B in "bio-202", Broadcast to "math-101" -> count is 1, B receives nothing.
+- Client A leaves -> RoomSize drops by 1, A.Send is closed, A gets no later broadcasts.
+- Client A and B in "math-101", A leaves twice -> no panic, B stays; when B leaves too, RoomCount is 0.
+- Client A has a full Send buffer, Client B has an empty buffer -> Broadcast delivers to B only, returns 1, does not block. This is the main trap.
+- Broadcast to an unknown room -> returns 0. Join with empty room name -> ignored.
+
+FINISH CHECKLIST:
+- addClient(room, c) adds c to the room, creating the room map if needed (tests 1, 2).
+- removeClient(room, c) removes c, closes c.Send once, and deletes empty rooms (tests 3, 4).
+- broadcastRoom(room, msg) sends to ready clients with select default and returns the delivered count (tests 1, 2, 5, 6).
+- run() handles register, unregister and broadcast and replies on each request channel (tests 1 to 6).
+
+HINTS:
+- Hint 1: Look at how sizeReq and roomsReq in run already read from a channel and send an answer back on req.reply.
+- Hint 2: In Go, deleting a missing key from a map is safe, but closing a channel twice panics. Always check if the client is still in the map first.
+- Hint 3: In broadcastRoom, look up the room map, loop over its keys, and wrap the channel send in a select with a default branch that does nothing.
+
+---FILE: types.go (readonly)---
+package main
+
+// Client is one student tablet connected to a quiz room.
+type Client struct {
+	ID   string
+	Send chan string
+}
+
+// NewClient creates a student client with a buffered Send channel.
+func NewClient(id string, buf int) *Client {
+	return &Client{
+		ID:   id,
+		Send: make(chan string, buf),
+	}
+}
+
+// recv reads one message from c.Send without blocking.
+// It returns (msg, true) if ready, ("closed", false) if closed, or ("none", true) if empty.
+func recv(c *Client) (string, bool) {
+	select {
+	case m, ok := <-c.Send:
+		if !ok {
+			return "closed", false
+		}
+		return m, true
+	default:
+		return "none", true
+	}
+}
+
+type regReq struct {
+	room   string
+	client *Client
+	done   chan struct{}
+}
+
+type broadcastReq struct {
+	room  string
+	msg   string
+	reply chan int
+}
+
+type countReq struct {
+	room  string
+	reply chan int
+}
+
+type roomCountReq struct {
+	reply chan int
+}
+
+---FILE: hub.go---
+package main
+
+// Hub owns all quiz rooms inside a single goroutine.
+type Hub struct {
+	rooms      map[string]map[*Client]bool
+	register   chan regReq
+	unregister chan regReq
+	broadcast  chan broadcastReq
+	sizeReq    chan countReq
+	roomsReq   chan roomCountReq
+	stop       chan struct{}
+	stopped    chan struct{}
+}
+
+// NewHub creates a Hub and starts its background goroutine.
+func NewHub() *Hub {
+	h := &Hub{
+		rooms:      make(map[string]map[*Client]bool),
+		register:   make(chan regReq),
+		unregister: make(chan regReq),
+		broadcast:  make(chan broadcastReq),
+		sizeReq:    make(chan countReq),
+		roomsReq:   make(chan roomCountReq),
+		stop:       make(chan struct{}),
+		stopped:    make(chan struct{}),
+	}
+	go h.run()
+	return h
+}
+
+// Join registers a client in a quiz room and waits until the hub processes it.
+func (h *Hub) Join(room string, c *Client) {
+	if room == "" || c == nil {
+		return
+	}
+	done := make(chan struct{})
+	h.register <- regReq{room: room, client: c, done: done}
+	<-done
+}
+
+// Leave removes a client from a quiz room and waits until the hub processes it.
+func (h *Hub) Leave(room string, c *Client) {
+	if room == "" || c == nil {
+		return
+	}
+	done := make(chan struct{})
+	h.unregister <- regReq{room: room, client: c, done: done}
+	<-done
+}
+
+// Broadcast sends msg to every ready client in room and returns the delivered count.
+func (h *Hub) Broadcast(room, msg string) int {
+	if room == "" {
+		return 0
+	}
+	reply := make(chan int, 1)
+	h.broadcast <- broadcastReq{room: room, msg: msg, reply: reply}
+	return <-reply
+}
+
+// RoomSize returns how many clients are currently in room.
+func (h *Hub) RoomSize(room string) int {
+	reply := make(chan int, 1)
+	h.sizeReq <- countReq{room: room, reply: reply}
+	return <-reply
+}
+
+// RoomCount returns how many non-empty rooms the hub currently tracks.
+func (h *Hub) RoomCount() int {
+	reply := make(chan int, 1)
+	h.roomsReq <- roomCountReq{reply: reply}
+	return <-reply
+}
+
+// Close stops the hub goroutine and waits for it to exit.
+func (h *Hub) Close() {
+	close(h.stop)
+	<-h.stopped
+}
+
+func (h *Hub) addClient(room string, c *Client) {
+	// TODO: initialize room map if needed and add c.
+}
+
+func (h *Hub) removeClient(room string, c *Client) {
+	// TODO: if c is in room, remove c, close c.Send, and delete empty rooms.
+}
+
+func (h *Hub) broadcastRoom(room, msg string) int {
+	// TODO: send msg to each client in room without blocking on full channels.
+	return 0
+}
+
+func (h *Hub) run() {
+	for {
+		select {
+		case req := <-h.register:
+			// TODO: call addClient
+			close(req.done)
+		case req := <-h.unregister:
+			// TODO: call removeClient
+			close(req.done)
+		case req := <-h.broadcast:
+			// TODO: call broadcastRoom
+			req.reply <- 0
+		case req := <-h.sizeReq:
+			req.reply <- len(h.rooms[req.room])
+		case req := <-h.roomsReq:
+			req.reply <- len(h.rooms)
+		case <-h.stop:
+			close(h.stopped)
+			return
+		}
+	}
+}
+
+---TESTS---
+Input: func() any { h := NewHub(); defer h.Close(); a := NewClient("a", 2); b := NewClient("b", 2); h.Join("math-101", a); h.Join("math-101", b); n := h.Broadcast("math-101", "Q1"); mA, _ := recv(a); mB, _ := recv(b); return []any{n, mA, mB, h.RoomSize("math-101"), h.RoomCount()} }()
+Expected: [2, "Q1", "Q1", 2, 1]
+Description: Joining two students and broadcasting delivers the question to both and updates room counts
+
+Input: func() any { h := NewHub(); defer h.Close(); a := NewClient("a", 1); b := NewClient("b", 1); h.Join("math-101", a); h.Join("bio-202", b); n := h.Broadcast("math-101", "Q1"); mA, _ := recv(a); mB, _ := recv(b); return []any{n, mA, mB, h.RoomCount()} }()
+Expected: [1, "Q1", "none", 2]
+Description: Broadcasting to one room does not leak messages to students in another room
+
+Input: func() any { h := NewHub(); defer h.Close(); a := NewClient("a", 1); b := NewClient("b", 1); h.Join("math-101", a); h.Join("math-101", b); h.Leave("math-101", a); _, aOpen := recv(a); n := h.Broadcast("math-101", "Q2"); mB, _ := recv(b); return []any{h.RoomSize("math-101"), aOpen, n, mB} }()
+Expected: [1, false, 1, "Q2"]
+Description: Leaving removes the student, closes their Send channel, and keeps delivering to remaining students
+
+Input: func() any { h := NewHub(); defer h.Close(); a := NewClient("a", 1); b := NewClient("b", 1); h.Join("math-101", a); h.Join("math-101", b); h.Leave("math-101", a); h.Leave("math-101", a); s1, r1 := h.RoomSize("math-101"), h.RoomCount(); h.Leave("math-101", b); return []any{s1, r1, h.RoomSize("math-101"), h.RoomCount()} }()
+Expected: [1, 1, 0, 0]
+Description: Leaving twice does not panic even while another student remains, and the empty room is deleted when the last student leaves
+
+Input: func() any { h := NewHub(); defer h.Close(); slow := NewClient("slow", 1); fast := NewClient("fast", 1); slow.Send <- "old"; h.Join("math-101", slow); h.Join("math-101", fast); n := h.Broadcast("math-101", "Q2"); mSlow, _ := recv(slow); mFast, _ := recv(fast); return []any{n, mSlow, mFast} }()
+Expected: [1, "old", "Q2"]
+Description: The trap: a slow student with a full Send channel is skipped instead of blocking the room
+
+Input: func() any { h := NewHub(); defer h.Close(); a := NewClient("a", 1); h.Join("", a); return []any{h.Broadcast("missing", "hi"), h.Broadcast("", "hi"), h.RoomCount()} }()
+Expected: [0, 0, 0]
+Description: Unknown or empty rooms deliver 0 messages and empty room names are ignored
+
+---REFERENCE---
+package main
+
+// Hub owns all quiz rooms inside a single goroutine.
+type Hub struct {
+	rooms      map[string]map[*Client]bool
+	register   chan regReq
+	unregister chan regReq
+	broadcast  chan broadcastReq
+	sizeReq    chan countReq
+	roomsReq   chan roomCountReq
+	stop       chan struct{}
+	stopped    chan struct{}
+}
+
+// NewHub creates a Hub and starts its background goroutine.
+func NewHub() *Hub {
+	h := &Hub{
+		rooms:      make(map[string]map[*Client]bool),
+		register:   make(chan regReq),
+		unregister: make(chan regReq),
+		broadcast:  make(chan broadcastReq),
+		sizeReq:    make(chan countReq),
+		roomsReq:   make(chan roomCountReq),
+		stop:       make(chan struct{}),
+		stopped:    make(chan struct{}),
+	}
+	go h.run()
+	return h
+}
+
+// Join registers a client in a quiz room and waits until the hub processes it.
+func (h *Hub) Join(room string, c *Client) {
+	if room == "" || c == nil {
+		return
+	}
+	done := make(chan struct{})
+	h.register <- regReq{room: room, client: c, done: done}
+	<-done
+}
+
+// Leave removes a client from a quiz room and waits until the hub processes it.
+func (h *Hub) Leave(room string, c *Client) {
+	if room == "" || c == nil {
+		return
+	}
+	done := make(chan struct{})
+	h.unregister <- regReq{room: room, client: c, done: done}
+	<-done
+}
+
+// Broadcast sends msg to every ready client in room and returns the delivered count.
+func (h *Hub) Broadcast(room, msg string) int {
+	if room == "" {
+		return 0
+	}
+	reply := make(chan int, 1)
+	h.broadcast <- broadcastReq{room: room, msg: msg, reply: reply}
+	return <-reply
+}
+
+// RoomSize returns how many clients are currently in room.
+func (h *Hub) RoomSize(room string) int {
+	reply := make(chan int, 1)
+	h.sizeReq <- countReq{room: room, reply: reply}
+	return <-reply
+}
+
+// RoomCount returns how many non-empty rooms the hub currently tracks.
+func (h *Hub) RoomCount() int {
+	reply := make(chan int, 1)
+	h.roomsReq <- roomCountReq{reply: reply}
+	return <-reply
+}
+
+// Close stops the hub goroutine and waits for it to exit.
+func (h *Hub) Close() {
+	close(h.stop)
+	<-h.stopped
+}
+
+func (h *Hub) addClient(room string, c *Client) {
+	members, ok := h.rooms[room]
+	if !ok {
+		members = make(map[*Client]bool)
+		h.rooms[room] = members
+	}
+	members[c] = true
+}
+
+func (h *Hub) removeClient(room string, c *Client) {
+	members, ok := h.rooms[room]
+	if !ok {
+		return
+	}
+	if !members[c] {
+		return
+	}
+	delete(members, c)
+	close(c.Send)
+	if len(members) == 0 {
+		delete(h.rooms, room)
+	}
+}
+
+func (h *Hub) broadcastRoom(room, msg string) int {
+	members := h.rooms[room]
+	sent := 0
+	for c := range members {
+		select {
+		case c.Send <- msg:
+			sent++
+		default:
+		}
+	}
+	return sent
+}
+
+func (h *Hub) run() {
+	for {
+		select {
+		case req := <-h.register:
+			h.addClient(req.room, req.client)
+			close(req.done)
+		case req := <-h.unregister:
+			h.removeClient(req.room, req.client)
+			close(req.done)
+		case req := <-h.broadcast:
+			req.reply <- h.broadcastRoom(req.room, req.msg)
+		case req := <-h.sizeReq:
+			req.reply <- len(h.rooms[req.room])
+		case req := <-h.roomsReq:
+			req.reply <- len(h.rooms)
+		case <-h.stop:
+			close(h.stopped)
+			return
+		}
+	}
+}
