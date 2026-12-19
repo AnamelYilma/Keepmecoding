@@ -1,0 +1,236 @@
+---METADATA---
+track: 9
+level: 6
+type: Build Logic
+topic: Files & Media
+title: Assemble a Resumable Upload from Chunks
+summary: A bank app uploads big scanned contracts in small pieces over weak mobile networks. Build the server part that collects the pieces in any order, spots repeats and gaps, and builds the exact original file.
+editableLanguage: typescript
+editableFiles: src/assembler.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A bank app asks customers to upload a scan of their signed loan contract.
+- The scan is big, and many customers upload it on a train with weak signal.
+- The phone sends the file in small pieces. Pieces arrive late, out of order, or twice. Some never arrive.
+- If the server joins them wrong, the bank keeps a broken contract. The loan is stuck, and the customer must visit a branch.
+- chunk = one small piece of the file. Every chunk has an index: 0 for the first piece, 1 for the next, and so on.
+- resumable upload = after the signal drops, the phone asks "which chunks are you missing?" and sends only those.
+- retry = the phone sends the same chunk again, because it never got the server's "got it" reply.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Build expectedSize, sameBytes, addChunk, missingChunks and assemble in src/assembler.ts. startUpload is already written.
+- The question they answer: is this chunk valid, what is still missing, and what is the exact original file?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: every function is a stub. addChunk refuses every chunk, so no contract upload ever finishes.
+- Expected: addChunk accepts each valid chunk once, in any order, and says clearly why a chunk is refused.
+- Expected: missingChunks lists the gaps, and assemble builds the file byte for byte, or says which chunks are missing.
+
+LEARN FIRST:
+- Uint8Array.set(source, offset) = copy all bytes of source into a bigger Uint8Array, starting at position offset.
+- offset = the position where copying starts. 0 is the first byte. The order of your set calls does not matter, only the offset does.
+    const line = new Uint8Array(6);
+    line.set([7, 8], 4);
+    line.set([1, 2, 3], 0);
+    console.log(line.join(",")); // prints: 1,2,3,0,7,8
+    const copy = new Uint8Array(4);
+    copy.set(new Uint8Array([5, 6]), 1);
+    console.log(copy.join(",")); // prints: 0,5,6,0
+
+BUSINESS LOGIC:
+- The file has totalSize bytes, cut into chunks of chunkSize bytes. Example: 10 bytes with chunkSize 4 gives 3 chunks of 4, 4 and 2 bytes.
+- Only the last chunk may be shorter, and it must be exactly the rest of the file. A shorter middle chunk means the signal dropped mid-send, and keeping it would leave a hole in the contract.
+- A chunk with the wrong size gets "bad_size". An empty chunk is the wrong size too.
+- An index that is not a whole number from 0 to chunkCount - 1 gets "bad_index". A broken or hostile phone must not write outside the file.
+- The same chunk again with the same bytes is fine: { ok: true, duplicate: true }. Retries are normal on a weak network, so they must not be an error.
+- The same index again with different bytes gets "conflict", and the first bytes are kept. Two versions of one page means something is wrong, and we never quietly swap a signed page.
+- To spot a retry, compare the bytes one by one. Two Uint8Arrays with equal bytes are still two different objects, so === says false.
+- missingChunks returns the missing indexes from small to big. The phone resends exactly these, so the list must be complete and in order.
+- assemble puts every chunk at its own place in the file. The index decides the place, never the arrival time.
+- A Map remembers arrival order, not index order. Joining the pieces in Map order would mix up the pages of the contract.
+- assemble with a gap returns "incomplete" and the missing list. A file with a hole must never be stored as "done".
+
+TARGET BOUNDARY:
+- Edit: src/assembler.ts, the functions expectedSize, sameBytes, addChunk, missingChunks and assemble. startUpload is already done.
+- Reference: src/types.ts has UploadState, AddResult, AssembleResult and the bytes test helper. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- Every stored chunk has exactly the size its index needs. So a complete set always fills the file exactly.
+- A stored chunk is never replaced. The first valid copy wins.
+- assemble returns ok only when every index from 0 to chunkCount - 1 is stored.
+- No function throws. Every refusal is a result with a code.
+
+HOW TO APPROACH THIS:
+1. Start with expectedSize. Work out the chunk sizes on paper for 10 bytes with chunkSize 4, and for 8 bytes with chunkSize 4.
+2. Let expectedSize also answer "is this index real?". Then addChunk can ask it one question and get both answers.
+3. In addChunk, decide the order of checks: index, size, then "have I seen this index before?". Ask what each order would let through.
+4. For assemble, forget arrival order. Ask only: where in the final file does chunk i start?
+
+EDGE CASES & CONSTRAINTS:
+- 10 bytes, chunkSize 4, chunks arrive as 2, 0, 1 -> the file is bytes 1 to 10 in the right order. This is the main trap.
+- 10 bytes, chunkSize 4: chunk 2 with 4 bytes -> "bad_size". Chunk 2 with exactly 2 bytes -> ok.
+- 8 bytes, chunkSize 4: chunk 1 with 4 bytes -> ok. The last chunk is full when the size divides evenly.
+- Index -1, index 3 of 3 chunks, or index 1.5 -> "bad_index".
+- Same chunk twice with equal bytes -> { ok: true, duplicate: true }. Different bytes -> "conflict", first kept.
+- Only chunk 1 of 3 stored -> missingChunks gives [0, 2], and assemble gives incomplete with [0, 2].
+- An empty chunk -> "bad_size".
+
+FINISH CHECKLIST:
+- expectedSize(state, index) returns the byte count for that chunk, or 0 for an index that does not exist (tests 2, 3).
+- sameBytes(a, b) returns true when both have the same length and the same bytes (test 4).
+- addChunk(state, index, data) stores a valid chunk and returns an AddResult (tests 1 to 6).
+- missingChunks(state) returns the missing indexes from small to big (tests 5, 6).
+- assemble(state) returns the whole file, or incomplete with the missing list (tests 1, 4, 5).
+
+HINTS:
+- Hint 1: Every chunk except the last has chunkSize bytes. The last one gets what is left after all the full chunks.
+- Hint 2: For duplicates, first look up the index in the Map. Only then compare bytes, and remember that two different arrays are never ===, even with equal bytes.
+- Hint 3: In assemble, check the missing list first and stop if it has gaps. Then make one array of totalSize, and copy each chunk to its own offset, from index 0 upward.
+
+---FILE: src/types.ts (readonly)---
+export interface UploadState {
+  totalSize: number; // bytes in the whole file
+  chunkSize: number; // bytes in every chunk except maybe the last
+  chunkCount: number;
+  chunks: Map<number, Uint8Array>; // chunk index -> bytes
+}
+
+export type AddResult =
+  | { ok: true; duplicate: boolean }
+  | { ok: false; code: "bad_index" | "bad_size" | "conflict" };
+
+export type AssembleResult =
+  | { ok: true; file: Uint8Array }
+  | { ok: false; code: "incomplete"; missing: number[] };
+
+// Test helper: a Uint8Array with the given byte values.
+export function bytes(...values: number[]): Uint8Array {
+  return new Uint8Array(values);
+}
+
+---FILE: src/assembler.ts---
+import type { AddResult, AssembleResult, UploadState } from "./types";
+
+// startUpload prepares an empty upload, or returns null for a broken setup.
+export function startUpload(totalSize: number, chunkSize: number): UploadState | null {
+  if (!Number.isInteger(totalSize) || !Number.isInteger(chunkSize)) return null;
+  if (totalSize < 1 || chunkSize < 1) return null;
+  return { totalSize, chunkSize, chunkCount: Math.ceil(totalSize / chunkSize), chunks: new Map() };
+}
+
+// expectedSize returns how many bytes chunk index must have, or 0 if there is no such chunk.
+export function expectedSize(state: UploadState, index: number): number {
+  // TODO
+  return 0;
+}
+
+// sameBytes answers: do a and b hold exactly the same bytes?
+export function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  // TODO
+  return false;
+}
+
+// addChunk checks one chunk and stores it if it is new and valid.
+export function addChunk(state: UploadState, index: number, data: Uint8Array): AddResult {
+  // TODO: check index, size, and repeats.
+  return { ok: false, code: "bad_index" };
+}
+
+// missingChunks lists the indexes not stored yet, from small to big.
+export function missingChunks(state: UploadState): number[] {
+  // TODO
+  return [];
+}
+
+// assemble builds the whole file, or reports which chunks are missing.
+export function assemble(state: UploadState): AssembleResult {
+  // TODO
+  return { ok: false, code: "incomplete", missing: [] };
+}
+
+---TESTS---
+Input: const s = startUpload(10, 4); addChunk(s, 2, bytes(9, 10)); addChunk(s, 0, bytes(1, 2, 3, 4)); addChunk(s, 1, bytes(5, 6, 7, 8)); const r = assemble(s); r.ok ? Array.from(r.file) : r
+Expected: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+Description: Happy path and main trap: chunks arrive as 2, 0, 1 and the file still comes out in index order
+
+Input: const s = startUpload(10, 4); const s8 = startUpload(8, 4); [expectedSize(s, 1), expectedSize(s, 2), addChunk(s, 2, bytes(9, 10, 0, 0)), addChunk(s, 1, bytes(5, 6, 7)), addChunk(s, 2, bytes(9, 10)), addChunk(s8, 1, bytes(1, 1, 1, 1))]
+Expected: [4, 2, { "ok": false, "code": "bad_size" }, { "ok": false, "code": "bad_size" }, { "ok": true, "duplicate": false }, { "ok": true, "duplicate": false }]
+Description: Exact sizes: the last chunk must be exactly the rest, a short middle chunk is refused, and an even split has a full last chunk
+
+Input: const s = startUpload(10, 4); [addChunk(s, -1, bytes(1, 2, 3, 4)), addChunk(s, 3, bytes(1, 2)), addChunk(s, 1.5, bytes(1, 2, 3, 4)), expectedSize(s, 3), s.chunks.size]
+Expected: [{ "ok": false, "code": "bad_index" }, { "ok": false, "code": "bad_index" }, { "ok": false, "code": "bad_index" }, 0, 0]
+Description: Indexes below 0, past the last chunk, or not whole numbers are refused and nothing is stored
+
+Input: const s = startUpload(10, 4); addChunk(s, 0, bytes(1, 2, 3, 4)); const again = addChunk(s, 0, bytes(1, 2, 3, 4)); const other = addChunk(s, 0, bytes(9, 9, 9, 9)); addChunk(s, 1, bytes(5, 6, 7, 8)); addChunk(s, 2, bytes(9, 10)); const r = assemble(s); [again, other, sameBytes(bytes(1, 2), bytes(1, 2, 3)), r.ok ? Array.from(r.file).slice(0, 4) : r]
+Expected: [{ "ok": true, "duplicate": true }, { "ok": false, "code": "conflict" }, false, [1, 2, 3, 4]]
+Description: A retry with equal bytes is a harmless duplicate, different bytes are a conflict, and the first copy is kept
+
+Input: const s = startUpload(10, 4); addChunk(s, 1, bytes(5, 6, 7, 8)); [missingChunks(s), assemble(s)]
+Expected: [[0, 2], { "ok": false, "code": "incomplete", "missing": [0, 2] }]
+Description: Resume: the gaps are listed from small to big and a file with holes is never returned
+
+Input: const s = startUpload(10, 4); [startUpload(0, 4), addChunk(s, 0, new Uint8Array(0)), missingChunks(s)]
+Expected: [null, { "ok": false, "code": "bad_size" }, [0, 1, 2]]
+Description: Empty input: a zero size upload cannot start, an empty chunk is refused, and every chunk is still missing
+
+---REFERENCE---
+import type { AddResult, AssembleResult, UploadState } from "./types";
+
+// startUpload prepares an empty upload, or returns null for a broken setup.
+export function startUpload(totalSize: number, chunkSize: number): UploadState | null {
+  if (!Number.isInteger(totalSize) || !Number.isInteger(chunkSize)) return null;
+  if (totalSize < 1 || chunkSize < 1) return null;
+  return { totalSize, chunkSize, chunkCount: Math.ceil(totalSize / chunkSize), chunks: new Map() };
+}
+
+// expectedSize returns how many bytes chunk index must have, or 0 if there is no such chunk.
+export function expectedSize(state: UploadState, index: number): number {
+  if (!Number.isInteger(index) || index < 0 || index >= state.chunkCount) return 0;
+  if (index < state.chunkCount - 1) return state.chunkSize;
+  return state.totalSize - index * state.chunkSize;
+}
+
+// sameBytes answers: do a and b hold exactly the same bytes?
+export function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((value, i) => value === b[i]);
+}
+
+// addChunk checks one chunk and stores it if it is new and valid.
+export function addChunk(state: UploadState, index: number, data: Uint8Array): AddResult {
+  const want = expectedSize(state, index);
+  if (want === 0) return { ok: false, code: "bad_index" };
+  if (data.length !== want) return { ok: false, code: "bad_size" };
+  const stored = state.chunks.get(index);
+  if (stored) {
+    // A retry is normal. Different bytes for the same index is not, and the first copy wins.
+    return sameBytes(stored, data) ? { ok: true, duplicate: true } : { ok: false, code: "conflict" };
+  }
+  state.chunks.set(index, data);
+  return { ok: true, duplicate: false };
+}
+
+// missingChunks lists the indexes not stored yet, from small to big.
+export function missingChunks(state: UploadState): number[] {
+  const missing: number[] = [];
+  for (let i = 0; i < state.chunkCount; i++) {
+    if (!state.chunks.has(i)) missing.push(i);
+  }
+  return missing;
+}
+
+// assemble builds the whole file, or reports which chunks are missing.
+export function assemble(state: UploadState): AssembleResult {
+  const missing = missingChunks(state);
+  if (missing.length > 0) return { ok: false, code: "incomplete", missing };
+  const file = new Uint8Array(state.totalSize);
+  // Walk by index, not by Map order: the Map keeps arrival order.
+  for (let i = 0; i < state.chunkCount; i++) {
+    const chunk = state.chunks.get(i);
+    if (chunk) file.set(chunk, i * state.chunkSize);
+  }
+  return { ok: true, file };
+}
