@@ -1,0 +1,329 @@
+---METADATA---
+track: 5
+level: 6
+type: Fix Bug
+topic: Business Logic
+title: Fix MRI Room Slots and Double Booking
+summary: A hospital MRI scheduler offers a slot that runs past closing time and lets a long scan overlap an existing booking. Fix the Go time math and overlap check.
+editableLanguage: go
+editableFiles: scheduler.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A hospital MRI room runs on a tight schedule. Nurses check open 30-minute scan slots for the day and book patients into them.
+- Two bugs hit the clinic this week. The page offered a 09:00 scan even when the room closed at 09:15, leaving a patient mid-scan at lockup.
+- Worse, a 90-minute scan from 08:30 to 10:00 was booked right over an existing 09:00 to 09:30 scan because the overlap check missed full containment.
+- slot = one fixed scan window inside opening hours, like 08:00 to 08:30.
+- interval = a span of time between a start time and an end time.
+- half-open interval = an interval [start, end) that includes start and stops just before end.
+- overlap = two intervals that share at least one instant of time. Touching at 08:30 is not an overlap.
+- UTC = Coordinated Universal Time, one shared world clock without daylight saving jumps. All time.Time values here use UTC.
+- time.Duration = Go's built-in type for a length of time, such as 30 * time.Minute.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix scheduler.go: overlaps, AvailableSlots, and BookSlot.
+- The two questions the code answers: which scan start times are still open today, and can we safely book this requested scan?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: AvailableSlots offers a slot whose end time runs past closing time.
+- Current: overlaps returns false when a new booking starts before an existing one and ends after it.
+- Expected: AvailableSlots only offers slots that finish at or before closing, start at or after now, and do not hit an active booking.
+- Expected: BookSlot rejects any overlap, including when the new scan wraps an existing one, while still allowing back-to-back scans.
+
+LEARN FIRST:
+- time.Time.Before and After = strict "<" and ">" for two moments. Both return false when the two times are equal.
+- To check "at or before" (<=), write !a.After(b). To check "at or after" (>=), write !a.Before(b).
+    package main
+
+    import (
+        "fmt"
+        "time"
+    )
+
+    func main() {
+        cutoff := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+        exact := cutoff
+        later := cutoff.Add(15 * time.Minute)
+        fmt.Println(exact.Before(cutoff), !exact.After(cutoff))
+        fmt.Println(!later.After(cutoff))
+    }
+    // prints: false true
+    // prints: false
+
+BUSINESS LOGIC:
+- Two half-open intervals [aStart, aEnd) and [bStart, bEnd) overlap when aStart < bEnd and bStart < aEnd. Using half-open intervals lets back-to-back scans touch at 08:30 without blocking each other.
+- A slot must finish at or before closing time. A scan that runs past lockup cannot be offered or booked.
+- Slots starting before now are in the past and must not be offered. A slot starting at exactly now is still allowed.
+- Cancelled bookings free their slot. Only active bookings (Cancelled is false) block new scans.
+- Active bookings may arrive unsorted. Sorting a copy by Start with slices.SortFunc keeps conflict checks predictable.
+- Never call time.Now() inside the scheduler. Always use the injected now parameter in UTC so daylight saving jumps or server timezone changes never shift scan times.
+
+TARGET BOUNDARY:
+- Edit: scheduler.go, functions overlaps, AvailableSlots, and BookSlot.
+- Reference: types.go has Hours, Booking, sentinel errors, and test helpers like utc(hour, min). Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- No two active bookings in the MRI room ever overlap, even if one scan is longer than another.
+- Back-to-back scans that touch end-to-start are always allowed.
+- AvailableSlots never offers a slot that ends after Close or starts before now.
+- BookSlot never mutates the caller's bookings slice.
+
+HOW TO APPROACH THIS:
+1. Draw two intervals on paper where A starts before B and ends after B. Run the starter overlaps function on them to see why it returns false.
+2. Replace that partial check with the single condition for half-open interval overlap.
+3. Look at the loop in AvailableSlots and compute each slot's end time before deciding whether to keep stepping.
+4. Check BookSlot and AvailableSlots for any remaining boundary edge cases with Before and After.
+
+EDGE CASES & CONSTRAINTS:
+- Open 08:00 to 09:15, 30m slots -> 08:00 and 08:30 are offered, 09:00 is not because 09:30 is after 09:15.
+- Active booking 09:00 to 09:30, request 08:30 to 10:00 -> ErrSlotTaken (new scan wraps existing scan).
+- Active booking 09:10 to 09:20 (inside 09:00 to 09:30) -> 09:00 slot is not offered.
+- Active booking 08:00 to 08:30, now is 08:30 -> BookSlot for 08:30 to 09:00 succeeds, and AvailableSlots includes 08:30.
+- Request starting at 08:29 when now is 08:30 -> ErrInThePast.
+- Zero-length request 09:00 to 09:00 -> ErrInvalidSlot.
+- Cancelled booking at 08:30 to 09:00 -> 08:30 is offered as free.
+- Unsorted bookings input -> AvailableSlots still returns free slots in ascending order.
+
+FINISH CHECKLIST:
+- overlaps(aStart, aEnd, bStart, bEnd) catches partial, inside, and wrapping overlaps without blocking touching scans (tests 1, 3, 4).
+- AvailableSlots(hours, slotLen, bookings, now) stops before any slot that runs past Close (tests 1, 2, 5, 6, 7).
+- BookSlot(hours, req, bookings, now) rejects invalid or overlapping scans and returns a new slice on success (tests 2, 3, 4, 6, 7).
+
+HINTS:
+- Hint 1: Test 2 and test 3 point straight at the two bugs. Test 2 checks closing time; test 3 checks a long scan wrapping a short one.
+- Hint 2: Checking only whether A's endpoints sit inside B misses the case where B's endpoints sit inside A. Compare each interval's start against the other's end instead.
+- Hint 3: In AvailableSlots, find each slot's end time before checking now or conflicts, and break out of the loop once that end time passes closing.
+
+---FILE: types.go (readonly)---
+package main
+
+import (
+	"errors"
+	"time"
+)
+
+var (
+	ErrInvalidSlot  = errors.New("invalid slot")
+	ErrOutsideHours = errors.New("outside opening hours")
+	ErrInThePast    = errors.New("slot is in the past")
+	ErrSlotTaken    = errors.New("slot already taken")
+)
+
+// Hours defines the UTC opening window for one day.
+type Hours struct {
+	Open  time.Time `json:"open"`
+	Close time.Time `json:"close"`
+}
+
+// Booking is one scheduled MRI scan.
+type Booking struct {
+	ID        string    `json:"id"`
+	Start     time.Time `json:"start"`
+	End       time.Time `json:"end"`
+	Cancelled bool      `json:"cancelled"`
+}
+
+// utc builds a fixed UTC time on 2026-05-10 for tests.
+func utc(hour, min int) time.Time {
+	return time.Date(2026, 5, 10, hour, min, 0, 0, time.UTC)
+}
+
+// mins returns n minutes as a time.Duration for tests.
+func mins(n int) time.Duration {
+	return time.Duration(n) * time.Minute
+}
+
+func errIs(err, target error) bool {
+	return errors.Is(err, target)
+}
+
+---FILE: scheduler.go---
+package main
+
+import (
+	"slices"
+	"time"
+)
+
+func overlaps(aStart, aEnd, bStart, bEnd time.Time) bool {
+	startsInside := !aStart.Before(bStart) && aStart.Before(bEnd)
+	endsInside := aEnd.After(bStart) && !aEnd.After(bEnd)
+	return startsInside || endsInside
+}
+
+func activeSorted(bookings []Booking) []Booking {
+	active := make([]Booking, 0, len(bookings))
+	for _, b := range bookings {
+		if !b.Cancelled {
+			active = append(active, b)
+		}
+	}
+	slices.SortFunc(active, func(a, b Booking) int {
+		return a.Start.Compare(b.Start)
+	})
+	return active
+}
+
+func hasConflict(start, end time.Time, active []Booking) bool {
+	for _, b := range active {
+		if overlaps(start, end, b.Start, b.End) {
+			return true
+		}
+	}
+	return false
+}
+
+// AvailableSlots returns the UTC start times of all free slots that fit inside hours.
+func AvailableSlots(hours Hours, slotLen time.Duration, bookings []Booking, now time.Time) []time.Time {
+	if slotLen <= 0 || !hours.Close.After(hours.Open) {
+		return []time.Time{}
+	}
+	active := activeSorted(bookings)
+	free := []time.Time{}
+	for slotStart := hours.Open.UTC(); slotStart.Before(hours.Close); slotStart = slotStart.Add(slotLen) {
+		if slotStart.Before(now) {
+			continue
+		}
+		slotEnd := slotStart.Add(slotLen)
+		if !hasConflict(slotStart, slotEnd, active) {
+			free = append(free, slotStart)
+		}
+	}
+	return free
+}
+
+// BookSlot validates a scan request and returns a new slice with the booking added.
+func BookSlot(hours Hours, req Booking, bookings []Booking, now time.Time) ([]Booking, error) {
+	if !req.End.After(req.Start) {
+		return nil, ErrInvalidSlot
+	}
+	if req.Start.Before(hours.Open) || req.End.After(hours.Close) {
+		return nil, ErrOutsideHours
+	}
+	if req.Start.Before(now) {
+		return nil, ErrInThePast
+	}
+	active := activeSorted(bookings)
+	if hasConflict(req.Start, req.End, active) {
+		return nil, ErrSlotTaken
+	}
+	out := make([]Booking, len(bookings)+1)
+	copy(out, bookings)
+	req.Start = req.Start.UTC()
+	req.End = req.End.UTC()
+	req.Cancelled = false
+	out[len(bookings)] = req
+	return out, nil
+}
+
+---TESTS---
+Input: func() any { h := Hours{Open: utc(8, 0), Close: utc(10, 0)}; b := []Booking{{ID: "m1", Start: utc(8, 30), End: utc(9, 0)}}; return AvailableSlots(h, mins(30), b, utc(7, 30)) }()
+Expected: ["2026-05-10T08:00:00Z", "2026-05-10T09:00:00Z", "2026-05-10T09:30:00Z"]
+Description: Open 08:00 to 10:00 with 08:30 booked offers 08:00, 09:00, and 09:30
+
+Input: func() any { h := Hours{Open: utc(8, 0), Close: utc(9, 15)}; slots := AvailableSlots(h, mins(30), nil, utc(7, 0)); _, err := BookSlot(h, Booking{ID: "m1", Start: utc(9, 0), End: utc(9, 30)}, nil, utc(7, 0)); return []any{slots, errIs(err, ErrOutsideHours)} }()
+Expected: [["2026-05-10T08:00:00Z", "2026-05-10T08:30:00Z"], true]
+Description: A 30-minute slot at 09:00 is not offered or bookable when the room closes at 09:15
+
+Input: func() any { h := Hours{Open: utc(8, 0), Close: utc(11, 0)}; b := []Booking{{ID: "m1", Start: utc(9, 0), End: utc(9, 30)}}; _, err := BookSlot(h, Booking{ID: "m2", Start: utc(8, 30), End: utc(10, 0)}, b, utc(7, 0)); return errIs(err, ErrSlotTaken) }()
+Expected: true
+Description: A new scan that wraps an existing booking is rejected with ErrSlotTaken
+
+Input: func() any { h := Hours{Open: utc(8, 0), Close: utc(10, 0)}; b := []Booking{{ID: "m1", Start: utc(8, 0), End: utc(8, 30)}}; next, err1 := BookSlot(h, Booking{ID: "m2", Start: utc(8, 30), End: utc(9, 0)}, b, utc(8, 30)); _, err2 := BookSlot(h, Booking{ID: "m3", Start: utc(8, 29), End: utc(8, 59)}, b, utc(8, 30)); return []any{err1 == nil, len(next), errIs(err2, ErrInThePast)} }()
+Expected: [true, 2, true]
+Description: Touching end-to-start at exactly now succeeds, while starting 1 minute before now gives ErrInThePast
+
+Input: func() any { h := Hours{Open: utc(8, 0), Close: utc(9, 30)}; b := []Booking{{ID: "m1", Start: utc(8, 30), End: utc(9, 0), Cancelled: true}}; return AvailableSlots(h, mins(30), b, utc(8, 10)) }()
+Expected: ["2026-05-10T08:30:00Z", "2026-05-10T09:00:00Z"]
+Description: Cancelled booking frees 08:30, and 08:00 is skipped because it is before now (08:10)
+
+Input: func() any { h := Hours{Open: utc(8, 0), Close: utc(10, 0)}; b := []Booking{{ID: "m2", Start: utc(9, 30), End: utc(10, 0)}, {ID: "m1", Start: utc(8, 30), End: utc(9, 0)}}; slots := AvailableSlots(h, mins(30), b, utc(7, 0)); out, err := BookSlot(h, Booking{ID: "m3", Start: utc(8, 0), End: utc(8, 30)}, b, utc(7, 0)); return []any{slots, err == nil, len(b), len(out)} }()
+Expected: [["2026-05-10T08:00:00Z", "2026-05-10T09:00:00Z"], true, 2, 3]
+Description: Unsorted bookings still produce sorted free slots and BookSlot does not mutate the caller's slice
+
+Input: func() any { h := Hours{Open: utc(8, 0), Close: utc(9, 30)}; b := []Booking{{ID: "m1", Start: utc(9, 10), End: utc(9, 20)}}; slots := AvailableSlots(h, mins(30), b, utc(8, 30)); _, err := BookSlot(h, Booking{ID: "m2", Start: utc(9, 0), End: utc(9, 0)}, b, utc(7, 0)); return []any{slots, errIs(err, ErrInvalidSlot)} }()
+Expected: [["2026-05-10T08:30:00Z"], true]
+Description: Exact now at 08:30 is offered, a booking inside 09:00-09:30 blocks it, and zero-length request gives ErrInvalidSlot
+
+---REFERENCE---
+package main
+
+import (
+	"slices"
+	"time"
+)
+
+func overlaps(aStart, aEnd, bStart, bEnd time.Time) bool {
+	return aStart.Before(bEnd) && bStart.Before(aEnd)
+}
+
+func activeSorted(bookings []Booking) []Booking {
+	active := make([]Booking, 0, len(bookings))
+	for _, b := range bookings {
+		if !b.Cancelled {
+			active = append(active, b)
+		}
+	}
+	slices.SortFunc(active, func(a, b Booking) int {
+		return a.Start.Compare(b.Start)
+	})
+	return active
+}
+
+func hasConflict(start, end time.Time, active []Booking) bool {
+	for _, b := range active {
+		if overlaps(start, end, b.Start, b.End) {
+			return true
+		}
+	}
+	return false
+}
+
+// AvailableSlots returns the UTC start times of all free slots that fit inside hours.
+func AvailableSlots(hours Hours, slotLen time.Duration, bookings []Booking, now time.Time) []time.Time {
+	if slotLen <= 0 || !hours.Close.After(hours.Open) {
+		return []time.Time{}
+	}
+	active := activeSorted(bookings)
+	free := []time.Time{}
+	for slotStart := hours.Open.UTC(); ; slotStart = slotStart.Add(slotLen) {
+		slotEnd := slotStart.Add(slotLen)
+		if slotEnd.After(hours.Close) {
+			break
+		}
+		if slotStart.Before(now) {
+			continue
+		}
+		if !hasConflict(slotStart, slotEnd, active) {
+			free = append(free, slotStart)
+		}
+	}
+	return free
+}
+
+// BookSlot validates a scan request and returns a new slice with the booking added.
+func BookSlot(hours Hours, req Booking, bookings []Booking, now time.Time) ([]Booking, error) {
+	if !req.End.After(req.Start) {
+		return nil, ErrInvalidSlot
+	}
+	if req.Start.Before(hours.Open) || req.End.After(hours.Close) {
+		return nil, ErrOutsideHours
+	}
+	if req.Start.Before(now) {
+		return nil, ErrInThePast
+	}
+	active := activeSorted(bookings)
+	if hasConflict(req.Start, req.End, active) {
+		return nil, ErrSlotTaken
+	}
+	out := make([]Booking, len(bookings)+1)
+	copy(out, bookings)
+	req.Start = req.Start.UTC()
+	req.End = req.End.UTC()
+	req.Cancelled = false
+	out[len(bookings)] = req
+	return out, nil
+}
