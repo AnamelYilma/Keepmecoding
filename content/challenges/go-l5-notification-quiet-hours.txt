@@ -1,0 +1,267 @@
+---METADATA---
+track: 5
+level: 5
+type: Fix Bug
+topic: Notifications
+title: Fix Quiet Hours Routing Across Midnight in Go
+summary: A parcel delivery app wakes customers at 23:30 because quiet hours break when the window crosses midnight. Fix the Go routing check without silencing security alerts.
+editableLanguage: go
+editableFiles: router.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A parcel delivery app sends alerts when a driver is 5 stops away, when a parcel lands in a locker, or when a new phone signs in.
+- Customers set quiet hours from 22:00 to 07:00 so late parcel updates do not buzz their phone at night.
+- Right now, customers with 22:00 to 07:00 quiet hours still get SMS and push alerts at 23:30 and 06:00. Support is getting angry emails, while daytime quiet windows work fine.
+- channel = a way to reach the customer, here ChannelEmail, ChannelSMS, or ChannelPush.
+- quiet hours = a daily window when noisy alerts (SMS and push) are held back, while silent email still goes out.
+- midnight-crossing window = a time window whose start is later in the day than its end, like 22:00 to 07:00.
+
+GOAL:
+- Fix InQuietHours in router.go so RouteAlert respects quiet hours both during the day and across midnight.
+- It answers one question: is the given time inside the customer's quiet window?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: InQuietHours uses one "and" check for every window, so any window that crosses midnight always returns false and lets noisy alerts through all night.
+- Expected: InQuietHours returns true inside both same-day windows and midnight-crossing windows. RouteAlert still sends security alerts at any hour and still allows email during quiet hours.
+
+LEARN FIRST:
+- Typed constants = defining a custom type like "type Mode string" with named constants so the compiler catches wrong values.
+    type Mode string
+    const (
+        ModeFast Mode = "fast"
+        ModeEco  Mode = "eco"
+    )
+    func label(m Mode) string { return "mode:" + string(m) }
+    fmt.Println(label(ModeEco)) // prints: mode:eco
+- Time of day from time.Time = use now.Hour()*60 + now.Minute() to turn a clock time into minutes since 00:00 (0 to 1439).
+    t := time.Date(2026, 1, 1, 9, 30, 0, 0, time.UTC)
+    fmt.Println(t.Hour()*60 + t.Minute()) // prints: 570
+- Wrapped range = a range that wraps past the end back to 0, like 340 to 20 on a compass. Use "or" instead of "and".
+    deg := 350
+    fmt.Println(deg >= 340 && deg < 20, deg >= 340 || deg < 20) // prints: false true
+
+BUSINESS LOGIC:
+- Quiet hours include StartMinute and stop right before EndMinute. At 07:00 (minute 420), morning parcel alerts resume.
+- If StartMinute equals EndMinute, quiet hours are disabled and InQuietHours returns false.
+- During quiet hours, RouteAlert holds back ChannelSMS and ChannelPush, and still sends ChannelEmail. Email does not wake a sleeping customer.
+- KindSecurity alerts are must-send: they ignore quiet hours and go out on all channels chosen for security, with Reason "security_override" when quiet hours are active.
+- If the customer has no channels configured for that alert kind, RouteAlert returns Reason "no_channels" with empty Send and Suppressed slices.
+- Never change the slice stored inside prefs.Channels in place. Copy channels into a new slice.
+
+WHERE TO WORK:
+- Edit: router.go, function InQuietHours.
+- Reference: types.go has Channel, AlertKind, QuietWindow, Preferences, Alert, Decision, and atTime. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Trace InQuietHours with StartMinute = 1320 (22:00), EndMinute = 420 (07:00), and now = 23:30 (1410).
+2. Ask why the single comparison fails when StartMinute > EndMinute.
+3. Split the comparison into two cases based on whether StartMinute is before or after EndMinute.
+4. Check the exact boundary at EndMinute (07:00) to be sure it returns false.
+
+EDGE CASES TO WATCH:
+- Window 22:00 to 07:00 at 23:30 -> quiet is true, SMS/push suppressed.
+- Window 22:00 to 07:00 at 06:59 -> quiet is true; at 07:00 -> quiet is false.
+- Window 22:00 to 07:00 at 22:00 -> quiet is true.
+- Window 12:00 to 14:00 (same day) at 13:00 -> quiet is true; at 14:00 -> quiet is false.
+- StartMinute == EndMinute -> quiet is false.
+- KindSecurity at 23:30 during 22:00 to 07:00 -> all security channels sent, Reason "security_override".
+
+FINISH CHECKLIST:
+- InQuietHours(now, q) returns true for both same-day and midnight-crossing windows (tests 1, 2, 3).
+- RouteAlert(alert, prefs, now) suppresses SMS/push during quiet hours, keeps email, and lets KindSecurity through (tests 1 to 5).
+
+HINTS:
+- Hint 1: Look at the return line of InQuietHours. Plug in 1410 >= 1320 && 1410 < 420.
+- Hint 2: A same-day window is one unbroken block from start to end, while a midnight-crossing window splits into two pieces: from start to 1440, and from 0 to end.
+- Hint 3: Keep the equal-bounds guard at the top, turn the clock time into minutes once, then handle the normal case and the midnight-crossing case separately.
+
+---FILE: types.go (readonly)---
+package main
+
+import "time"
+
+// Channel is a delivery medium for a customer alert.
+type Channel string
+
+const (
+	ChannelEmail Channel = "email"
+	ChannelSMS   Channel = "sms"
+	ChannelPush  Channel = "push"
+)
+
+// AlertKind identifies the category of a parcel alert.
+type AlertKind string
+
+const (
+	KindDeliveryUpdate AlertKind = "delivery_update"
+	KindDoorstep       AlertKind = "doorstep"
+	KindSecurity       AlertKind = "security"
+)
+
+// QuietWindow defines daily quiet hours in minutes from midnight (0..1439).
+type QuietWindow struct {
+	StartMinute int
+	EndMinute   int
+}
+
+// Preferences holds a customer's channel choices and quiet hours.
+type Preferences struct {
+	Channels map[AlertKind][]Channel
+	Quiet    QuietWindow
+}
+
+// Alert is one notification event to route.
+type Alert struct {
+	Kind    AlertKind
+	Message string
+}
+
+// Decision describes which channels fire and which are held back.
+type Decision struct {
+	Send       []Channel `json:"send"`
+	Suppressed []Channel `json:"suppressed"`
+	Reason     string    `json:"reason"`
+}
+
+// atTime builds a fixed UTC time at the given hour and minute.
+func atTime(hour, min int) time.Time {
+	return time.Date(2026, 4, 10, hour, min, 0, 0, time.UTC)
+}
+
+---FILE: router.go---
+package main
+
+import "time"
+
+// InQuietHours reports whether now falls inside the daily quiet window q.
+func InQuietHours(now time.Time, q QuietWindow) bool {
+	if q.StartMinute == q.EndMinute {
+		return false
+	}
+	minute := now.Hour()*60 + now.Minute()
+	return minute >= q.StartMinute && minute < q.EndMinute
+}
+
+// RouteAlert decides which channels should send alert at time now.
+func RouteAlert(alert Alert, prefs Preferences, now time.Time) Decision {
+	wanted := prefs.Channels[alert.Kind]
+	if len(wanted) == 0 {
+		return Decision{Send: []Channel{}, Suppressed: []Channel{}, Reason: "no_channels"}
+	}
+
+	quiet := InQuietHours(now, prefs.Quiet)
+
+	if alert.Kind == KindSecurity {
+		send := make([]Channel, len(wanted))
+		copy(send, wanted)
+		reason := "ok"
+		if quiet {
+			reason = "security_override"
+		}
+		return Decision{Send: send, Suppressed: []Channel{}, Reason: reason}
+	}
+
+	if !quiet {
+		send := make([]Channel, len(wanted))
+		copy(send, wanted)
+		return Decision{Send: send, Suppressed: []Channel{}, Reason: "ok"}
+	}
+
+	send := []Channel{}
+	suppressed := []Channel{}
+	for _, ch := range wanted {
+		if ch == ChannelEmail {
+			send = append(send, ch)
+		} else {
+			suppressed = append(suppressed, ch)
+		}
+	}
+	reason := "ok"
+	if len(suppressed) > 0 {
+		reason = "quiet_hours"
+	}
+	return Decision{Send: send, Suppressed: suppressed, Reason: reason}
+}
+
+---TESTS---
+Input: RouteAlert(Alert{Kind: KindDeliveryUpdate, Message: "5 stops away"}, Preferences{Channels: map[AlertKind][]Channel{KindDeliveryUpdate: {ChannelEmail, ChannelPush}}, Quiet: QuietWindow{StartMinute: 12 * 60, EndMinute: 14 * 60}}, atTime(13, 0))
+Expected: {"send": ["email"], "suppressed": ["push"], "reason": "quiet_hours"}
+Description: Same-day quiet hours (12:00 to 14:00) suppress push at 13:00 while keeping email
+
+Input: RouteAlert(Alert{Kind: KindDoorstep, Message: "At your door"}, Preferences{Channels: map[AlertKind][]Channel{KindDoorstep: {ChannelEmail, ChannelSMS, ChannelPush}}, Quiet: QuietWindow{StartMinute: 22 * 60, EndMinute: 7 * 60}}, atTime(23, 30))
+Expected: {"send": ["email"], "suppressed": ["sms", "push"], "reason": "quiet_hours"}
+Description: Midnight-crossing quiet hours (22:00 to 07:00) suppress SMS and push at 23:30 while keeping email
+
+Input: func() any { q := QuietWindow{StartMinute: 22 * 60, EndMinute: 7 * 60}; day := QuietWindow{StartMinute: 12 * 60, EndMinute: 14 * 60}; return []bool{InQuietHours(atTime(22, 0), q), InQuietHours(atTime(6, 59), q), InQuietHours(atTime(7, 0), q), InQuietHours(atTime(13, 0), day), InQuietHours(atTime(14, 0), day), InQuietHours(atTime(10, 0), QuietWindow{StartMinute: 600, EndMinute: 600})} }()
+Expected: [true, true, false, true, false, false]
+Description: Midnight-crossing and same-day windows include StartMinute, exclude EndMinute, and treat equal start/end as off
+
+Input: RouteAlert(Alert{Kind: KindSecurity, Message: "New login"}, Preferences{Channels: map[AlertKind][]Channel{KindSecurity: {ChannelEmail, ChannelSMS}}, Quiet: QuietWindow{StartMinute: 22 * 60, EndMinute: 7 * 60}}, atTime(23, 30))
+Expected: {"send": ["email", "sms"], "suppressed": [], "reason": "security_override"}
+Description: Security alerts ignore midnight-crossing quiet hours and report security_override
+
+Input: RouteAlert(Alert{Kind: KindDoorstep, Message: "Delivered"}, Preferences{Channels: map[AlertKind][]Channel{}, Quiet: QuietWindow{StartMinute: 22 * 60, EndMinute: 7 * 60}}, atTime(23, 30))
+Expected: {"send": [], "suppressed": [], "reason": "no_channels"}
+Description: Missing channels for an alert kind returns no_channels with empty slices
+
+---REFERENCE---
+package main
+
+import "time"
+
+// InQuietHours reports whether now falls inside the daily quiet window q.
+func InQuietHours(now time.Time, q QuietWindow) bool {
+	if q.StartMinute == q.EndMinute {
+		return false
+	}
+	minute := now.Hour()*60 + now.Minute()
+	if q.StartMinute < q.EndMinute {
+		return minute >= q.StartMinute && minute < q.EndMinute
+	}
+	return minute >= q.StartMinute || minute < q.EndMinute
+}
+
+// RouteAlert decides which channels should send alert at time now.
+func RouteAlert(alert Alert, prefs Preferences, now time.Time) Decision {
+	wanted := prefs.Channels[alert.Kind]
+	if len(wanted) == 0 {
+		return Decision{Send: []Channel{}, Suppressed: []Channel{}, Reason: "no_channels"}
+	}
+
+	quiet := InQuietHours(now, prefs.Quiet)
+
+	if alert.Kind == KindSecurity {
+		send := make([]Channel, len(wanted))
+		copy(send, wanted)
+		reason := "ok"
+		if quiet {
+			reason = "security_override"
+		}
+		return Decision{Send: send, Suppressed: []Channel{}, Reason: reason}
+	}
+
+	if !quiet {
+		send := make([]Channel, len(wanted))
+		copy(send, wanted)
+		return Decision{Send: send, Suppressed: []Channel{}, Reason: "ok"}
+	}
+
+	send := []Channel{}
+	suppressed := []Channel{}
+	for _, ch := range wanted {
+		if ch == ChannelEmail {
+			send = append(send, ch)
+		} else {
+			suppressed = append(suppressed, ch)
+		}
+	}
+	reason := "ok"
+	if len(suppressed) > 0 {
+		reason = "quiet_hours"
+	}
+	return Decision{Send: send, Suppressed: suppressed, Reason: reason}
+}
