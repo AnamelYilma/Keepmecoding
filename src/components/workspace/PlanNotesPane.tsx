@@ -20,12 +20,12 @@ export function PlanNotesPane({
   return (
     <section
       aria-label="Plan and notes"
-      className="flex flex-col shrink-0 h-44 sm:h-48 pt-3 mt-3 border-t border-white/8"
+      className="flex flex-col flex-1 min-h-0 bg-[#12151e] border border-white/12 rounded-xl overflow-hidden shadow-lg"
     >
-      <div className="shrink-0 px-2 pb-1.5 flex items-center justify-between gap-2">
+      <div className="shrink-0 bg-[#090A0F] border-b border-white/10 px-3 py-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
           <FileText className="w-3.5 h-3.5 text-[#88BDA4] shrink-0" aria-hidden="true" />
-          <span className="text-[11px] font-mono font-semibold uppercase tracking-wider text-zinc-300 truncate">
+          <span className="text-[11px] font-mono font-semibold uppercase tracking-wider text-zinc-200 truncate">
             Plan &amp; Notes
           </span>
         </div>
@@ -52,14 +52,16 @@ export function PlanNotesPane({
         )}
       </div>
 
-      <textarea
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        aria-label="Plan steps and companion file notes"
-        placeholder={'1. Check edge inputs first\n2. Note types/helpers from files\n3. Outline core logic'}
-        spellCheck={false}
-        className="flex-1 w-full resize-none rounded-lg bg-[#090A0F] border border-white/10 focus:border-[#88BDA4]/60 p-2.5 text-xs font-mono text-zinc-200 placeholder:text-zinc-500 leading-relaxed focus:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
-      />
+      <div className="p-2 flex-1 flex flex-col min-h-0">
+        <textarea
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          aria-label="Plan steps and companion file notes"
+          placeholder={'1. Check edge inputs first\n2. Note types/helpers from files\n3. Outline core logic'}
+          spellCheck={false}
+          className="flex-1 w-full resize-none rounded-lg bg-[#090A0F] border border-white/10 focus:border-[#88BDA4]/60 p-2.5 text-xs font-mono text-zinc-200 placeholder:text-zinc-500 leading-relaxed focus:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+        />
+      </div>
     </section>
   );
 }
