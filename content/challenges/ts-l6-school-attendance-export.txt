@@ -1,0 +1,282 @@
+---METADATA---
+track: 9
+level: 6
+type: Build Logic
+topic: Export
+title: Stream School Attendance CSV Export
+summary: A school portal runs out of memory when teachers export a full year of attendance records. Build an async generator that streams safe CSV lines one page at a time.
+editableLanguage: typescript
+editableFiles: src/export.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A school portal lets office staff download a CSV file of student attendance for the whole year.
+- When the school has thousands of students, loading every record into one giant array crashes the browser tab.
+- Also, a student note like "=cmd|..." can trick Excel into running a formula when the office opens the file.
+- streaming = fetching and sending one small page at a time so memory stays flat even for huge exports.
+- page = one small batch of rows returned by the source at a time.
+- cursor = a bookmark string (or null at the start) that tells the source where the next page begins.
+- async generator = a function marked "async function*" that uses "await" to fetch data and "yield" to emit one result at a time.
+- formula injection = a trick where a cell starting with =, +, -, @, tab, or carriage return runs as a spreadsheet formula when opened.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Build src/export.ts: guardFormula, escapeCsvCell, formatCsvRow and streamAttendanceCsv.
+- The question streamAttendanceCsv answers: how do we emit safe CSV lines page by page, keep memory bounded, and report how many rows were written if the source fails?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: guardFormula and escapeCsvCell return the input unchanged, formatCsvRow joins without escaping, and streamAttendanceCsv yields nothing.
+- Expected: streamAttendanceCsv validates limit, yields the CSV header, then fetches and yields one page at a time.
+- Expected: dangerous formula prefixes get a leading single quote, special CSV characters are quoted, and a source error yields an error event with rowsWritten.
+
+LEARN FIRST:
+- async function* = an async generator lets a caller read items with "for await". It pauses at each "yield" and only fetches the next batch when the caller asks for more.
+    async function* streamNumbers(batches: number[][]): AsyncGenerator<number> {
+      for (const batch of batches) {
+        const items = await Promise.resolve(batch);
+        for (const n of items) {
+          yield n * 2;
+        }
+      }
+    }
+    const out: number[] = [];
+    for await (const x of streamNumbers([[1, 2], [3]])) {
+      out.push(x);
+      if (out.length === 2) break;
+    }
+    console.log(out.join(",")); // prints: 2,4
+
+BUSINESS LOGIC:
+- Validate limit before calling source.fetchPage. If limit is not a whole number >= 1, yield { kind: "error", rowsWritten: 0, message: "bad_limit" } and stop.
+- Yield the header line first: { kind: "line", text: "studentId,studentName,date,status,note" }. The header does not count toward rowsWritten.
+- Fetch one page at a time using source.fetchPage(cursor, limit), starting with cursor = null. Yield each row right away before asking for the next page.
+- Never collect all pages in an array first. If the caller stops after page 1, page 2 must never be requested.
+- Guard every cell against formula injection: if a cell starts with =, +, -, @, tab (\t), or carriage return (\r), prepend a single quote ('). This stops spreadsheet apps from running user text as code.
+- Escape CSV cells after guarding: if a cell has a comma, double quote, newline (\n), or carriage return (\r), wrap it in double quotes and double any quote inside. All five attendance fields are text, so every column goes through this check.
+- If source.fetchPage throws an error, stop cleanly and yield { kind: "error", rowsWritten, message } with the count of rows already yielded.
+- When nextCursor is null, yield { kind: "done", rowsWritten } and finish.
+
+TARGET BOUNDARY:
+- Edit: src/export.ts, functions guardFormula, escapeCsvCell, formatCsvRow and streamAttendanceCsv.
+- Reference: src/types.ts has AttendanceRecord, AttendancePage, AttendanceSource and ExportEvent. Do not change it.
+- Reference: src/fixtures.ts has createFakeSource for building multi-page and failing test sources. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- At most one page of rows is held in memory at once. Reading only the first page never triggers a fetch for page 2.
+- An empty export (0 rows, nextCursor null) still yields the header line and { kind: "done", rowsWritten: 0 }.
+- streamAttendanceCsv never lets a source error escape as an uncaught rejection. It always yields an error event.
+- Formula guarding runs before CSV quoting so a quoted cell like '"=SUM(A1)"' becomes `"'=SUM(A1)"` (starts with `'`, not `"`).
+
+HOW TO APPROACH THIS:
+1. Build the small string helpers first: guardFormula, then escapeCsvCell, then formatCsvRow.
+2. In escapeCsvCell, check the order: guard the formula starter first, then check if the result needs CSV quotes.
+3. In streamAttendanceCsv, check limit first, then yield the header line.
+4. Loop with cursor starting at null: wrap fetchPage in try/catch, yield each formatted row, increment rowsWritten, and stop on null nextCursor.
+
+EDGE CASES & CONSTRAINTS:
+- limit = 0 or 1.5 -> yields only { kind: "error", rowsWritten: 0, message: "bad_limit" }.
+- 3 pages, caller breaks after 2 data rows -> pagesRequested is 1, never 3.
+- Note "=1+1" or "+44" or "-" or "@sum" or "\t=1" or "\r=2" -> prefixed with `'` (`'=1+1`, `'+44`, `'-`, `'@sum`, `'\t=1`, `'\r=2`).
+- Note `Late, "bus"` or multi-line note -> wrapped in double quotes with inner quotes doubled (`"Late, ""bus"""`).
+- Note `=cmd, test` -> guarded first (`'=cmd, test`), then quoted (`"'=cmd, test"`).
+- Source rejects on page 2 after 2 rows -> yields header, 2 rows, then { kind: "error", rowsWritten: 2, message: "db_down" }.
+
+FINISH CHECKLIST:
+- guardFormula(value) prefixes =, +, -, @ with a single quote (test 3).
+- escapeCsvCell(value) and formatCsvRow(cells) quote commas, quotes and newlines properly (tests 3, 4).
+- streamAttendanceCsv(source, limit) streams page by page without loading all pages (tests 1, 2).
+- Error handling yields { kind: "error", rowsWritten, message } for bad limit or source failure (tests 5, 6).
+
+HINTS:
+- Hint 1: Write guardFormula and escapeCsvCell as pure functions and test your mental model on `=cmd, "hi"`. Does the quote or the `'` come first?
+- Hint 2: In streamAttendanceCsv, you only need one `let cursor: string | null = null` variable and a `while (true)` loop that breaks when `page.nextCursor === null`.
+- Hint 3: Inside the loop, fetch one page in try/catch and yield an error event if it fails. Otherwise yield each row, update the count, and stop when nextCursor is null.
+
+---FILE: src/types.ts (readonly)---
+export interface AttendanceRecord {
+  studentId: string;
+  studentName: string;
+  date: string;
+  status: "present" | "absent" | "late";
+  note: string;
+}
+
+export interface AttendancePage {
+  rows: AttendanceRecord[];
+  nextCursor: string | null;
+}
+
+export interface AttendanceSource {
+  fetchPage(cursor: string | null, limit: number): Promise<AttendancePage>;
+}
+
+export type ExportEvent =
+  | { kind: "line"; text: string }
+  | { kind: "done"; rowsWritten: number }
+  | { kind: "error"; rowsWritten: number; message: string };
+
+---FILE: src/fixtures.ts (readonly)---
+import type { AttendancePage, AttendanceRecord, AttendanceSource } from "./types";
+
+export interface FakeSourceHandle {
+  source: AttendanceSource;
+  getPagesRequested: () => number;
+}
+
+export function createFakeSource(
+  pages: AttendanceRecord[][],
+  failAtPage?: number,
+): FakeSourceHandle {
+  let calls = 0;
+  const source: AttendanceSource = {
+    async fetchPage(cursor: string | null, _limit: number): Promise<AttendancePage> {
+      calls += 1;
+      if (calls > pages.length + 2) {
+        throw new Error("too_many_requests");
+      }
+      if (failAtPage !== undefined && calls === failAtPage) {
+        throw new Error("db_down");
+      }
+      let index = 0;
+      if (cursor !== null) {
+        const match = /^page_(\d+)$/.exec(cursor);
+        if (!match) {
+          throw new Error("bad_cursor");
+        }
+        index = Number(match[1]) - 1;
+      }
+      const rows = pages[index] ?? [];
+      const nextCursor = index + 1 < pages.length ? `page_${index + 2}` : null;
+      return { rows, nextCursor };
+    },
+  };
+  return { source, getPagesRequested: () => calls };
+}
+
+---FILE: src/export.ts---
+import type { AttendanceSource, ExportEvent } from "./types";
+
+export function guardFormula(value: string): string {
+  // TODO: prefix values starting with =, +, - or @ with a single quote.
+  return value;
+}
+
+export function escapeCsvCell(value: string): string {
+  // TODO: guard against formulas, then quote if needed.
+  return value;
+}
+
+export function formatCsvRow(cells: string[]): string {
+  // TODO: escape each cell and join with commas.
+  return cells.join(",");
+}
+
+export async function* streamAttendanceCsv(
+  source: AttendanceSource,
+  limit: number,
+): AsyncGenerator<ExportEvent> {
+  // TODO: validate limit, yield header, stream pages, and handle source errors.
+  void source;
+  void limit;
+}
+
+---TESTS---
+Input: (async () => { const h = createFakeSource([[{ studentId: "s1", studentName: "Maya", date: "2026-04-01", status: "present", note: "on time" }]]); const events = []; for await (const ev of streamAttendanceCsv(h.source, 2)) events.push(ev); return events; })()
+Expected: [{ "kind": "line", "text": "studentId,studentName,date,status,note" }, { "kind": "line", "text": "s1,Maya,2026-04-01,present,on time" }, { "kind": "done", "rowsWritten": 1 }]
+Description: Single-page export yields header, data line, and done with 1 row written
+
+Input: (async () => { const h = createFakeSource([[{ studentId: "s1", studentName: "A", date: "2026-04-01", status: "present", note: "" }, { studentId: "s2", studentName: "B", date: "2026-04-01", status: "late", note: "" }], [{ studentId: "s3", studentName: "C", date: "2026-04-01", status: "absent", note: "" }], [{ studentId: "s4", studentName: "D", date: "2026-04-01", status: "present", note: "" }]]); const reqAtLine: number[] = []; for await (const ev of streamAttendanceCsv(h.source, 2)) { if (ev.kind === "line") reqAtLine.push(h.getPagesRequested()); if (reqAtLine.length === 3) break; } return { reqAtLine, totalReq: h.getPagesRequested() }; })()
+Expected: { "reqAtLine": [0, 1, 1], "totalReq": 1 }
+Description: Stopping after page 1 never fetches page 2 or page 3, proving bounded memory
+
+Input: (async () => { const h = createFakeSource([[{ studentId: "s1", studentName: "Ali", date: "2026-04-01", status: "present", note: "=SUM(A1)" }, { studentId: "s2", studentName: "Bo", date: "2026-04-01", status: "present", note: "+44" }, { studentId: "s3", studentName: "Cy", date: "2026-04-01", status: "present", note: "-" }, { studentId: "s4", studentName: "Di", date: "2026-04-01", status: "present", note: "@cmd" }, { studentId: "s5", studentName: "Eli", date: "2026-04-01", status: "present", note: "\t=1" }]]); const lines: string[] = []; for await (const ev of streamAttendanceCsv(h.source, 10)) { if (ev.kind === "line") lines.push(ev.text); } return lines.slice(1); })()
+Expected: ["s1,Ali,2026-04-01,present,'=SUM(A1)", "s2,Bo,2026-04-01,present,'+44", "s3,Cy,2026-04-01,present,'-", "s4,Di,2026-04-01,present,'@cmd", "s5,Eli,2026-04-01,present,'\t=1"]
+Description: Formula starters =, +, -, @, and tab are prefixed with a single quote
+
+Input: [escapeCsvCell('Late, "bus"'), escapeCsvCell("line1\nline2"), escapeCsvCell("=cmd, test"), escapeCsvCell("\r=2")]
+Expected: ["\"Late, \"\"bus\"\"\"", "\"line1\nline2\"", "\"'=cmd, test\"", "\"'\r=2\""]
+Description: Commas, quotes, newlines, and leading carriage returns are escaped, and formula guarding runs before quoting
+
+Input: (async () => { const h = createFakeSource([[{ studentId: "s1", studentName: "Maya", date: "2026-04-01", status: "present", note: "ok" }, { studentId: "s2", studentName: "Leo", date: "2026-04-01", status: "late", note: "bus" }], [{ studentId: "s3", studentName: "Zoe", date: "2026-04-01", status: "absent", note: "sick" }]], 2); const events = []; for await (const ev of streamAttendanceCsv(h.source, 2)) events.push(ev); return events[events.length - 1]; })()
+Expected: { "kind": "error", "rowsWritten": 2, "message": "db_down" }
+Description: Source error on page 2 stops cleanly and reports 2 rows already written
+
+Input: (async () => { const h = createFakeSource([]); const badZero = []; for await (const ev of streamAttendanceCsv(h.source, 0)) badZero.push(ev); const badFloat = []; for await (const ev of streamAttendanceCsv(h.source, 1.5)) badFloat.push(ev); const empty = []; for await (const ev of streamAttendanceCsv(h.source, 5)) empty.push(ev); return { badZero, badFloat, empty, calls: h.getPagesRequested() }; })()
+Expected: { "badZero": [{ "kind": "error", "rowsWritten": 0, "message": "bad_limit" }], "badFloat": [{ "kind": "error", "rowsWritten": 0, "message": "bad_limit" }], "empty": [{ "kind": "line", "text": "studentId,studentName,date,status,note" }, { "kind": "done", "rowsWritten": 0 }], "calls": 1 }
+Description: Bad limit stops before fetching, and an empty source still yields header and done 0
+
+Input: (async () => { const h = createFakeSource([[{ studentId: "s1", studentName: "Maya", date: "2026-04-01", status: "present", note: "ok" }, { studentId: "s2", studentName: "Leo", date: "2026-04-01", status: "late", note: "bus" }], [{ studentId: "s3", studentName: "Zoe", date: "2026-04-01", status: "absent", note: "sick" }]]); const events = []; for await (const ev of streamAttendanceCsv(h.source, 2)) events.push(ev); return { count: events.length, last: events[events.length - 1], pages: h.getPagesRequested() }; })()
+Expected: { "count": 5, "last": { "kind": "done", "rowsWritten": 3 }, "pages": 2 }
+Description: Multi-page export advances the cursor across pages and finishes with all 3 rows written
+
+---REFERENCE---
+import type { AttendanceSource, ExportEvent } from "./types";
+
+const FORMULA_STARTERS = ["=", "+", "-", "@", "\t", "\r"];
+
+export function guardFormula(value: string): string {
+  if (FORMULA_STARTERS.some((prefix) => value.startsWith(prefix))) {
+    return `'${value}`;
+  }
+  return value;
+}
+
+export function escapeCsvCell(value: string): string {
+  const safe = guardFormula(value);
+  if (
+    safe.includes(",") ||
+    safe.includes('"') ||
+    safe.includes("\n") ||
+    safe.includes("\r")
+  ) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+export function formatCsvRow(cells: string[]): string {
+  return cells.map(escapeCsvCell).join(",");
+}
+
+export async function* streamAttendanceCsv(
+  source: AttendanceSource,
+  limit: number,
+): AsyncGenerator<ExportEvent> {
+  if (!Number.isInteger(limit) || limit < 1) {
+    yield { kind: "error", rowsWritten: 0, message: "bad_limit" };
+    return;
+  }
+
+  yield { kind: "line", text: "studentId,studentName,date,status,note" };
+
+  let cursor: string | null = null;
+  let rowsWritten = 0;
+
+  while (true) {
+    let page;
+    try {
+      page = await source.fetchPage(cursor, limit);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "source_error";
+      yield { kind: "error", rowsWritten, message };
+      return;
+    }
+
+    for (const r of page.rows) {
+      yield {
+        kind: "line",
+        text: formatCsvRow([r.studentId, r.studentName, r.date, r.status, r.note]),
+      };
+      rowsWritten += 1;
+    }
+
+    if (page.nextCursor === null) {
+      break;
+    }
+    cursor = page.nextCursor;
+  }
+
+  yield { kind: "done", rowsWritten };
+}
