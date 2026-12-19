@@ -1,0 +1,242 @@
+---METADATA---
+track: 8
+level: 7
+type: Build Logic
+topic: External APIs
+title: Clinic SMS Circuit Breaker
+summary: Build an async circuit breaker for a clinic appointment reminder service so an SMS provider outage fails fast instead of piling up hanging jobs.
+editableLanguage: typescript
+editableFiles: src/breaker.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A clinic sends appointment reminder texts to patients through an external SMS provider.
+- When the SMS provider goes down, reminder jobs hang waiting on network timeouts. The job queue backs up and delays all clinic alerts.
+- Build a circuit breaker that stops calling the SMS provider after repeated failures, waits out a cool-down, and tests recovery with one trial call.
+- circuit breaker = a guard that stops calling a failing service for a while, like a house fuse, so your app fails fast instead of waiting on timeouts.
+- closed = normal mode where every call goes through to the SMS provider.
+- open = blocked mode where calls reject right away without touching the SMS provider.
+- half-open = recovery test mode where one trial call checks if the SMS provider is back.
+- cool-down = the wait time in milliseconds while the breaker stays open before allowing one trial call.
+- fail fast = reject right away with CircuitOpenError without calling the external service.
+- injected clock = a time function (options.now) passed in by the caller so tests can control time without waiting.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Build CircuitBreaker in src/breaker.ts with constructor, state getter, and async call<T>(fn).
+- The question call<T> answers: should we call the SMS provider now, or reject right away with CircuitOpenError?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: CircuitBreaker.call is a stub that always runs fn directly, so outages hang every job.
+- Expected: N failures in a row open the breaker. Calls during cool-down reject with CircuitOpenError. After cool-down, one trial call runs in half-open; success closes the breaker and failure opens it again with a fresh cool-down.
+
+LEARN FIRST:
+- try / finally = a cleanup block that always runs when async work finishes, whether the Promise succeeds or rejects.
+    class Runner {
+      busy = false;
+      async run(fn: () => Promise<string>): Promise<string> {
+        if (this.busy) return "skipped";
+        this.busy = true;
+        try {
+          return await fn();
+        } finally {
+          this.busy = false;
+        }
+      }
+    }
+
+    async function demo() {
+      const r = new Runner();
+      try {
+        await r.run(async () => { throw new Error("boom"); });
+      } catch {}
+      console.log(r.busy); // prints: false
+    }
+    demo();
+
+BUSINESS LOGIC:
+- Start in "closed" state with 0 consecutive failures.
+- In "closed" state, run fn(). If it resolves, reset failures to 0 and return its value.
+- If fn() rejects in "closed" state, add 1 to failures and rethrow the error. Once failures reaches failureThreshold, switch to "open" and record openedAt from options.now().
+- In "open" state, if now() - openedAt is less than cooldownMs, reject immediately with CircuitOpenError without calling fn().
+- When now() - openedAt is at least cooldownMs, move to "half-open" and run fn() as the single trial call.
+- While that trial call is still pending, any second call() must reject immediately with CircuitOpenError. Allowing 20 reminder jobs to test at once would overload a recovering SMS API.
+- When the trial call settles, clear the trial flag (probing) in all cases. If it resolved, switch to "closed" and reset failures to 0. If it rejected, switch back to "open" with a fresh openedAt from options.now(), and rethrow the error.
+
+TARGET BOUNDARY:
+- Edit: src/breaker.ts, class CircuitBreaker (state getter and async call<T>).
+- Reference: src/types.ts has BreakerState, BreakerOptions, and CircuitOpenError. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- When open before cooldownMs passes, fn is never called and call rejects with CircuitOpenError.
+- In half-open, only one trial call runs at a time; concurrent calls reject with CircuitOpenError.
+- A rejected trial call always clears the probe flag and records a fresh openedAt timestamp.
+- Time always comes from the injected now() function, never Date.now().
+
+HOW TO APPROACH THIS:
+1. Store the options and track state, failures, openedAt, and whether a half-open trial is in flight.
+2. Before awaiting fn(), decide if the call is blocked, normal, or the single half-open trial.
+3. Wrap await fn() in try/catch/finally so both success and failure update the state cleanly and always clear the trial flag.
+4. Rethrow the original error from fn() on failure; only throw CircuitOpenError when the breaker itself blocks the call.
+
+EDGE CASES & CONSTRAINTS:
+- 2 failures, 1 success, 1 failure with threshold 3 -> still "closed", failures is 1.
+- 3 failures in a row with threshold 3 -> state is "open", 4th call throws CircuitOpenError without calling fn.
+- Call at openedAt + cooldownMs - 1 -> still "open", throws CircuitOpenError.
+- Call at exactly openedAt + cooldownMs -> moves to "half-open" and runs fn.
+- Second call started while half-open trial is still pending -> rejects with CircuitOpenError immediately.
+- Half-open trial rejects -> state is "open", openedAt is refreshed, next call before cooldownMs throws CircuitOpenError.
+- Half-open trial resolves -> state is "closed", failures is 0, returns fn's value.
+
+FINISH CHECKLIST:
+- CircuitBreaker starts "closed" and opens after N consecutive failures (tests 1 and 2).
+- Open breaker rejects with CircuitOpenError before cooldownMs and allows one trial at cooldownMs (tests 3 and 4).
+- Concurrent call during half-open trial rejects with CircuitOpenError (test 4).
+- Failed trial refreshes openedAt and successful trial closes with 0 failures (tests 5 and 6).
+- Threshold 1 rethrows the original error and opens the breaker on the first failure (test 7).
+
+HINTS:
+- Hint 1: Check the state transition before calling fn(). If you wait until after await fn(), a second call could sneak into half-open while the first is pending.
+- Hint 2: Keep a boolean like probing to remember if a half-open trial is currently running. Clear it in finally or in both try and catch.
+- Hint 3: Handle open-to-half-open transition first, then check if probing blocks the call, then run await fn() inside try/catch to update closed or open state.
+
+---FILE: src/types.ts (readonly)---
+export type BreakerState = "closed" | "open" | "half-open";
+
+export interface BreakerOptions {
+  failureThreshold: number;
+  cooldownMs: number;
+  now: () => number;
+}
+
+export class CircuitOpenError extends Error {
+  constructor(message = "Circuit breaker is open") {
+    super(message);
+    this.name = "CircuitOpenError";
+  }
+}
+
+---FILE: src/breaker.ts---
+import { CircuitOpenError, type BreakerOptions, type BreakerState } from "./types";
+
+export { CircuitOpenError, type BreakerOptions, type BreakerState };
+
+export class CircuitBreaker {
+  private _state: BreakerState = "closed";
+  private failures = 0;
+  private openedAt = 0;
+  private probing = false;
+  private readonly options: BreakerOptions;
+
+  constructor(options: BreakerOptions) {
+    this.options = options;
+  }
+
+  get state(): BreakerState {
+    return this._state;
+  }
+
+  async call<T>(fn: () => Promise<T>): Promise<T> {
+    // TODO: enforce closed, open, and half-open rules using this.options.now().
+    return fn();
+  }
+}
+
+---TESTS---
+Input: (async () => { let now = 1000; const b = new CircuitBreaker({ failureThreshold: 3, cooldownMs: 5000, now: () => now }); let calls = 0; const fail = async () => { calls++; throw new Error("timeout"); }; for (let i = 0; i < 3; i++) { try { await b.call(fail); } catch {} } let blocked = false; try { await b.call(fail); } catch (e) { blocked = e instanceof CircuitOpenError; } return [b.state, blocked, calls]; })()
+Expected: ["open", true, 3]
+Description: Three failures in a row open the breaker and the fourth call rejects with CircuitOpenError without calling fn
+
+Input: (async () => { let now = 1000; const b = new CircuitBreaker({ failureThreshold: 3, cooldownMs: 5000, now: () => now }); const fail = async () => { throw new Error("down"); }; const ok = async () => "sent"; for (let i = 0; i < 2; i++) { try { await b.call(fail); } catch {} } const msg = await b.call(ok); try { await b.call(fail); } catch {} return [msg, b.state]; })()
+Expected: ["sent", "closed"]
+Description: A success in closed state resets the consecutive failure count so one later failure does not trip it
+
+Input: (async () => { let now = 1000; const b = new CircuitBreaker({ failureThreshold: 2, cooldownMs: 5000, now: () => now }); const fail = async () => { throw new Error("down"); }; for (let i = 0; i < 2; i++) { try { await b.call(fail); } catch {} } now = 5999; let earlyOpen = false; try { await b.call(async () => "ok"); } catch (e) { earlyOpen = e instanceof CircuitOpenError; } now = 6000; const res = await b.call(async () => "recovered"); return [earlyOpen, res, b.state]; })()
+Expected: [true, "recovered", "closed"]
+Description: Exact boundary: at cooldownMs - 1 it rejects with CircuitOpenError, at cooldownMs the trial succeeds and closes
+
+Input: (async () => { let now = 1000; const b = new CircuitBreaker({ failureThreshold: 2, cooldownMs: 5000, now: () => now }); const fail = async () => { throw new Error("down"); }; for (let i = 0; i < 2; i++) { try { await b.call(fail); } catch {} } now = 6000; let resolveProbe!: (v: string) => void; const p1 = b.call(() => new Promise<string>((r) => { resolveProbe = r; })); const stateDuring = b.state; let secondBlocked = false; let secondRan = false; try { await b.call(async () => { secondRan = true; return "nope"; }); } catch (e) { secondBlocked = e instanceof CircuitOpenError; } resolveProbe("done"); const out = await p1; return [stateDuring, secondBlocked, secondRan, out, b.state]; })()
+Expected: ["half-open", true, false, "done", "closed"]
+Description: In half-open, only one trial call runs; a second concurrent call rejects with CircuitOpenError without calling fn
+
+Input: (async () => { let now = 1000; const b = new CircuitBreaker({ failureThreshold: 2, cooldownMs: 5000, now: () => now }); const fail = async () => { throw new Error("down"); }; for (let i = 0; i < 2; i++) { try { await b.call(fail); } catch {} } now = 6000; try { await b.call(fail); } catch {} now = 9000; let stillOpen = false; try { await b.call(async () => "ok"); } catch (e) { stillOpen = e instanceof CircuitOpenError; } return [b.state, stillOpen]; })()
+Expected: ["open", true]
+Description: A failed half-open trial reopens the breaker with a fresh openedAt so a call 3000ms later still fails fast
+
+Input: (async () => { let now = 1000; const b = new CircuitBreaker({ failureThreshold: 2, cooldownMs: 5000, now: () => now }); const fail = async () => { throw new Error("down"); }; for (let i = 0; i < 2; i++) { try { await b.call(fail); } catch {} } now = 6000; try { await b.call(fail); } catch {} now = 11000; const ok = await b.call(async () => 42); try { await b.call(fail); } catch {} return [ok, b.state]; })()
+Expected: [42, "closed"]
+Description: After the fresh cool-down, a passing trial closes the breaker and resets the failure count
+
+Input: (async () => { let now = 1000; const b = new CircuitBreaker({ failureThreshold: 1, cooldownMs: 5000, now: () => now }); let errMsg = ""; try { await b.call(async () => { throw new Error("sms 503"); }); } catch (e) { errMsg = (e as Error).message; } let blocked = false; try { await b.call(async () => "ok"); } catch (e) { blocked = e instanceof CircuitOpenError; } return [errMsg, blocked, b.state]; })()
+Expected: ["sms 503", true, "open"]
+Description: Threshold 1 rethrows the original error on the first failure, opens the breaker, and blocks the next call
+
+---REFERENCE---
+import { CircuitOpenError, type BreakerOptions, type BreakerState } from "./types";
+
+export { CircuitOpenError, type BreakerOptions, type BreakerState };
+
+export class CircuitBreaker {
+  private _state: BreakerState = "closed";
+  private failures = 0;
+  private openedAt = 0;
+  private probing = false;
+  private readonly options: BreakerOptions;
+
+  constructor(options: BreakerOptions) {
+    this.options = options;
+  }
+
+  get state(): BreakerState {
+    return this._state;
+  }
+
+  async call<T>(fn: () => Promise<T>): Promise<T> {
+    const now = this.options.now();
+    let isProbe = false;
+
+    if (this._state === "open") {
+      if (now - this.openedAt < this.options.cooldownMs) {
+        throw new CircuitOpenError();
+      }
+      this._state = "half-open";
+      this.probing = true;
+      isProbe = true;
+    } else if (this._state === "half-open") {
+      if (this.probing) {
+        throw new CircuitOpenError();
+      }
+      this.probing = true;
+      isProbe = true;
+    }
+
+    try {
+      const result = await fn();
+      if (isProbe) {
+        this._state = "closed";
+        this.failures = 0;
+      } else if (this._state === "closed") {
+        this.failures = 0;
+      }
+      return result;
+    } catch (err) {
+      if (isProbe) {
+        this._state = "open";
+        this.openedAt = this.options.now();
+      } else if (this._state === "closed") {
+        this.failures += 1;
+        if (this.failures >= this.options.failureThreshold) {
+          this._state = "open";
+          this.openedAt = this.options.now();
+        }
+      }
+      throw err;
+    } finally {
+      if (isProbe) {
+        this.probing = false;
+      }
+    }
+  }
+}
