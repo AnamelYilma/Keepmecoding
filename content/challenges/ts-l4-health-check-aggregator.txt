@@ -1,0 +1,221 @@
+---METADATA---
+track: 8
+level: 4
+type: Build Logic
+topic: Monitoring
+title: Exam Platform Health Check Aggregator
+summary: Build a health check aggregator for an online exam platform so all dependency checks run together with per-check timeouts and safe error handling.
+editableLanguage: typescript
+editableFiles: src/health.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- An online exam platform hosts timed tests for thousands of students at once.
+- Every few seconds, a monitor calls /health to see if the server can still take exam submissions. If /health fails, the load balancer shifts traffic to another server.
+- One slow service like analytics must not block /health, and a broken non-critical check must not take the whole exam server offline.
+- health check = a small check of one dependency, like the database or camera proctoring service.
+- monitor = an automated checker that polls /health and alerts or removes unhealthy servers.
+- load balancer = the traffic router in front of servers that stops sending users to a broken server.
+- critical = a part students cannot take the exam without, like the database. Non-critical means the exam can continue without it, like analytics.
+- degraded = working with minor issues, such as a non-critical part being down.
+- timeout = a time limit after which a slow check is marked failed.
+
+GOAL:
+- Write runSingleCheck and aggregateHealth. They run all checks at the same time with per-check timeouts and return one overall status, HTTP code, and sorted check list.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: runSingleCheck and aggregateHealth are stubs that always fail with "not implemented" and status "down".
+- Expected: all checks run together using Promise.all. Each check races its own timeout via Promise.race, catches thrown errors, and feeds into the overall report.
+
+LEARN FIRST:
+- Promise.race = run two or more promises at once and take whichever finishes first (win or error).
+- When you race a task against a setTimeout promise, always clear the timer in a finally block so old timers do not stay open.
+    async function withLimit(work: Promise<string>, ms: number): Promise<string> {
+      let timerId: ReturnType<typeof setTimeout> | undefined;
+      const timer = new Promise<never>((_, reject) => {
+        timerId = setTimeout(() => reject(new Error("timeout")), ms);
+      });
+      try {
+        return await Promise.race([work, timer]);
+      } finally {
+        if (timerId !== undefined) clearTimeout(timerId);
+      }
+    }
+    withLimit(Promise.resolve("done"), 50).then((v) => console.log(v)); // prints: done
+- Promise.all = run an array of promises at the same time and wait for every one to finish.
+    Promise.all([Promise.resolve(1), Promise.resolve(2)]).then((nums) => {
+      console.log(nums); // prints: [ 1, 2 ]
+    });
+
+BUSINESS LOGIC:
+- Run all checks at the same time with Promise.all. Running them one by one makes the total wait equal to the sum of every slow check.
+- Race each check against its own timeoutMs using Promise.race, and clear the timer in finally. A hung check must fail with reason "timeout", not hang /health forever or leak open timers.
+- Once a check hits its timeout, its result is final. If the slow promise finishes later, it must not change the result.
+- Catch both rejected promises and synchronous throws from check.run(). A buggy check must return ok false with its error message, never crash the aggregator.
+- Overall status is "healthy" (httpStatus 200) when all checks pass or when zero checks are given.
+- Overall status is "degraded" (httpStatus 200) when only non-critical checks fail. Returning 200 keeps the load balancer sending students to this server instead of dropping them mid-exam.
+- Overall status is "down" (httpStatus 503) when any critical check fails. Returning 503 tells the load balancer to move traffic away from a broken server.
+- Sort the returned checks array by name (ascending) so monitors always see a stable order.
+
+WHERE TO WORK:
+- Edit: src/health.ts, functions runSingleCheck and aggregateHealth.
+- Reference: src/types.ts has HealthCheck, CheckResult, HealthReport, and OverallStatus. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Build runSingleCheck first: set up the timeout promise with a saved timerId, then race it against check.run().
+2. Wrap check.run() so a synchronous throw turns into a rejected promise, and clean up timerId in finally.
+3. In aggregateHealth, run all checks in parallel with Promise.all, then sort the results by name.
+4. Compute overall status and httpStatus from the sorted results and return the report.
+
+EDGE CASES TO WATCH:
+- Empty checks array -> status "healthy", httpStatus 200, checks [].
+- Check never resolves -> fails with ok false, reason "timeout".
+- Check throws synchronously before returning a promise -> fails with ok false and the error message, does not crash.
+- Non-critical check fails while critical checks pass -> status "degraded", httpStatus 200.
+- Critical check fails -> status "down", httpStatus 503.
+
+FINISH CHECKLIST:
+- runSingleCheck(check) races check.run() against check.timeoutMs, clears the timer, and returns a CheckResult (tests 2, 3, 4).
+- aggregateHealth(checks) runs all checks concurrently, sorts by name, and sets status and httpStatus (tests 1 to 5).
+
+HINTS:
+- Hint 1: Start in runSingleCheck. Store the setTimeout handle in a variable before Promise.race so finally can call clearTimeout on it.
+- Hint 2: If check.run() throws synchronously before returning a promise, wrap the call in a promise chain or try/catch so it turns into a failed result.
+- Hint 3: In aggregateHealth, run all checks with Promise.all and sort a copy by name. Then scan for critical or non-critical failures to pick the status and HTTP code.
+
+---FILE: src/types.ts (readonly)---
+declare global {
+  function setTimeout(cb: () => void, ms: number): number;
+  function clearTimeout(id: number): void;
+}
+
+export type OverallStatus = "healthy" | "degraded" | "down";
+
+export interface HealthCheck {
+  name: string;
+  critical: boolean;
+  timeoutMs: number;
+  run: () => Promise<void>;
+}
+
+export interface CheckResult {
+  name: string;
+  critical: boolean;
+  ok: boolean;
+  reason?: string;
+}
+
+export interface HealthReport {
+  status: OverallStatus;
+  httpStatus: number;
+  checks: CheckResult[];
+}
+
+---FILE: src/health.ts---
+import type { CheckResult, HealthCheck, HealthReport } from "./types";
+
+export async function runSingleCheck(check: HealthCheck): Promise<CheckResult> {
+  // TODO: race check.run() against check.timeoutMs, clear the timer, and return CheckResult.
+  return {
+    name: check.name,
+    critical: check.critical,
+    ok: false,
+    reason: "not implemented",
+  };
+}
+
+export async function aggregateHealth(checks: HealthCheck[]): Promise<HealthReport> {
+  // TODO: run all checks at once, sort results by name, and compute status and httpStatus.
+  return {
+    status: "down",
+    httpStatus: 503,
+    checks: [],
+  };
+}
+
+---TESTS---
+Input: (async () => { let release = () => {}; const gate = new Promise<void>((r) => { release = r; }); return aggregateHealth([{ name: "submissions", critical: true, timeoutMs: 25, run: () => gate }, { name: "analytics", critical: false, timeoutMs: 25, run: async () => {} }, { name: "database", critical: true, timeoutMs: 25, run: async () => { release(); } }]); })()
+Expected: { "status": "healthy", "httpStatus": 200, "checks": [{ "name": "analytics", "critical": false, "ok": true }, { "name": "database", "critical": true, "ok": true }, { "name": "submissions", "critical": true, "ok": true }] }
+Description: Checks run concurrently so a check waiting on a later check passes, and results are sorted by name
+
+Input: (async () => aggregateHealth([{ name: "database", critical: true, timeoutMs: 20, run: async () => {} }, { name: "proctor", critical: false, timeoutMs: 20, run: async () => { throw new Error("camera offline"); } }]))()
+Expected: { "status": "degraded", "httpStatus": 200, "checks": [{ "name": "database", "critical": true, "ok": true }, { "name": "proctor", "critical": false, "ok": false, "reason": "camera offline" }] }
+Description: Non-critical rejection marks status degraded with HTTP 200
+
+Input: (async () => aggregateHealth([{ name: "database", critical: true, timeoutMs: 15, run: () => new Promise<void>(() => {}) }, { name: "analytics", critical: false, timeoutMs: 15, run: async () => {} }]))()
+Expected: { "status": "down", "httpStatus": 503, "checks": [{ "name": "analytics", "critical": false, "ok": true }, { "name": "database", "critical": true, "ok": false, "reason": "timeout" }] }
+Description: Critical check that never resolves times out and marks status down with HTTP 503
+
+Input: (async () => aggregateHealth([{ name: "proctor", critical: false, timeoutMs: 20, run: () => { throw new Error("bad config"); } }, { name: "database", critical: true, timeoutMs: 20, run: async () => {} }]))()
+Expected: { "status": "degraded", "httpStatus": 200, "checks": [{ "name": "database", "critical": true, "ok": true }, { "name": "proctor", "critical": false, "ok": false, "reason": "bad config" }] }
+Description: Synchronous throw inside check.run is caught as a failed check without crashing
+
+Input: (async () => aggregateHealth([]))()
+Expected: { "status": "healthy", "httpStatus": 200, "checks": [] }
+Description: Empty checks list returns healthy with HTTP 200
+
+---REFERENCE---
+import type { CheckResult, HealthCheck, HealthReport, OverallStatus } from "./types";
+
+export async function runSingleCheck(check: HealthCheck): Promise<CheckResult> {
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timerId = setTimeout(() => {
+      reject(new Error("timeout"));
+    }, check.timeoutMs);
+  });
+
+  try {
+    await Promise.race([
+      Promise.resolve().then(() => check.run()),
+      timeoutPromise,
+    ]);
+    return {
+      name: check.name,
+      critical: check.critical,
+      ok: true,
+    };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : "unknown error";
+    return {
+      name: check.name,
+      critical: check.critical,
+      ok: false,
+      reason,
+    };
+  } finally {
+    if (timerId !== undefined) {
+      clearTimeout(timerId);
+    }
+  }
+}
+
+export async function aggregateHealth(checks: HealthCheck[]): Promise<HealthReport> {
+  const results = await Promise.all(checks.map(runSingleCheck));
+  const sorted = [...results].sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+  );
+
+  let status: OverallStatus = "healthy";
+  let httpStatus = 200;
+  for (const r of sorted) {
+    if (!r.ok) {
+      if (r.critical) {
+        status = "down";
+        httpStatus = 503;
+        break;
+      }
+      status = "degraded";
+    }
+  }
+
+  return {
+    status,
+    httpStatus,
+    checks: sorted,
+  };
+}
