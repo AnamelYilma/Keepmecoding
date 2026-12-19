@@ -1,0 +1,188 @@
+---METADATA---
+track: 7
+level: 3
+type: Build Logic
+topic: Files & Media
+title: Check Homework Uploads by Their First Bytes
+summary: A school portal decides if an uploaded homework file is a real photo or PDF by its name. Build a check that reads the first bytes of the file and its size instead, so a renamed program can never get in.
+editableLanguage: typescript
+editableFiles: src/upload.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A school portal lets students upload homework as a photo or a PDF. Teachers open these files on school computers.
+- Today the portal only looks at the file name. A student can rename a Windows program to "essay.pdf", and it is saved and shown to a teacher.
+- A phone can also send a cut-off file after a bad connection. The teacher then opens a broken file and the student loses marks.
+- file extension = the end of the name, like ".pdf". Anyone can change it, so it proves nothing.
+- magic bytes = the first few bytes inside a file. Each file type always starts with the same ones. A PNG photo always starts with the byte 0x89 and then the letters "PNG".
+- signature = the list of magic bytes for one file type.
+- mime = the standard name of a file type, like "image/png". The browser uses it to know how to open the file.
+
+GOAL:
+- Write startsWith, detectKind and checkUpload. Together they answer one question: what is this file really, and may we save it?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: checkUpload trusts the file name. "essay.pdf" is accepted even when the bytes inside are a program.
+- Current: empty files and huge files are accepted too.
+- Expected: the file name is ignored. The type comes only from the first bytes of the file.
+- Expected: empty files and files bigger than maxBytes get a clear error code.
+
+LEARN FIRST:
+- Uint8Array = a list of bytes. Each item is a whole number from 0 to 255.
+- Hex number = a way to write a number with 0-9 and a-f. 0xff is 255, 0x50 is 80. File formats are usually described in hex.
+- Reading past the end of a Uint8Array does not crash. You get undefined, which is not equal to any number.
+    const word = new TextEncoder().encode("Hi!");
+    console.log(word.length, word[0], word[1]); // prints: 3 72 105
+    console.log(0x48 === word[0]); // prints: true
+    console.log(word[7], word[7] === 0); // prints: undefined false
+    let total = 0;
+    for (let i = 0; i < word.length; i++) total += word[i];
+    console.log(total); // prints: 210
+
+BUSINESS LOGIC:
+- Never use the file name to decide the type. Anyone can rename any file, so the name is only a label.
+- Decide the type from the signature table in types.ts. Only PNG, JPEG and PDF are in it, because teachers only need photos and documents.
+- A file matches a signature only if every signature byte is there, in order, from the first byte. A file shorter than its signature does not match. It is a cut-off file.
+- Bytes after the signature can be anything. They are the photo or the text itself.
+- An empty file gets "empty". The student pressed upload before the phone finished, and should hear that clearly.
+- A file bigger than maxBytes gets "too_large". A file of exactly maxBytes is fine. One huge upload should not fill the school's disk.
+- Check empty and size before the type. These checks are cheap, and the student gets the most useful error first.
+- A file that matches no signature gets "unknown_type". When we are not sure what a file is, we do not keep it.
+
+WHERE TO WORK:
+- Edit: src/upload.ts, the functions startsWith, detectKind and checkUpload.
+- Reference: src/types.ts has the SIGNATURES table, the result types, and the fakeFile test helper. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Start with startsWith. Ask: which list decides how many bytes I compare, the file or the signature?
+2. Then ask what startsWith must say when the file is shorter than the signature.
+3. detectKind only walks the table and asks startsWith about each row.
+4. In checkUpload, put the checks in the order the rules give. Notice that the file name is never needed.
+
+EDGE CASES TO WATCH:
+- "cat.png" with real PNG bytes, 100 bytes, maxBytes 1000 -> { ok: true, kind: "png", mime: "image/png" }.
+- "essay.pdf" that starts with "MZ" (a Windows program) -> { ok: false, code: "unknown_type" }.
+- "scan.pdf" that is really a PNG photo -> ok, kind "png". The bytes win over the name.
+- Size exactly 1000 with maxBytes 1000 -> ok. Size 1001 -> "too_large".
+- Only the first 3 bytes of a PNG -> "unknown_type". This is the main trap.
+- An empty Uint8Array -> "empty".
+
+FINISH CHECKLIST:
+- startsWith(file, signature) returns true only when the file begins with every byte of the signature (tests 1 and 4).
+- detectKind(file) returns the matching row of SIGNATURES, or null (tests 1 and 4).
+- checkUpload(fileName, file, maxBytes) returns an UploadResult and never looks at fileName (tests 1 to 5).
+
+HINTS:
+- Hint 1: The signature is the short list and the file is the long one. Let the short list drive your loop.
+- Hint 2: Test your loop in your head with a 3-byte file and the 8-byte PNG signature. It must answer false, never true.
+- Hint 3: The shape of checkUpload is: empty check, size check, then detectKind, then build the result from the row you found.
+
+---FILE: src/types.ts (readonly)---
+export type FileKind = "png" | "jpeg" | "pdf";
+
+export interface Signature {
+  kind: FileKind;
+  mime: string;
+  bytes: readonly number[];
+}
+
+// The first bytes that each allowed file type always starts with.
+export const SIGNATURES: readonly Signature[] = [
+  { kind: "png", mime: "image/png", bytes: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] },
+  { kind: "jpeg", mime: "image/jpeg", bytes: [0xff, 0xd8, 0xff] },
+  { kind: "pdf", mime: "application/pdf", bytes: [0x25, 0x50, 0x44, 0x46, 0x2d] }, // "%PDF-"
+];
+
+export type UploadResult =
+  | { ok: true; kind: FileKind; mime: string }
+  | { ok: false; code: "empty" | "too_large" | "unknown_type" };
+
+// Test helpers.
+export const PNG_HEAD = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+export const JPEG_HEAD = [0xff, 0xd8, 0xff, 0xe0];
+export const PROGRAM_HEAD = [0x4d, 0x5a]; // "MZ", the start of a Windows program
+
+// fakeFile makes a file of size bytes that starts with head. The rest is zeros.
+export function fakeFile(head: number[], size: number): Uint8Array {
+  const out = new Uint8Array(size);
+  out.set(head.slice(0, size));
+  return out;
+}
+
+---FILE: src/upload.ts---
+import { SIGNATURES } from "./types";
+import type { Signature, UploadResult } from "./types";
+
+// startsWith answers: does the file begin with every byte of the signature?
+export function startsWith(file: Uint8Array, signature: readonly number[]): boolean {
+  // TODO: compare the first bytes of the file with the signature.
+  return false;
+}
+
+// detectKind returns the SIGNATURES row that matches the file, or null.
+export function detectKind(file: Uint8Array): Signature | null {
+  // TODO: try each row of SIGNATURES.
+  return null;
+}
+
+// checkUpload decides if a homework file may be saved.
+export function checkUpload(fileName: string, file: Uint8Array, maxBytes: number): UploadResult {
+  // Old rule: trust the file name. Replace this.
+  const name = fileName.toLowerCase();
+  if (name.endsWith(".png")) return { ok: true, kind: "png", mime: "image/png" };
+  if (name.endsWith(".jpg")) return { ok: true, kind: "jpeg", mime: "image/jpeg" };
+  if (name.endsWith(".pdf")) return { ok: true, kind: "pdf", mime: "application/pdf" };
+  return { ok: false, code: "unknown_type" };
+}
+
+---TESTS---
+Input: const a = checkUpload("cat.png", fakeFile(PNG_HEAD, 100), 1000); const b = detectKind(fakeFile(JPEG_HEAD, 40)); [a, b ? b.kind : null]
+Expected: [{ "ok": true, "kind": "png", "mime": "image/png" }, "jpeg"]
+Description: Happy path: a real PNG is accepted with its type, and a JPEG is detected from its bytes
+
+Input: [checkUpload("essay.pdf", fakeFile(PROGRAM_HEAD, 50), 1000), checkUpload("scan.pdf", fakeFile(PNG_HEAD, 50), 1000)]
+Expected: [{ "ok": false, "code": "unknown_type" }, { "ok": true, "kind": "png", "mime": "image/png" }]
+Description: The name is ignored: a program named .pdf is refused, and a photo named .pdf is saved as png
+
+Input: [checkUpload("a.png", fakeFile(PNG_HEAD, 1000), 1000).ok, checkUpload("a.png", fakeFile(PNG_HEAD, 1001), 1000)]
+Expected: [true, { "ok": false, "code": "too_large" }]
+Description: Exact boundary: a file of exactly maxBytes is fine, one byte more is too large
+
+Input: const cut = fakeFile(PNG_HEAD, 3); [startsWith(cut, PNG_HEAD), detectKind(cut), checkUpload("cut.png", cut, 1000), startsWith(fakeFile(PNG_HEAD, 20), PNG_HEAD)]
+Expected: [false, null, { "ok": false, "code": "unknown_type" }, true]
+Description: The trap: a file cut off after 3 bytes is shorter than the signature and must not match
+
+Input: checkUpload("homework.pdf", new Uint8Array(0), 1000)
+Expected: { "ok": false, "code": "empty" }
+Description: An empty file gets the empty code, even with a good looking name
+
+---REFERENCE---
+import { SIGNATURES } from "./types";
+import type { Signature, UploadResult } from "./types";
+
+// startsWith answers: does the file begin with every byte of the signature?
+export function startsWith(file: Uint8Array, signature: readonly number[]): boolean {
+  if (file.length < signature.length) return false;
+  for (let i = 0; i < signature.length; i++) {
+    if (file[i] !== signature[i]) return false;
+  }
+  return true;
+}
+
+// detectKind returns the SIGNATURES row that matches the file, or null.
+export function detectKind(file: Uint8Array): Signature | null {
+  return SIGNATURES.find((sig) => startsWith(file, sig.bytes)) ?? null;
+}
+
+// checkUpload decides if a homework file may be saved.
+// fileName is kept for logs only. It never decides the type.
+export function checkUpload(fileName: string, file: Uint8Array, maxBytes: number): UploadResult {
+  if (file.length === 0) return { ok: false, code: "empty" };
+  if (file.length > maxBytes) return { ok: false, code: "too_large" };
+  const sig = detectKind(file);
+  if (!sig) return { ok: false, code: "unknown_type" };
+  return { ok: true, kind: sig.kind, mime: sig.mime };
+}
