@@ -1,0 +1,148 @@
+---METADATA---
+track: 5
+level: 2
+type: Fix Bug
+topic: Notifications
+title: Fix Mark All as Read in Go
+summary: The "Mark all as read" button does nothing and the unread badge never changes. Fix the Go loop so it really updates the notifications, without touching the caller's slice.
+editableLanguage: go
+editableFiles: inbox.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A bus ticket app shows a bell with a number. The number is how many notifications the rider has not read.
+- Riders press "Mark all as read". The server runs MarkAllRead, but the number never goes down. Support gets angry emails.
+- notification = one short message, like "Your bus leaves in 10 minutes".
+- unread badge = the small number on the bell. It counts notifications with Read set to false.
+
+GOAL:
+- Fix MarkAllRead so it returns a new slice where the right notifications are read, plus the correct unread count.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: MarkAllRead returns every notification still unread, and the count never changes.
+- Expected: every notification created at or before seenAt becomes read. Newer ones stay unread. The caller's slice is not changed. The count is the number still unread in the returned slice.
+
+LEARN FIRST:
+- range copy = in "for _, v := range list", v is a copy of the element. Changing v does not change the list.
+    nums := []int{1, 2, 3}
+    for _, n := range nums {
+        n = n * 10
+    }
+    fmt.Println(nums) // prints: [1 2 3]
+- Shared backing array = two slices can point at the same memory. Writing through one changes what the other sees.
+    a := []int{1, 2, 3}
+    b := a
+    b[0] = 99
+    fmt.Println(a[0]) // prints: 99
+- To get a safe copy, make a new slice and copy into it.
+    c := make([]int, len(a))
+    copy(c, a)
+    c[1] = 0
+    fmt.Println(a[1], c[1]) // prints: 2 0
+
+BUSINESS LOGIC:
+- Only notifications created at or before seenAt become read. seenAt is the moment the rider pressed the button. A message that arrives one second later was never seen.
+- The caller's slice must not change. Another goroutine may be sending the old list to the phone at the same time.
+- The unread count is counted from the returned slice. A separate counter can drift away from the real data.
+
+WHERE TO WORK:
+- Edit: inbox.go, function MarkAllRead.
+- Reference: types.go has the Notification struct. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Read the loop and ask: which variable does the code change, and is it a copy?
+2. Decide where the new data should live, so the caller's slice stays the same.
+3. Apply the time rule to each notification.
+4. Count unread in the result, then return both values.
+
+EDGE CASES TO WATCH:
+- Notification created exactly at seenAt -> becomes read.
+- Notification created 1 second after seenAt -> stays unread.
+- Empty slice -> empty result, count 0.
+- Caller's slice after the call -> every Read value is the same as before.
+
+FINISH CHECKLIST:
+- MarkAllRead(items, seenAt) returns a new []Notification with the time rule applied (tests 1 and 2).
+- It also returns the unread count of that new slice (tests 1 and 2).
+- The caller's slice is unchanged (test 3).
+
+HINTS:
+- Hint 1: Run the loop in your head with one notification. After "n.Read = true", what is items[0].Read?
+- Hint 2: Writing to items[i] fixes the loop but breaks the "do not change the caller's slice" rule. You need your own slice first.
+- Hint 3: The shape is: make a copy, loop by index over the copy, set Read with the time check, count, return.
+
+---FILE: types.go (readonly)---
+package main
+
+import "time"
+
+// Notification is one in-app message for a rider.
+type Notification struct {
+	ID        string    `json:"id"`
+	Text      string    `json:"text"`
+	CreatedAt time.Time `json:"createdAt"`
+	Read      bool      `json:"read"`
+}
+
+// at builds a fixed test time: minute 0 plus sec seconds, in UTC.
+func at(sec int) time.Time {
+	return time.Date(2026, 1, 1, 9, 0, sec, 0, time.UTC)
+}
+
+---FILE: inbox.go---
+package main
+
+import "time"
+
+// MarkAllRead marks every notification created at or before seenAt as read.
+// It returns the updated notifications and how many are still unread.
+func MarkAllRead(items []Notification, seenAt time.Time) ([]Notification, int) {
+	unread := 0
+	for _, n := range items {
+		if !n.CreatedAt.After(seenAt) {
+			n.Read = true
+		}
+		if !n.Read {
+			unread++
+		}
+	}
+	return items, unread
+}
+
+---TESTS---
+Input: func() any { out, n := MarkAllRead([]Notification{{ID: "a", CreatedAt: at(0)}, {ID: "b", CreatedAt: at(5)}}, at(10)); return []any{out[0].Read, out[1].Read, n} }()
+Expected: [true, true, 0]
+Description: Two notifications created before seenAt both become read and the count drops to 0
+
+Input: func() any { out, n := MarkAllRead([]Notification{{ID: "a", CreatedAt: at(10)}, {ID: "b", CreatedAt: at(11)}}, at(10)); return []any{out[0].Read, out[1].Read, n} }()
+Expected: [true, false, 1]
+Description: A notification at exactly seenAt becomes read, one created a second later stays unread
+
+Input: func() any { in := []Notification{{ID: "a", CreatedAt: at(0)}}; out, n := MarkAllRead(in, at(10)); return []any{in[0].Read, out[0].Read, n} }()
+Expected: [false, true, 0]
+Description: The caller's slice keeps its old values while the returned slice is updated
+
+---REFERENCE---
+package main
+
+import "time"
+
+// MarkAllRead marks every notification created at or before seenAt as read.
+// It returns the updated notifications and how many are still unread.
+func MarkAllRead(items []Notification, seenAt time.Time) ([]Notification, int) {
+	out := make([]Notification, len(items))
+	copy(out, items)
+	unread := 0
+	for i := range out {
+		if !out[i].CreatedAt.After(seenAt) {
+			out[i].Read = true
+		}
+		if !out[i].Read {
+			unread++
+		}
+	}
+	return out, unread
+}
