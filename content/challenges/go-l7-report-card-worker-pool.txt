@@ -1,0 +1,454 @@
+---METADATA---
+track: 8
+level: 7
+type: Fix Bug
+topic: Background Jobs
+title: Fix the Report Card Worker Pool
+summary: A school portal makes report cards for a whole class, a few at the same time. The cards come out in the wrong order, and one failed card leaves the program stuck and still working. Fix it so the pile is in class order and a failure stops everything cleanly.
+editableLanguage: go
+editableFiles: pool.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- At the end of term, a school portal makes a PDF report card for every student. Teachers print the pile and hand it out in class list order.
+- Today the pile is mixed up, so some children get the wrong grades.
+- When one student has missing grades, the batch fails. But some workers stay stuck forever, and the server slowly runs out of memory.
+- goroutine = a small function that Go runs at the same time as other code.
+- worker = a goroutine that takes jobs from a channel, one after another.
+- worker pool = a fixed number of workers sharing one jobs channel. With 4 workers, at most 4 cards are made at once.
+- goroutine leak = a goroutine that waits forever and never ends. Each one keeps its memory until the server restarts.
+- cancel = one signal to every goroutine in the batch: stop now, the batch has failed.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix RenderAll and its helpers feed, work and collect in pool.go.
+- RenderAll answers one question: what are all the cards, in class order? Or, if the batch failed, why?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: cards come back in the order the workers finish, not in class list order.
+- Current: after an error, RenderAll returns at once. Workers and the feeder stay blocked on channels forever.
+- Current: after an error, workers still render the cards that are left. The PDF service charges for each one.
+- Expected: cards are in the same order as the students.
+- Expected: on an error, no new card is started, every goroutine ends, and RenderAll returns the first real error.
+
+LEARN FIRST:
+- context.WithCancelCause = a context you can cancel with a reason. context.Cause(ctx) gives back that reason.
+- Only the first reason is kept. Later calls to cancel change nothing.
+- ctx.Done() is a channel that closes on cancel. Every goroutine that watches it hears the stop.
+    package main
+
+    import (
+        "context"
+        "errors"
+        "fmt"
+    )
+
+    var errRain = errors.New("rain started")
+
+    func main() {
+        ctx, cancel := context.WithCancelCause(context.Background())
+        cancel(errRain)
+        cancel(errors.New("too late"))
+        <-ctx.Done()
+        fmt.Println(ctx.Err())          // prints: context canceled
+        fmt.Println(context.Cause(ctx)) // prints: rain started
+    }
+
+BUSINESS LOGIC:
+- Card number i belongs to student number i. Teachers hand out the pile in class list order, so a mixed pile gives a child someone else's grades.
+- If one card fails, the whole batch fails and no cards are returned. Half a class of cards would leave some children with nothing on report day.
+- After the first error, no new render may start. Each render costs money, and the batch is thrown away anyway.
+- A render that is already running gets the cancel signal through its ctx, so it can stop early.
+- Return the first real error, like ErrMissingGrades. Renders that stop because of the cancel return "context canceled", and that message tells the office nothing.
+- If the caller's ctx is already canceled, return its error and render nothing. The night job may be shutting down.
+- workers below 1 returns ErrBadWorkers. With 0 workers nothing would ever run. This check already works, keep it.
+
+TARGET BOUNDARY:
+- Edit: pool.go, the pool struct and RenderAll, feed, work and collect.
+- Reference: types.go has Student, Card, RenderFunc, ErrBadWorkers and ErrMissingGrades. It also has the test helpers fakeRenderer, goroutinesBackTo and repeatRenders. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- Every goroutine RenderAll starts must end. None may stay blocked after RenderAll returns.
+- A send on an unbuffered channel waits until someone receives. If nobody ever receives, the sender waits forever.
+- The feeder must never wait forever on a send that no worker will take.
+- At most "workers" renders run at the same time. That part already works, keep it.
+- The returned error is the error that caused the stop, never a side effect of the stop.
+
+HOW TO APPROACH THIS:
+1. Follow one result from a worker to collect. Where does it land in the slice, and how could it carry its place?
+2. Now let one render fail. After collect returns, who is still trying to send, and who would ever receive?
+3. Ask who should stop the batch. The worker that sees the error knows first.
+4. Last, check every channel send and every loop. Does each one also listen for the stop signal?
+
+EDGE CASES & CONSTRAINTS:
+- Students a, b, c with 2 workers, a finishes last -> cards a, b, c, not b, c, a.
+- 6 students, s3 fails -> ErrMissingGrades, nil cards, and all goroutines end.
+- 5 students, 1 worker, s2 fails -> exactly 2 renders (s1 and s2), never s3.
+- One render is still running when another fails -> it sees the cancel. The error is still ErrMissingGrades.
+- workers 0 -> ErrBadWorkers. No students -> empty slice, nil error.
+- Caller ctx already canceled -> context.Canceled and 0 renders.
+- Go picks a random ready case in a select. So tests 4 and 7 run 20 times, and every run must be right.
+
+FINISH CHECKLIST:
+- RenderAll(ctx, students, workers, render) returns cards in class order or the first real error (tests 1 to 7).
+- collect places each card by its index and keeps reading until every worker is done (tests 2 and 3).
+- work stops the batch on an error and starts no render after the stop (tests 4, 5 and 7).
+- feed stops sending once the batch is stopped, so it never blocks forever (tests 3 and 7).
+
+HINTS:
+- Hint 1: Look at the "return nil, r.err" line in collect. Who receives from p.results after that line runs?
+- Hint 2: Each result already carries its index. For the stop, one context made with context.WithCancelCause can be the shared signal. It also remembers the first reason.
+- Hint 3: Work in this order. RenderAll makes the context. work stops the batch on an error and checks for a stop before each render. feed watches for the stop while it waits to send. collect reads until the channel closes, then asks the context why it stopped.
+
+---FILE: types.go (readonly)---
+package main
+
+import (
+	"context"
+	"errors"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+var (
+	ErrBadWorkers    = errors.New("workers must be 1 or more")
+	ErrMissingGrades = errors.New("student has missing grades")
+)
+
+// Student is one child on the class list.
+type Student struct {
+	ID string `json:"id"`
+}
+
+// Card is one rendered PDF report card.
+type Card struct {
+	StudentID string `json:"studentId"`
+	File      string `json:"file"`
+}
+
+// RenderFunc makes the report card for one student.
+type RenderFunc func(ctx context.Context, s Student) (Card, error)
+
+// Test helpers.
+
+func class(ids ...string) []Student {
+	out := make([]Student, len(ids))
+	for i, id := range ids {
+		out[i] = Student{ID: id}
+	}
+	return out
+}
+
+func cardIDs(cards []Card) []string {
+	ids := make([]string, len(cards))
+	for i, c := range cards {
+		ids[i] = c.StudentID
+	}
+	return ids
+}
+
+func bg() context.Context { return context.Background() }
+
+func canceledCtx() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
+}
+
+func errIs(err, target error) bool { return errors.Is(err, target) }
+
+func isCanceled(err error) bool { return errors.Is(err, context.Canceled) }
+
+// fakeRenderer counts renders. Students in bad fail with ErrMissingGrades.
+// After holdUntil(a, c), the render of a waits until the render of c has
+// finished, so a always ends last. Students in stuck wait until ctx is
+// canceled (at most 1 s) and record that they saw the cancel. When a stuck
+// student exists, a bad render first waits until the stuck render has
+// started. Channels fix the order of events, so every run is the same.
+type fakeRenderer struct {
+	calls     atomic.Int32
+	sawCancel atomic.Bool
+	bad       map[string]bool
+	stuck     map[string]bool
+	started   chan struct{}
+	once      sync.Once
+	held      string
+	releaser  string
+	released  chan struct{}
+}
+
+func newFake() *fakeRenderer {
+	return &fakeRenderer{bad: map[string]bool{}, stuck: map[string]bool{}, started: make(chan struct{}), released: make(chan struct{})}
+}
+
+func (f *fakeRenderer) holdUntil(held, releaser string) {
+	f.held, f.releaser = held, releaser
+}
+
+func (f *fakeRenderer) Render(ctx context.Context, s Student) (Card, error) {
+	f.calls.Add(1)
+	if f.releaser != "" && s.ID == f.releaser {
+		defer close(f.released)
+	}
+	switch {
+	case f.bad[s.ID]:
+		if len(f.stuck) > 0 {
+			select {
+			case <-f.started:
+			case <-time.After(time.Second):
+			}
+		}
+		return Card{}, ErrMissingGrades
+	case f.held != "" && s.ID == f.held:
+		select {
+		case <-f.released:
+		case <-time.After(time.Second):
+		}
+	case f.stuck[s.ID]:
+		f.once.Do(func() { close(f.started) })
+		select {
+		case <-ctx.Done():
+			f.sawCancel.Store(true)
+			return Card{}, ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	return Card{StudentID: s.ID, File: s.ID + ".pdf"}, nil
+}
+
+// goroutineCount is how many goroutines exist right now.
+func goroutineCount() int { return runtime.NumGoroutine() }
+
+// goroutinesBackTo waits until the goroutine count falls back to before.
+// A goroutine that ends does so within microseconds. One that is stuck
+// never ends, so after 1 s the answer is false. A right fix returns true
+// at once, so the verdict does not depend on machine speed.
+func goroutinesBackTo(before int) bool {
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if runtime.NumGoroutine() <= before {
+			return true
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return false
+}
+
+// repeatRenders calls run 20 times, each time with a new fake. Go picks a
+// random ready case in a select, so a wrong fix can pass one run by luck.
+// It returns whether ok held for every error, and the most renders seen in
+// one run. The counts are read after all runs, so late renders are seen.
+func repeatRenders(run func(f *fakeRenderer) error, ok func(error) bool) []any {
+	fakes := make([]*fakeRenderer, 20)
+	allOK := true
+	for i := range fakes {
+		fakes[i] = newFake()
+		allOK = ok(run(fakes[i])) && allOK
+	}
+	most := 0
+	for _, f := range fakes {
+		most = max(most, int(f.calls.Load()))
+	}
+	return []any{allOK, most}
+}
+
+---FILE: pool.go---
+package main
+
+import (
+	"context"
+	"sync"
+)
+
+type job struct {
+	index   int
+	student Student
+}
+
+type result struct {
+	index int
+	card  Card
+	err   error
+}
+
+// pool holds what the goroutines share during one RenderAll call.
+type pool struct {
+	ctx     context.Context
+	render  RenderFunc
+	jobs    chan job
+	results chan result
+	wg      sync.WaitGroup
+}
+
+// RenderAll makes a report card for every student, with at most workers
+// renders running at the same time. Cards come back in class list order.
+func RenderAll(ctx context.Context, students []Student, workers int, render RenderFunc) ([]Card, error) {
+	if workers < 1 {
+		return nil, ErrBadWorkers
+	}
+	p := &pool{ctx: ctx, render: render, jobs: make(chan job), results: make(chan result)}
+	for i := 0; i < workers; i++ {
+		p.wg.Add(1)
+		go p.work()
+	}
+	go p.feed(students)
+	go func() {
+		p.wg.Wait()
+		close(p.results)
+	}()
+	return p.collect(len(students))
+}
+
+// feed hands every student to the workers, then closes the jobs channel.
+func (p *pool) feed(students []Student) {
+	for i, s := range students {
+		p.jobs <- job{index: i, student: s}
+	}
+	close(p.jobs)
+}
+
+// work renders jobs until the jobs channel is closed.
+func (p *pool) work() {
+	defer p.wg.Done()
+	for j := range p.jobs {
+		card, err := p.render(p.ctx, j.student)
+		p.results <- result{index: j.index, card: card, err: err}
+	}
+}
+
+// collect gathers the cards that the workers send back.
+func (p *pool) collect(n int) ([]Card, error) {
+	cards := make([]Card, 0, n)
+	for r := range p.results {
+		if r.err != nil {
+			return nil, r.err
+		}
+		cards = append(cards, r.card)
+	}
+	return cards, nil
+}
+
+---TESTS---
+Input: func() any { f := newFake(); cards, err := RenderAll(bg(), class("a", "b", "c"), 1, f.Render); return []any{cards, err == nil} }()
+Expected: [[{"studentId": "a", "file": "a.pdf"}, {"studentId": "b", "file": "b.pdf"}, {"studentId": "c", "file": "c.pdf"}], true]
+Description: One worker renders the whole class in order with no error
+
+Input: func() any { f := newFake(); f.holdUntil("a", "c"); cards, err := RenderAll(bg(), class("a", "b", "c"), 2, f.Render); return []any{cardIDs(cards), err == nil} }()
+Expected: [["a", "b", "c"], true]
+Description: The first card finishes last, but the cards still follow the class list order
+
+Input: func() any { before := goroutineCount(); f := newFake(); f.bad["s3"] = true; cards, err := RenderAll(bg(), class("s1", "s2", "s3", "s4", "s5", "s6"), 2, f.Render); return []any{errIs(err, ErrMissingGrades), cards == nil, goroutinesBackTo(before)} }()
+Expected: [true, true, true]
+Description: The trap: after a failed card every worker and the feeder exit, so no goroutine leaks
+
+Input: repeatRenders(func(f *fakeRenderer) error { f.bad["s2"] = true; _, err := RenderAll(bg(), class("s1", "s2", "s3", "s4", "s5"), 1, f.Render); return err }, func(err error) bool { return errIs(err, ErrMissingGrades) })
+Expected: [true, 2]
+Description: In 20 runs, no new render starts after the first error, so s3 to s5 are never rendered
+
+Input: func() any { f := newFake(); f.stuck["long"] = true; f.bad["bad"] = true; _, err := RenderAll(bg(), class("long", "bad"), 2, f.Render); return []any{errIs(err, ErrMissingGrades), f.sawCancel.Load()} }()
+Expected: [true, true]
+Description: A render still running gets the cancel, and the real error is returned, not context canceled
+
+Input: func() any { f := newFake(); _, e1 := RenderAll(bg(), class("a"), 0, f.Render); empty, e2 := RenderAll(bg(), nil, 3, f.Render); return []any{errIs(e1, ErrBadWorkers), empty, e2 == nil, f.calls.Load()} }()
+Expected: [true, [], true, 0]
+Description: Zero workers is rejected, and no students gives an empty list with no error
+
+Input: repeatRenders(func(f *fakeRenderer) error { _, err := RenderAll(canceledCtx(), class("a", "b", "c"), 1, f.Render); return err }, isCanceled)
+Expected: [true, 0]
+Description: In 20 runs, a caller context that is already canceled returns context.Canceled and renders nothing
+
+---REFERENCE---
+package main
+
+import (
+	"context"
+	"sync"
+)
+
+type job struct {
+	index   int
+	student Student
+}
+
+type result struct {
+	index int
+	card  Card
+}
+
+// pool holds what the goroutines share during one RenderAll call.
+type pool struct {
+	ctx     context.Context
+	cancel  context.CancelCauseFunc
+	render  RenderFunc
+	jobs    chan job
+	results chan result
+	wg      sync.WaitGroup
+}
+
+// RenderAll makes a report card for every student, with at most workers
+// renders running at the same time. Cards come back in class list order.
+func RenderAll(ctx context.Context, students []Student, workers int, render RenderFunc) ([]Card, error) {
+	if workers < 1 {
+		return nil, ErrBadWorkers
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	p := &pool{ctx: ctx, cancel: cancel, render: render, jobs: make(chan job), results: make(chan result)}
+	for i := 0; i < workers; i++ {
+		p.wg.Add(1)
+		go p.work()
+	}
+	go p.feed(students)
+	go func() {
+		p.wg.Wait()
+		close(p.results)
+	}()
+	return p.collect(len(students))
+}
+
+// feed hands every student to the workers, then closes the jobs channel.
+// It stops early when the batch is canceled, so it never waits forever.
+func (p *pool) feed(students []Student) {
+	defer close(p.jobs)
+	for i, s := range students {
+		select {
+		case p.jobs <- job{index: i, student: s}:
+		case <-p.ctx.Done():
+			return
+		}
+	}
+}
+
+// work renders jobs until the jobs channel is closed or the batch stops.
+func (p *pool) work() {
+	defer p.wg.Done()
+	for j := range p.jobs {
+		// select in feed can still hand over a job after the cancel, so check here too.
+		if p.ctx.Err() != nil {
+			return
+		}
+		card, err := p.render(p.ctx, j.student)
+		if err != nil {
+			p.cancel(err) // only the first cause is kept
+			return
+		}
+		p.results <- result{index: j.index, card: card}
+	}
+}
+
+// collect puts each card at its student's index. It reads until every
+// worker has exited, so no worker is left blocked on a send.
+func (p *pool) collect(n int) ([]Card, error) {
+	cards := make([]Card, n)
+	for r := range p.results {
+		cards[r.index] = r.card
+	}
+	if err := context.Cause(p.ctx); err != nil {
+		return nil, err
+	}
+	return cards, nil
+}
