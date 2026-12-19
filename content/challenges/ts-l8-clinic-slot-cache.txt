@@ -1,0 +1,239 @@
+---METADATA---
+track: 6
+level: 8
+type: Build Logic
+topic: Caching
+title: Clinic Slot Cache with Stampede Guard
+summary: A clinic booking page hammers the database when a doctor's availability expires. Build a TypeScript cache with TTL, shared in-flight promises, error handling, and generation-safe invalidation.
+editableLanguage: typescript
+editableFiles: src/cache.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A clinic booking site shows how many open appointment slots each doctor has today.
+- Hundreds of patients refresh the page at 08:00. When a doctor's cached summary expires, every request misses at once and hits the scheduling database together.
+- If a nurse updates a doctor's schedule while a slow query is running, the slow query can finish last and write old slot counts back into the cache.
+- cache-aside = check the cache first, and on a miss load from the database and store the result.
+- cache miss = when a key is not in the cache or has expired, so the app must load from the database.
+- stampede = when a popular entry expires and many callers miss at the same time, sending duplicate queries.
+- in-flight = a database load that has started and has not finished yet.
+- TTL = time to live, how long a cached summary stays fresh before expiring.
+- generation = a per-key counter that goes up on each invalidation, so an older load knows not to save its stale result.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Implement createSlotCache in src/cache.ts, returning get, invalidate, size, and inFlightCount.
+- The question get answers: can I return a fresh cached summary, await a load already running for this doctor, or start one shared load?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: createSlotCache returns empty stubs, so every call fails or reports 0.
+- Expected: fresh hits return source "cache" without calling load. Concurrent misses for the same doctor share one promise. Failed loads return { ok: false, code: "load_failed", message } without caching. Invalidating during a load blocks stale writes.
+
+LEARN FIRST:
+- Shared in-flight promise = store a pending Promise in a Map before awaiting it, so concurrent callers share the same async work.
+    let calls = 0;
+    const pending = new Map<string, Promise<number>>();
+    async function loadTemp(city: string): Promise<number> {
+      const existing = pending.get(city);
+      if (existing) return existing;
+      const p = Promise.resolve().then(() => { calls++; return 22; }).finally(() => pending.delete(city));
+      pending.set(city, p);
+      return p;
+    }
+    Promise.all([loadTemp("oslo"), loadTemp("oslo")]).then((r) => console.log(r, calls)); // prints: [22, 22] 1
+
+BUSINESS LOGIC:
+- A hit before expiresAt returns { ok: true, value, source: "cache" } without calling load. At or after expiresAt, the entry is expired and must reload.
+- Concurrent misses for the same doctorId share one in-flight promise. Store that promise in the in-flight Map before the first await, otherwise two callers both start separate loads.
+- If load rejects, never cache the error. Remove the key from the in-flight Map, return { ok: false, code: "load_failed", message } to all waiters, and let the next call retry.
+- Calling invalidate(doctorId) removes the cached entry, bumps the key's generation, and removes any active in-flight entry so new callers do not join a stale load.
+- When an older load finishes after an invalidation, its generation no longer matches, so it must not write to the cache or delete a newer load's in-flight entry.
+- Different doctors must load in parallel without waiting for each other.
+
+TARGET BOUNDARY:
+- Edit: src/cache.ts, function createSlotCache.
+- Reference: src/types.ts has SlotSummary, CacheResult, SlotCacheOptions, SlotCache, and createDeferred. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- get never throws or rejects on loader failure; it always resolves to a CacheResult.
+- At most one loader promise runs per doctorId unless invalidate replaced it.
+- Stale data from before an invalidation never enters the cache after that invalidation.
+- inFlightCount returns to 0 once all active loads settle.
+
+HOW TO APPROACH THIS:
+1. Keep three Maps inside createSlotCache: cached entries (value + expiresAt), in-flight promises, and generation numbers.
+2. In get, check the entry cache first using now(). Next, check the in-flight Map and return any existing promise.
+3. Build the loader wrapper promise, store it in the in-flight Map before awaiting, and attach cleanup that only deletes your own promise.
+4. Before writing to the entry cache, verify that ttlMs > 0 and that the key's generation matches the one captured when the load started.
+
+EDGE CASES & CONSTRAINTS:
+- Hit at now < expiresAt -> source is "cache", load not called.
+- Call at now === expiresAt -> expired, calls load and returns source "loader".
+- 2 concurrent misses for "dr-1" -> 1 load call, both resolve with the loaded value.
+- Loader rejects -> all waiters get { ok: false, code: "load_failed", message }, size() stays 0, next get retries.
+- invalidate("dr-1") while load is pending -> old load resolves for its callers, but size() stays 0 and next get loads fresh data.
+- ttlMs <= 0 -> never caches, every get calls load.
+
+FINISH CHECKLIST:
+- get(doctorId) handles TTL hits, exact expiry, shared in-flight promises, and rejected loads (tests 1 to 3, 5, 6).
+- invalidate(doctorId) bumps generation and blocks stale write-backs (test 4).
+- size() and inFlightCount() reflect live cache and active promise counts (tests 2 to 6).
+
+HINTS:
+- Hint 1: If you await load(doctorId) before calling inFlight.set(doctorId, promise), concurrent callers will miss the Map and start duplicate loads.
+- Hint 2: Wrap load(doctorId) in an async helper that catches errors into { ok: false, code: "load_failed", message }. Store that promise in inFlight before any await, then return it.
+- Hint 3: Capture the doctor's generation before starting the async work. In finally, remove the in-flight entry only if it is still your promise. On success, save to the cache only when the TTL is positive and the generation still matches.
+
+---FILE: src/types.ts (readonly)---
+export interface SlotSummary {
+  doctorId: string;
+  openSlots: number;
+  nextSlot: string;
+}
+
+export type CacheResult<T> =
+  | { ok: true; value: T; source: "cache" | "loader" }
+  | { ok: false; code: "load_failed"; message: string };
+
+export interface SlotCacheOptions {
+  ttlMs: number;
+  now: () => number;
+  load: (doctorId: string) => Promise<SlotSummary>;
+}
+
+export interface SlotCache {
+  get: (doctorId: string) => Promise<CacheResult<SlotSummary>>;
+  invalidate: (doctorId: string) => void;
+  size: () => number;
+  inFlightCount: () => number;
+}
+
+export interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (err: Error) => void;
+}
+
+// createDeferred gives tests a manual resolve/reject handle for async loaders.
+export function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (err: Error) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+---FILE: src/cache.ts---
+import type { CacheResult, SlotCache, SlotCacheOptions, SlotSummary } from "./types";
+
+export function createSlotCache(options: SlotCacheOptions): SlotCache {
+  // TODO: implement TTL cache-aside with shared in-flight promises and generation-safe invalidation.
+  void options;
+  return {
+    async get(): Promise<CacheResult<SlotSummary>> {
+      return { ok: false, code: "load_failed", message: "not implemented" };
+    },
+    invalidate(): void {},
+    size(): number {
+      return 0;
+    },
+    inFlightCount(): number {
+      return 0;
+    },
+  };
+}
+
+---TESTS---
+Input: (async () => { let cur = 1000; let calls = 0; const cache = createSlotCache({ ttlMs: 5000, now: () => cur, load: async (id) => { calls++; return { doctorId: id, openSlots: 4, nextSlot: "09:30" }; } }); const r1 = await cache.get("dr-1"); cur = 5999; const r2 = await cache.get("dr-1"); cur = 6000; const r3 = await cache.get("dr-1"); return [r1.ok ? r1.source : "err", r2.ok ? r2.source : "err", r3.ok ? r3.source : "err", calls]; })()
+Expected: ["loader", "cache", "loader", 2]
+Description: Hit within TTL skips the loader, and exact expiry at ttlMs reloads
+
+Input: (async () => { let calls = 0; const d = createDeferred<SlotSummary>(); const cache = createSlotCache({ ttlMs: 5000, now: () => 0, load: () => { calls++; return d.promise; } }); const p1 = cache.get("dr-1"); const p2 = cache.get("dr-1"); const during = cache.inFlightCount(); d.resolve({ doctorId: "dr-1", openSlots: 3, nextSlot: "10:00" }); const [r1, r2] = await Promise.all([p1, p2]); return [calls, during, cache.inFlightCount(), r1.ok && r2.ok ? [r1.value.openSlots, r2.value.openSlots] : "err"]; })()
+Expected: [1, 1, 0, [3, 3]]
+Description: Concurrent misses for the same doctor share one loader promise and clear in-flight count afterward
+
+Input: (async () => { let calls = 0; const d = createDeferred<SlotSummary>(); const cache = createSlotCache({ ttlMs: 5000, now: () => 0, load: () => { calls++; if (calls === 1) return d.promise; return Promise.resolve({ doctorId: "dr-1", openSlots: 2, nextSlot: "11:00" }); } }); const p1 = cache.get("dr-1"); const p2 = cache.get("dr-1"); d.reject(new Error("db timeout")); const [r1, r2] = await Promise.all([p1, p2]); const szAfterFail = cache.size(); const r3 = await cache.get("dr-1"); return [r1, r2, szAfterFail, cache.inFlightCount(), r3.ok ? r3.value.openSlots : -1, calls]; })()
+Expected: [{ "ok": false, "code": "load_failed", "message": "db timeout" }, { "ok": false, "code": "load_failed", "message": "db timeout" }, 0, 0, 2, 2]
+Description: Failed load is not cached, all waiters get the error, and the next call retries
+
+Input: (async () => { let calls = 0; const d1 = createDeferred<SlotSummary>(); const d2 = createDeferred<SlotSummary>(); const cache = createSlotCache({ ttlMs: 5000, now: () => 0, load: () => { calls++; return calls === 1 ? d1.promise : d2.promise; } }); const p1 = cache.get("dr-1"); cache.invalidate("dr-1"); const p2 = cache.get("dr-1"); d1.resolve({ doctorId: "dr-1", openSlots: 1, nextSlot: "08:30" }); const r1 = await p1; const szAfterStale = cache.size(); const inFlightAfterStale = cache.inFlightCount(); d2.resolve({ doctorId: "dr-1", openSlots: 5, nextSlot: "14:00" }); const r2 = await p2; return [r1.ok ? r1.value.openSlots : -1, szAfterStale, inFlightAfterStale, r2.ok ? r2.value.openSlots : -1, cache.size(), calls]; })()
+Expected: [1, 0, 1, 5, 1, 2]
+Description: Invalidating during an active load stops the stale result from caching and keeps a newer load's in-flight entry intact
+
+Input: (async () => { const d1 = createDeferred<SlotSummary>(); const d2 = createDeferred<SlotSummary>(); const cache = createSlotCache({ ttlMs: 5000, now: () => 0, load: (id) => (id === "dr-1" ? d1.promise : d2.promise) }); const p1 = cache.get("dr-1"); const p2 = cache.get("dr-2"); const bothInFlight = cache.inFlightCount(); d2.resolve({ doctorId: "dr-2", openSlots: 6, nextSlot: "12:00" }); const r2 = await p2; const afterOne = cache.inFlightCount(); d1.resolve({ doctorId: "dr-1", openSlots: 2, nextSlot: "13:00" }); const r1 = await p1; return [bothInFlight, afterOne, cache.inFlightCount(), r1.ok && r2.ok ? [r1.value.openSlots, r2.value.openSlots] : "err"]; })()
+Expected: [2, 1, 0, [2, 6]]
+Description: Different doctors load in parallel and settle independently
+
+Input: (async () => { let calls = 0; const cache = createSlotCache({ ttlMs: 0, now: () => 0, load: async (id) => { calls++; return { doctorId: id, openSlots: 1, nextSlot: "15:00" }; } }); await cache.get("dr-1"); await cache.get("dr-1"); cache.invalidate("unknown"); return [calls, cache.size(), cache.inFlightCount()]; })()
+Expected: [2, 0, 0]
+Description: Zero TTL never caches, and invalidating an unknown doctor is safe
+
+---REFERENCE---
+import type { CacheResult, SlotCache, SlotCacheOptions, SlotSummary } from "./types";
+
+interface CacheEntry {
+  value: SlotSummary;
+  expiresAt: number;
+}
+
+export function createSlotCache(options: SlotCacheOptions): SlotCache {
+  const { ttlMs, now, load } = options;
+  const entries = new Map<string, CacheEntry>();
+  const inFlight = new Map<string, Promise<CacheResult<SlotSummary>>>();
+  const gen = new Map<string, number>();
+
+  return {
+    async get(doctorId: string): Promise<CacheResult<SlotSummary>> {
+      const hit = entries.get(doctorId);
+      if (hit && now() < hit.expiresAt) {
+        return { ok: true, value: hit.value, source: "cache" };
+      }
+
+      const existing = inFlight.get(doctorId);
+      if (existing) {
+        return existing;
+      }
+
+      const startGen = gen.get(doctorId) ?? 0;
+      let promise!: Promise<CacheResult<SlotSummary>>;
+      promise = (async (): Promise<CacheResult<SlotSummary>> => {
+        try {
+          const value = await load(doctorId);
+          // Only cache if no invalidation happened while the load was running.
+          if (ttlMs > 0 && (gen.get(doctorId) ?? 0) === startGen) {
+            entries.set(doctorId, { value, expiresAt: now() + ttlMs });
+          }
+          return { ok: true, value, source: "loader" };
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          return { ok: false, code: "load_failed", message };
+        } finally {
+          if (inFlight.get(doctorId) === promise) {
+            inFlight.delete(doctorId);
+          }
+        }
+      })();
+
+      inFlight.set(doctorId, promise);
+      return promise;
+    },
+
+    invalidate(doctorId: string): void {
+      entries.delete(doctorId);
+      gen.set(doctorId, (gen.get(doctorId) ?? 0) + 1);
+      inFlight.delete(doctorId);
+    },
+
+    size(): number {
+      return entries.size;
+    },
+
+    inFlightCount(): number {
+      return inFlight.size;
+    },
+  };
+}
