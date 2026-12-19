@@ -1,0 +1,513 @@
+---METADATA---
+track: 6
+level: 8
+type: Fix Bug
+topic: Caching
+title: Fix Flash Sale Price Cache in Go
+summary: A flash sale page hits the database hundreds of times when a hot price expires, caches failed lookups, and serves old prices after an update. Fix the Go cache so concurrent misses share one load and invalidations block stale writes.
+editableLanguage: go
+editableFiles: cache.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A shop runs a flash sale. Thousands of shoppers load the same product page at once.
+- When a cached price expires, hundreds of requests miss the cache together and slam the database at the same time.
+- Worse, when the database briefly fails, the cache saves an empty price of 0 cents. And when a seller updates a price during a slow load, the old load finishes and writes the old price back.
+- cache-aside = the app checks the cache first, and on a miss loads from the database and stores the result.
+- cache miss = when a key is not in the cache or has expired, so the app must load from the database.
+- stampede = when a popular entry expires and many requests miss at once, all hitting the database together.
+- in-flight = a database load that has started and has not finished yet.
+- TTL = time to live, how long a cached price stays fresh before expiring.
+- SKU = stock keeping unit, a product's unique code.
+- generation = a counter per key that goes up on every invalidation, so an older load can tell its result is stale.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix cache.go: PriceCache.Get and PriceCache.Invalidate.
+- The question PriceCache.Get answers: can I return a fresh cached price, join a load already running for this SKU, or run one shared load safely?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: concurrent misses for the same SKU each call the database loader on their own. Failed loads get saved in the cache as a zero price. An invalidation during a slow load does not stop the old result from being saved.
+- Expected: concurrent misses for the same SKU share one load and wait for its result. Failed loads are never cached, so all waiters get the error and the next call tries again. Invalidating a SKU during a load stops that old load from writing a stale price back.
+
+LEARN FIRST:
+- singleflight = a guard that makes concurrent callers for the same key share one load.
+- WaitGroup = a Go counter (sync.WaitGroup) where one goroutine calls Done() when work finishes and others call Wait() until it is done.
+- sync.WaitGroup + sync.Mutex = a hand-rolled singleflight guard. Store a job pointer with wg.Add(1) under the mutex, unlock while the work runs, save the result, then call wg.Done().
+    package main
+
+    import (
+        "fmt"
+        "sync"
+    )
+
+    type job struct {
+        wg  sync.WaitGroup
+        val int
+    }
+
+    func main() {
+        var mu sync.Mutex
+        inFlight := map[string]*job{}
+        runs := 0
+
+        fetch := func(k string) int {
+            mu.Lock()
+            if j, ok := inFlight[k]; ok {
+                mu.Unlock()
+                j.wg.Wait()
+                return j.val
+            }
+            j := &job{}
+            j.wg.Add(1)
+            inFlight[k] = j
+            mu.Unlock()
+
+            runs++
+            j.val = 42
+            j.wg.Done()
+
+            mu.Lock()
+            delete(inFlight, k)
+            mu.Unlock()
+            return j.val
+        }
+
+        fmt.Println(fetch("a"), runs) // prints: 42 1
+    }
+
+BUSINESS LOGIC:
+- A cache hit within TTL returns the stored price without calling the loader. The exact expiry moment counts as expired so stale prices never linger.
+- Concurrent misses for the same SKU share one loader call. Otherwise one hot item expiring can knock over the database.
+- Never hold the mutex while calling the loader. Different SKUs must load in parallel, and Invalidate must not wait behind a slow database query.
+- Failed loads must never be cached. Every caller waiting on that load gets the error, and the next Get tries the loader again.
+- Invalidating a SKU while a load is running must block that old load from writing a stale value back. Use a per-SKU generation number checked before writing.
+
+TARGET BOUNDARY:
+- Edit: cache.go, methods Get and Invalidate on PriceCache. Keep Waiters and InFlightCount working.
+- Reference: types.go has Price, Loader, ErrDBDown, and deterministic test helpers. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- At most one loader call runs at a time per SKU (unless an invalidation replaced it).
+- Two different SKUs never block each other while loading.
+- An error from the loader is never stored as a valid price.
+- A price saved before an invalidation never overwrites the cache after that invalidation.
+
+HOW TO APPROACH THIS:
+1. Read Get from top to bottom and trace what happens when two goroutines miss on the same SKU at the same time.
+2. Check where the mutex is locked and unlocked. Make sure the loader runs outside the lock, while in-flight lookup, waiter counting, and cleanup happen inside it.
+3. Ask what happens when the loader returns a non-nil error. Both the waiter result and the cache map write need care.
+4. Track a generation counter per SKU. Read it before the load starts, bump it in Invalidate, and compare before saving to items.
+
+EDGE CASES & CONSTRAINTS:
+- Hit before expiresAt -> returns cached Price, 0 loader calls.
+- Call at exact expiresAt -> treated as expired, calls loader again.
+- 5 concurrent misses for the same SKU -> 1 loader call, all 5 get the same Price.
+- Loader returns an error -> all 5 waiters get the error, cache stays empty, next call retries.
+- Invalidate called while a load is running -> old load finishes without writing to items; next Get loads fresh data.
+- ttl <= 0 -> never serves from cache, always loads fresh.
+
+FINISH CHECKLIST:
+- Get shares one in-flight load per SKU and never holds mu during c.load (tests 2, 5).
+- Get never caches errors and passes the error to all waiters (test 3).
+- Invalidate bumps the generation and clears both items and inflight so stale loads never write back (test 4).
+
+HINTS:
+- Hint 1: Look at c.inflight in cache.go. It is declared on PriceCache, but Get never checks or writes it.
+- Hint 2: Store a new inflightCall with wg.Add(1) while holding mu, then unlock mu before calling c.load. Increment call.waiters under mu when a caller joins an existing load, and set call.val and call.err before calling call.wg.Done().
+- Hint 3: The order in Get is: check items, then check inflight, else register your call and read the key's generation under mu. Unlock, run the loader, publish the result, and wake waiters. Then re-lock mu to clean up inflight only if it is still your call, and save to items only when there is no error and the generation still matches.
+
+---FILE: types.go (readonly)---
+package main
+
+import (
+	"errors"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// ErrDBDown simulates a temporary database failure in tests.
+var ErrDBDown = errors.New("price db unavailable")
+
+// Price is one product's flash sale price in cents.
+type Price struct {
+	SKU   string `json:"sku"`
+	Cents int64  `json:"cents"`
+}
+
+// Loader fetches the latest price for one SKU from the database.
+type Loader func(sku string) (Price, error)
+
+// at builds a fixed test time: 10:00 plus sec seconds, in UTC.
+func at(sec int) time.Time {
+	return time.Date(2026, 5, 1, 10, 0, sec, 0, time.UTC)
+}
+
+func testTTLHitAndExpiry() []any {
+	cur := at(0)
+	calls := 0
+	c := NewPriceCache(10*time.Second, func() time.Time { return cur }, func(sku string) (Price, error) {
+		calls++
+		return Price{SKU: sku, Cents: 1900}, nil
+	})
+	p1, _ := c.Get("a")
+	cur = at(9)
+	p2, _ := c.Get("a")
+	cur = at(10)
+	p3, _ := c.Get("a")
+	return []any{p1.Cents, p2.Cents, p3.Cents, calls}
+}
+
+func testConcurrentSameKey(n int, failFirst bool) []any {
+	started := make(chan struct{}, n)
+	release := make(chan struct{})
+	var calls atomic.Int32
+	var shouldFail atomic.Bool
+	shouldFail.Store(failFirst)
+
+	c := NewPriceCache(10*time.Second, func() time.Time { return at(0) }, func(sku string) (Price, error) {
+		if calls.Add(1) == 1 {
+			started <- struct{}{}
+			<-release
+		}
+		if shouldFail.Load() {
+			return Price{}, ErrDBDown
+		}
+		return Price{SKU: sku, Cents: 500}, nil
+	})
+
+	prices := make([]int64, n)
+	dbErrs := make([]bool, n)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		p, err := c.Get("hat")
+		prices[0] = p.Cents
+		dbErrs[0] = errors.Is(err, ErrDBDown)
+	}()
+	<-started
+
+	var done atomic.Int32
+	for i := 1; i < n; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			p, err := c.Get("hat")
+			prices[idx] = p.Cents
+			dbErrs[idx] = errors.Is(err, ErrDBDown)
+			done.Add(1)
+		}(i)
+	}
+	for c.Waiters("hat")+int(done.Load()) < n-1 {
+		runtime.Gosched()
+	}
+	close(release)
+	wg.Wait()
+
+	if !failFirst {
+		return []any{calls.Load(), prices}
+	}
+	shouldFail.Store(false)
+	retryPrice, retryErr := c.Get("hat")
+	return []any{dbErrs, retryErr == nil, retryPrice.Cents}
+}
+
+func testInvalidateDuringLoad() []any {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var calls atomic.Int32
+	c := NewPriceCache(10*time.Second, func() time.Time { return at(0) }, func(sku string) (Price, error) {
+		if calls.Add(1) == 1 {
+			started <- struct{}{}
+			<-release
+			return Price{SKU: sku, Cents: 1000}, nil
+		}
+		return Price{SKU: sku, Cents: 2500}, nil
+	})
+	var first Price
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		first, _ = c.Get("shoe")
+	}()
+	<-started
+	c.Invalidate("shoe")
+	close(release)
+	wg.Wait()
+	second, _ := c.Get("shoe")
+	return []any{first.Cents, second.Cents, calls.Load()}
+}
+
+func testParallelDifferentKeys() []any {
+	startedA := make(chan struct{}, 1)
+	startedB := make(chan struct{}, 1)
+	releaseA := make(chan struct{})
+	c := NewPriceCache(10*time.Second, func() time.Time { return at(0) }, func(sku string) (Price, error) {
+		if sku == "a" {
+			startedA <- struct{}{}
+			<-releaseA
+			return Price{SKU: "a", Cents: 100}, nil
+		}
+		startedB <- struct{}{}
+		return Price{SKU: "b", Cents: 200}, nil
+	})
+	var pa, pb Price
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		pa, _ = c.Get("a")
+	}()
+	<-startedA
+	go func() {
+		defer wg.Done()
+		pb, _ = c.Get("b")
+	}()
+	<-startedB
+	close(releaseA)
+	wg.Wait()
+	return []any{pa.Cents, pb.Cents}
+}
+
+func testZeroTTLAndUnknownInvalidate() []any {
+	calls := 0
+	c := NewPriceCache(0, func() time.Time { return at(0) }, func(sku string) (Price, error) {
+		calls++
+		return Price{SKU: sku, Cents: 300}, nil
+	})
+	p1, _ := c.Get("pen")
+	p2, _ := c.Get("pen")
+	c.Invalidate("missing")
+	return []any{p1.Cents, p2.Cents, calls, c.InFlightCount()}
+}
+
+---FILE: cache.go---
+package main
+
+import (
+	"sync"
+	"time"
+)
+
+type cacheEntry struct {
+	val       Price
+	expiresAt time.Time
+}
+
+type inflightCall struct {
+	wg      sync.WaitGroup
+	val     Price
+	err     error
+	waiters int
+}
+
+// PriceCache caches product prices with TTL, single-flight stampede protection, and safe invalidation.
+type PriceCache struct {
+	mu       sync.Mutex
+	ttl      time.Duration
+	now      func() time.Time
+	load     Loader
+	items    map[string]cacheEntry
+	inflight map[string]*inflightCall
+	gen      map[string]uint64
+}
+
+// NewPriceCache creates a PriceCache with the given TTL, clock, and loader.
+func NewPriceCache(ttl time.Duration, now func() time.Time, load Loader) *PriceCache {
+	return &PriceCache{
+		ttl:      ttl,
+		now:      now,
+		load:     load,
+		items:    make(map[string]cacheEntry),
+		inflight: make(map[string]*inflightCall),
+		gen:      make(map[string]uint64),
+	}
+}
+
+// Get returns the cached price if fresh, or loads it from the database.
+func (c *PriceCache) Get(sku string) (Price, error) {
+	c.mu.Lock()
+	if entry, ok := c.items[sku]; ok && c.now().Before(entry.expiresAt) {
+		c.mu.Unlock()
+		return entry.val, nil
+	}
+	c.mu.Unlock()
+
+	val, err := c.load(sku)
+
+	c.mu.Lock()
+	if c.ttl > 0 {
+		c.items[sku] = cacheEntry{
+			val:       val,
+			expiresAt: c.now().Add(c.ttl),
+		}
+	}
+	c.mu.Unlock()
+
+	return val, err
+}
+
+// Invalidate removes sku from the cache so the next Get loads fresh data.
+func (c *PriceCache) Invalidate(sku string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.items, sku)
+}
+
+// Waiters returns how many callers are currently waiting on an in-flight load for sku.
+func (c *PriceCache) Waiters(sku string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if call, ok := c.inflight[sku]; ok {
+		return call.waiters
+	}
+	return 0
+}
+
+// InFlightCount returns how many SKUs currently have an active load.
+func (c *PriceCache) InFlightCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.inflight)
+}
+
+---TESTS---
+Input: testTTLHitAndExpiry()
+Expected: [1900, 1900, 1900, 2]
+Description: Hit within TTL skips the loader, and exact expiry at 10s reloads once
+
+Input: testConcurrentSameKey(5, false)
+Expected: [1, [500, 500, 500, 500, 500]]
+Description: Five concurrent misses for the same SKU share one loader call and all receive the price
+
+Input: testConcurrentSameKey(3, true)
+Expected: [[true, true, true], true, 500]
+Description: Failed load is not cached, all waiters get the error, and the next call retries and succeeds
+
+Input: testInvalidateDuringLoad()
+Expected: [1000, 2500, 2]
+Description: Invalidate during a load stops the old result from being cached, so the next Get loads fresh data
+
+Input: testParallelDifferentKeys()
+Expected: [100, 200]
+Description: Different SKUs load in parallel without blocking each other
+
+Input: testZeroTTLAndUnknownInvalidate()
+Expected: [300, 300, 2, 0]
+Description: Zero TTL never caches, Invalidate on an unknown SKU is safe, and in-flight count returns to 0
+
+---REFERENCE---
+package main
+
+import (
+	"sync"
+	"time"
+)
+
+type cacheEntry struct {
+	val       Price
+	expiresAt time.Time
+}
+
+type inflightCall struct {
+	wg      sync.WaitGroup
+	val     Price
+	err     error
+	waiters int
+}
+
+// PriceCache caches product prices with TTL, single-flight stampede protection, and safe invalidation.
+type PriceCache struct {
+	mu       sync.Mutex
+	ttl      time.Duration
+	now      func() time.Time
+	load     Loader
+	items    map[string]cacheEntry
+	inflight map[string]*inflightCall
+	gen      map[string]uint64
+}
+
+// NewPriceCache creates a PriceCache with the given TTL, clock, and loader.
+func NewPriceCache(ttl time.Duration, now func() time.Time, load Loader) *PriceCache {
+	return &PriceCache{
+		ttl:      ttl,
+		now:      now,
+		load:     load,
+		items:    make(map[string]cacheEntry),
+		inflight: make(map[string]*inflightCall),
+		gen:      make(map[string]uint64),
+	}
+}
+
+// Get returns the cached price if fresh, or shares one in-flight load per SKU.
+func (c *PriceCache) Get(sku string) (Price, error) {
+	c.mu.Lock()
+	if entry, ok := c.items[sku]; ok && c.now().Before(entry.expiresAt) {
+		c.mu.Unlock()
+		return entry.val, nil
+	}
+	if call, ok := c.inflight[sku]; ok {
+		call.waiters++
+		c.mu.Unlock()
+		call.wg.Wait()
+		return call.val, call.err
+	}
+
+	call := &inflightCall{}
+	call.wg.Add(1)
+	c.inflight[sku] = call
+	startGen := c.gen[sku]
+	c.mu.Unlock()
+
+	val, err := c.load(sku)
+	call.val = val
+	call.err = err
+	call.wg.Done()
+
+	c.mu.Lock()
+	if c.inflight[sku] == call {
+		delete(c.inflight, sku)
+	}
+	// Only cache successful loads whose generation was not invalidated mid-flight.
+	if err == nil && c.ttl > 0 && c.gen[sku] == startGen {
+		c.items[sku] = cacheEntry{
+			val:       val,
+			expiresAt: c.now().Add(c.ttl),
+		}
+	}
+	c.mu.Unlock()
+
+	return val, err
+}
+
+// Invalidate removes sku, bumps its generation, and detaches any running load.
+func (c *PriceCache) Invalidate(sku string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.items, sku)
+	delete(c.inflight, sku)
+	c.gen[sku]++
+}
+
+// Waiters returns how many callers are currently waiting on an in-flight load for sku.
+func (c *PriceCache) Waiters(sku string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if call, ok := c.inflight[sku]; ok {
+		return call.waiters
+	}
+	return 0
+}
+
+// InFlightCount returns how many SKUs currently have an active load.
+func (c *PriceCache) InFlightCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.inflight)
+}
