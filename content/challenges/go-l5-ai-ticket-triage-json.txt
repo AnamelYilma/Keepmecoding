@@ -1,0 +1,316 @@
+---METADATA---
+track: 5
+level: 5
+type: Fix Bug
+topic: AI
+title: Fix AI Ticket Triage JSON Check
+summary: A delivery app uses an AI model to sort support tickets, but bad JSON and extra fields slip through and retry forever. Fix the Go parser and repair loop so it checks strictly and retries at most once.
+editableLanguage: go
+editableFiles: triage.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A parcel delivery app receives thousands of support messages every day, like "My box arrived wet".
+- An AI model reads each message and returns JSON so the app can route the ticket to the right team.
+- Right now, extra fields from the model slip into the system, and failed replies trigger too many model calls.
+- JSON = a text format for sending structured data like objects and lists.
+- triage = sorting incoming support tickets by topic and urgency.
+- unknown field = a JSON key that is not in our expected struct.
+- repair prompt = a second message sent to the AI model telling it exactly what was wrong with its first reply.
+- fallback = a safe default result used when the AI fails twice.
+
+GOAL:
+- Fix parseTriage and TriageTicket in triage.go.
+- They answer one question: can we get valid ticket JSON in at most two tries, or fall back safely?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: parseTriage uses json.Unmarshal, which silently ignores unknown fields. TriageTicket loops 3 times, calling the model up to 3 times.
+- Expected: parseTriage rejects unknown fields, trailing text, and invalid field values. TriageTicket calls the model at most twice, sends the exact error on the retry, and returns a safe fallback if the second reply is still invalid.
+
+LEARN FIRST:
+- json.NewDecoder with DisallowUnknownFields = reads JSON from a stream and fails if the JSON has any key not in your struct.
+- Checking for io.EOF on a second Decode call catches extra text written after the JSON object.
+    package main
+
+    import (
+        "encoding/json"
+        "fmt"
+        "io"
+        "strings"
+    )
+
+    type item struct {
+        Name string `json:"name"`
+    }
+
+    func decodeStrict(raw string) error {
+        dec := json.NewDecoder(strings.NewReader(raw))
+        dec.DisallowUnknownFields()
+        var out item
+        if err := dec.Decode(&out); err != nil {
+            return err
+        }
+        var extra any
+        if err := dec.Decode(&extra); err != io.EOF {
+            return fmt.Errorf("unexpected trailing data")
+        }
+        return nil
+    }
+
+    func main() {
+        fmt.Println(decodeStrict(`{"name":"box"}`) == nil)
+        fmt.Println(decodeStrict(`{"name":"box","hack":1}`) == nil)
+        fmt.Println(decodeStrict(`{"name":"box"} ok`) == nil)
+    }
+    // prints: true
+    // prints: false
+    // prints: false
+
+BUSINESS LOGIC:
+- If the reply has an outer markdown code fence (starts with three backticks plus optional "json", ends with three backticks), strip that outer fence before parsing. Do not search for JSON inside a chat paragraph.
+- Reject any unknown field. AI output cannot be trusted blindly because a model may invent keys like "urgent": true or follow bad instructions hidden inside the ticket text.
+- Reject trailing text after the JSON object. Extra words mean the model did not follow the JSON-only format.
+- Category must be "billing", "delivery", or "other". Priority must be 1, 2, or 3. Summary must be 1 to 200 characters after trimming spaces.
+- If the first reply fails parsing or field checks, call the model ONE more time with a repair prompt that includes the exact error message.
+- Never call the model more than twice for one ticket. Extra retries cost more money and slow down the support queue.
+- If the second reply also fails (or the model returns an error), return the safe fallback: category "other", priority 2, summary "Needs human review", and NeedsReview set to true. A human agent can handle edge cases safely.
+
+WHERE TO WORK:
+- Edit: triage.go, functions parseTriage and TriageTicket.
+- Reference: types.go has TriageResult, ModelFunc, and test helpers. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Check parseTriage first. Ask: what does json.Unmarshal accept that our rules must reject?
+2. Make sure trailing text after the JSON object is also caught.
+3. Look at TriageTicket next. Count the maximum number of model calls allowed for one ticket.
+4. Check what TriageTicket returns when both tries fail.
+
+EDGE CASES TO WATCH:
+- Valid JSON wrapped in a ```json code fence -> strips fence, parses, NeedsReview is false, 1 model call.
+- JSON with an unknown field like "admin": true -> rejected on try 1, triggers repair retry.
+- JSON followed by extra text like "} thanks!" -> rejected on try 1, triggers repair retry.
+- Missing priority or priority 0 -> rejected, repair prompt includes the exact error.
+- Reply is "null" or "[]" instead of an object -> rejected on try 1, triggers repair retry.
+- Summary of exactly 200 characters -> accepted. Summary of 201 characters -> rejected.
+- Both tries fail (or model returns an error) -> safe fallback with NeedsReview true, at most 2 model calls.
+
+FINISH CHECKLIST:
+- parseTriage rejects unknown fields, trailing text, and invalid field values (tests 2, 3, 5).
+- TriageTicket calls the model once on valid output and strips a clean code fence (test 1).
+- TriageTicket calls the model at most twice, includes errors in the repair prompt, and returns the safe fallback when both tries fail (tests 2, 3, 4, 5).
+
+HINTS:
+- Hint 1: Look at how parseTriage decodes JSON. json.Unmarshal ignores extra keys by default.
+- Hint 2: A json.Decoder can reject unknown fields, and a second Decode call checks if anything else was left in the stream.
+- Hint 3: In TriageTicket, count how many times the loop can call the model. One initial call plus one repair retry means at most two calls.
+
+---FILE: types.go (readonly)---
+package main
+
+import "strings"
+
+// TriageResult is the validated ticket triage output.
+type TriageResult struct {
+	Category    string `json:"category"`
+	Priority    int    `json:"priority"`
+	Summary     string `json:"summary"`
+	NeedsReview bool   `json:"needsReview"`
+}
+
+// ModelFunc calls an AI model with a prompt and returns its raw text reply.
+type ModelFunc func(prompt string) (string, error)
+
+// wrapFence wraps JSON in a markdown code fence for tests.
+func wrapFence(body string) string {
+	return "\x60\x60\x60json\n" + body + "\n\x60\x60\x60"
+}
+
+// hasText reports whether sub appears inside s (used by tests).
+func hasText(s, sub string) bool {
+	return strings.Contains(s, sub)
+}
+
+---FILE: triage.go---
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+type rawTriage struct {
+	Category string `json:"category"`
+	Priority int    `json:"priority"`
+	Summary  string `json:"summary"`
+}
+
+func stripCodeFence(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if !strings.HasPrefix(trimmed, "\x60\x60\x60") || !strings.HasSuffix(trimmed, "\x60\x60\x60") {
+		return trimmed
+	}
+	trimmed = strings.TrimPrefix(trimmed, "\x60\x60\x60json")
+	trimmed = strings.TrimPrefix(trimmed, "\x60\x60\x60")
+	trimmed = strings.TrimSuffix(trimmed, "\x60\x60\x60")
+	return strings.TrimSpace(trimmed)
+}
+
+func parseTriage(raw string) (TriageResult, error) {
+	clean := stripCodeFence(raw)
+	var p rawTriage
+	if err := json.Unmarshal([]byte(clean), &p); err != nil {
+		return TriageResult{}, fmt.Errorf("invalid json: %w", err)
+	}
+	if p.Category != "billing" && p.Category != "delivery" && p.Category != "other" {
+		return TriageResult{}, fmt.Errorf("category must be billing, delivery, or other")
+	}
+	if p.Priority < 1 || p.Priority > 3 {
+		return TriageResult{}, fmt.Errorf("priority must be 1 to 3")
+	}
+	summary := strings.TrimSpace(p.Summary)
+	if len(summary) == 0 || len(summary) > 200 {
+		return TriageResult{}, fmt.Errorf("summary must be 1 to 200 chars")
+	}
+	return TriageResult{
+		Category:    p.Category,
+		Priority:    p.Priority,
+		Summary:     summary,
+		NeedsReview: false,
+	}, nil
+}
+
+// TriageTicket asks the AI model to classify a support ticket as JSON.
+// If the first reply is invalid, it retries once with the validation error.
+func TriageTicket(ticketText string, model ModelFunc) TriageResult {
+	prompt := "Classify this delivery support ticket as JSON: " + ticketText
+	for i := 0; i < 3; i++ {
+		reply, err := model(prompt)
+		if err == nil {
+			if res, parseErr := parseTriage(reply); parseErr == nil {
+				return res
+			} else {
+				err = parseErr
+			}
+		}
+		prompt = fmt.Sprintf("Your previous JSON was invalid (%s). Return valid JSON only for: %s", err.Error(), ticketText)
+	}
+	return TriageResult{
+		Category:    "other",
+		Priority:    2,
+		Summary:     "Needs human review",
+		NeedsReview: true,
+	}
+}
+
+---TESTS---
+Input: func() any { calls := 0; m := func(p string) (string, error) { calls++; return wrapFence(`{"category":"delivery","priority":1,"summary":"Box left in rain"}`), nil }; res := TriageTicket("wet box", m); return []any{res.Category, res.Priority, res.Summary, res.NeedsReview, calls} }()
+Expected: ["delivery", 1, "Box left in rain", false, 1]
+Description: Valid JSON inside a code fence passes on the first try with 1 model call
+
+Input: func() any { calls := 0; prompts := []string{}; m := func(p string) (string, error) { calls++; prompts = append(prompts, p); if calls == 1 { return `{"category":"delivery","priority":5,"summary":"Late"}`, nil }; return `{"category":"delivery","priority":2,"summary":"Late"}`, nil }; res := TriageTicket("late", m); return []any{res.Priority, res.NeedsReview, calls, len(prompts) == 2 && hasText(prompts[1], "priority")} }()
+Expected: [2, false, 2, true]
+Description: Invalid priority triggers one repair retry with a prompt that includes the error
+
+Input: func() any { calls := 0; m := func(p string) (string, error) { calls++; if calls == 1 { return `{"category":"billing","priority":1,"summary":"Double charge","admin":true}`, nil }; return `{"category":"billing","priority":1,"summary":"Double charge"}`, nil }; res := TriageTicket("charged twice", m); return []any{res.Category, res.NeedsReview, calls} }()
+Expected: ["billing", false, 2]
+Description: Unknown JSON field is rejected on try 1 and fixed on try 2
+
+Input: func() any { calls := 0; m := func(p string) (string, error) { calls++; if calls <= 2 { return `{"category":"unknown","priority":1,"summary":"Bad"}`, nil }; return `{"category":"other","priority":1,"summary":"Would pass on 3rd"}`, nil }; res := TriageTicket("lost", m); return []any{res.Category, res.Priority, res.Summary, res.NeedsReview, calls} }()
+Expected: ["other", 2, "Needs human review", true, 2]
+Description: Two invalid replies stop at 2 model calls and return the safe human-review fallback
+
+Input: func() any { calls := 0; m := func(p string) (string, error) { calls++; if calls == 1 { return `{"category":"other","priority":3,"summary":"Question"} thanks!`, nil }; return `{"category":"other","priority":3,"summary":"Question"}`, nil }; res := TriageTicket("question", m); return []any{res.Category, res.Priority, res.NeedsReview, calls} }()
+Expected: ["other", 3, false, 2]
+Description: Trailing text after JSON is rejected on try 1 and repaired on try 2
+
+---REFERENCE---
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+)
+
+type rawTriage struct {
+	Category string `json:"category"`
+	Priority int    `json:"priority"`
+	Summary  string `json:"summary"`
+}
+
+func stripCodeFence(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if !strings.HasPrefix(trimmed, "\x60\x60\x60") || !strings.HasSuffix(trimmed, "\x60\x60\x60") {
+		return trimmed
+	}
+	trimmed = strings.TrimPrefix(trimmed, "\x60\x60\x60json")
+	trimmed = strings.TrimPrefix(trimmed, "\x60\x60\x60")
+	trimmed = strings.TrimSuffix(trimmed, "\x60\x60\x60")
+	return strings.TrimSpace(trimmed)
+}
+
+func parseTriage(raw string) (TriageResult, error) {
+	clean := stripCodeFence(raw)
+	dec := json.NewDecoder(strings.NewReader(clean))
+	dec.DisallowUnknownFields()
+
+	var p rawTriage
+	if err := dec.Decode(&p); err != nil {
+		return TriageResult{}, fmt.Errorf("invalid json: %w", err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return TriageResult{}, fmt.Errorf("unexpected trailing text after json")
+	}
+
+	if p.Category != "billing" && p.Category != "delivery" && p.Category != "other" {
+		return TriageResult{}, fmt.Errorf("category must be billing, delivery, or other")
+	}
+	if p.Priority < 1 || p.Priority > 3 {
+		return TriageResult{}, fmt.Errorf("priority must be 1 to 3")
+	}
+	summary := strings.TrimSpace(p.Summary)
+	if len(summary) == 0 || len(summary) > 200 {
+		return TriageResult{}, fmt.Errorf("summary must be 1 to 200 chars")
+	}
+	return TriageResult{
+		Category:    p.Category,
+		Priority:    p.Priority,
+		Summary:     summary,
+		NeedsReview: false,
+	}, nil
+}
+
+// TriageTicket asks the AI model to classify a support ticket as JSON.
+// If the first reply is invalid, it retries once with the validation error.
+func TriageTicket(ticketText string, model ModelFunc) TriageResult {
+	prompt := "Classify this delivery support ticket as JSON: " + ticketText
+	reply, err := model(prompt)
+	if err == nil {
+		if res, parseErr := parseTriage(reply); parseErr == nil {
+			return res
+		} else {
+			err = parseErr
+		}
+	}
+
+	repairPrompt := fmt.Sprintf("Your previous JSON was invalid (%s). Return valid JSON only for: %s", err.Error(), ticketText)
+	reply2, err2 := model(repairPrompt)
+	if err2 == nil {
+		if res, parseErr := parseTriage(reply2); parseErr == nil {
+			return res
+		}
+	}
+
+	return TriageResult{
+		Category:    "other",
+		Priority:    2,
+		Summary:     "Needs human review",
+		NeedsReview: true,
+	}
+}
