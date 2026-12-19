@@ -1,0 +1,577 @@
+---METADATA---
+track: 8
+level: 8
+type: Fix Bug
+topic: Scaling
+title: Fix Order Outbox Relay in Go
+summary: An online shop loses "order placed" events when the app crashes, sends events for unsaved orders, and delivers retries out of order. Fix the transactional outbox and relay in Go.
+editableLanguage: go
+editableFiles: relay.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- An online shop saves each new order in its database. It must also send an "order placed" event so the warehouse packs the box and email sends a receipt.
+- A database and a message broker are two separate systems. If the app crashes between saving the order and sending the event, the warehouse never hears about the order.
+- transaction = a group of database writes that either all succeed together or all undo together.
+- outbox = a table in the same database that holds messages waiting to be sent.
+- event = a short message saying something happened, like an order was placed.
+- message broker = a separate service that delivers messages from one app to another.
+- transactional outbox = saving the order and an outbox row in the same database transaction, so both save or neither saves.
+- relay = a background worker that reads unsent outbox rows, publishes them to the message broker, and marks them sent.
+- at-least-once = if the relay crashes after publishing but before marking the row sent, it sends the same event again on the next run.
+- dedupe = spot and ignore a repeat copy of the same event so the consumer acts on it once.
+- idempotent = safe to run more than once without causing extra side effects.
+- dead-letter = a parked state for rows that failed too many times, so one broken event does not block later rows forever.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix relay.go: PlaceOrder and Relay.RunOnce.
+- The question this code answers: how do we guarantee every saved order is published at least once in order, without duplicate side effects?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: PlaceOrder saves the order even if inserting the outbox row fails, leaving a silent order with no event.
+- Current: RunOnce processes rows in random map order, marks rows sent before publishing, and keeps going after a failed publish instead of stopping.
+- Expected: PlaceOrder saves both or neither inside one transaction. RunOnce sorts unsent rows oldest first, marks sent only after publish succeeds, and stops on failure.
+
+LEARN FIRST:
+- map iteration order = in Go, looping over a map visits keys in a random order each run.
+- To process rows oldest first, copy them into a slice and sort with slices.SortFunc and cmp.Compare.
+    package main
+
+    import (
+        "cmp"
+        "fmt"
+        "slices"
+    )
+
+    type job struct {
+        Seq  int
+        Name string
+    }
+
+    func main() {
+        m := map[int]job{2: {2, "second"}, 1: {1, "first"}}
+        list := make([]job, 0, len(m))
+        for _, j := range m {
+            list = append(list, j)
+        }
+        slices.SortFunc(list, func(a, b job) int {
+            return cmp.Compare(a.Seq, b.Seq)
+        })
+        fmt.Println(list[0].Name, list[1].Name)
+    }
+    // prints: first second
+
+BUSINESS LOGIC:
+- PlaceOrder must save the order and the outbox row inside db.WithTx. If either write fails, neither row is saved, so the warehouse never misses a paid order.
+- RunOnce must sort unsent rows by Seq ascending (oldest first) and process at most batchSize rows. Old orders must ship before newer updates.
+- RunOnce must mark a row sent only after pub.Publish returns nil. Marking before publish loses the event if the broker call fails.
+- Every publish must use row.EventID, never a new id per attempt. A stable id lets the consumer spot and ignore duplicate deliveries.
+- On a publish error, increment Attempts and stop the batch right away. Stopping keeps later events in order instead of jumping ahead.
+- When Attempts reaches maxAttempts, mark the row DeadLetter so future runs skip it and move on.
+- Consumer.Process tracks seen EventIDs and returns true only on the first delivery.
+
+TARGET BOUNDARY:
+- Edit: relay.go, functions PlaceOrder and Relay.RunOnce.
+- Reference: store.go has ShopDB, ShopTx, Order, OutboxRow, BrokerEvent, Publisher, FakePublisher and sentinel errors. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- An order never exists in ShopDB without its matching outbox row.
+- No outbox row is marked Sent unless pub.Publish succeeded for it.
+- Re-running RunOnce after a crash between publish and mark sends the exact same EventID, and Consumer.Process handles it once.
+- A row with DeadLetter set to true is never published again.
+
+HOW TO APPROACH THIS:
+1. Check PlaceOrder first. Ask: what happens if InsertOutbox fails right after SaveOrder?
+2. Read RunOnce from top to bottom. Check the order of rows before taking batchSize.
+3. Trace the publish loop for a crash right after pub.Publish, and for a publish error.
+4. Check what EventID goes into BrokerEvent and how Consumer.Process remembers seen ids.
+
+EDGE CASES & CONSTRAINTS:
+- Empty order ID or customer ID -> ErrEmptyOrder, nothing saved.
+- Outbox insert fails -> ErrStorageFailed, and order is NOT in ShopDB.
+- Empty outbox -> returns 0 published and nil error.
+- Batch size larger than unsent rows -> publishes all unsent rows.
+- 10 unsent rows, batchSize 5 -> publishes Seq 1 to 5 in order, leaves 6 to 10 unsent.
+- Publish fails on row 2 of 3 -> row 1 is sent, row 2 stays unsent with Attempts 1, row 3 is not tried.
+- Crash between publish and MarkSent -> row stays unsent, next RunOnce re-publishes the same EventID, Consumer.Process returns true then false.
+- Row fails maxAttempts (e.g. 3) times -> DeadLetter becomes true, next RunOnce skips it and publishes the next row.
+- Consumer receives the same EventID twice -> returns true on the first delivery and false on the second.
+
+FINISH CHECKLIST:
+- PlaceOrder(db, order) writes order and outbox atomically inside WithTx (tests 1, 2).
+- Relay.RunOnce(ctx) publishes oldest first up to batchSize, marks sent after publish, stops on error, and dead-letters at maxAttempts (tests 2 to 6).
+- Consumer.Process(evt) dedupes by EventID (test 5).
+
+HINTS:
+- Hint 1: In PlaceOrder, look at db.WithTx in store.go. Both writes belong inside one transaction callback.
+- Hint 2: In RunOnce, UnsentRows returns a slice built from a Go map, so sort it by Seq before slicing to batchSize.
+- Hint 3: Inside the loop, call pub.Publish first. If it fails, record the failure and return right away. Only mark sent after Publish returns nil.
+
+---FILE: store.go (readonly)---
+package main
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"slices"
+	"sync"
+	"time"
+)
+
+var (
+	ErrEmptyOrder    = errors.New("order id and customer id are required")
+	ErrStorageFailed = errors.New("storage failure")
+	ErrPublishFailed = errors.New("publish failed")
+)
+
+// Order is a customer purchase saved in the shop database.
+type Order struct {
+	ID         string    `json:"id"`
+	CustomerID string    `json:"customerId"`
+	TotalCents int64     `json:"totalCents"`
+	CreatedAt  time.Time `json:"createdAt"`
+}
+
+// OutboxRow is a pending event stored in the same database as Order.
+type OutboxRow struct {
+	Seq         int64     `json:"seq"`
+	EventID     string    `json:"eventId"`
+	AggregateID string    `json:"aggregateId"`
+	EventType   string    `json:"eventType"`
+	Payload     string    `json:"payload"`
+	Attempts    int       `json:"attempts"`
+	Sent        bool      `json:"sent"`
+	DeadLetter  bool      `json:"deadLetter"`
+	CreatedAt   time.Time `json:"createdAt"`
+}
+
+// BrokerEvent is the message delivered to the message broker.
+type BrokerEvent struct {
+	EventID     string `json:"eventId"`
+	AggregateID string `json:"aggregateId"`
+	EventType   string `json:"eventType"`
+	Payload     string `json:"payload"`
+}
+
+// Publisher sends events to a message broker.
+type Publisher interface {
+	Publish(ctx context.Context, evt BrokerEvent) error
+}
+
+// ShopDB is an in-memory database guarded by a mutex.
+type ShopDB struct {
+	mu                  sync.Mutex
+	orders              map[string]Order
+	outbox              map[int64]*OutboxRow
+	nextSeq             int64
+	failNextOutboxWrite bool
+	failNextMarkSent    bool
+}
+
+func NewShopDB() *ShopDB {
+	return &ShopDB{
+		orders: make(map[string]Order),
+		outbox: make(map[int64]*OutboxRow),
+	}
+}
+
+// ShopTx stages writes inside WithTx and commits them together.
+type ShopTx struct {
+	db     *ShopDB
+	orders []Order
+	outbox []OutboxRow
+}
+
+func (tx *ShopTx) SaveOrder(o Order) error {
+	tx.orders = append(tx.orders, o)
+	return nil
+}
+
+func (tx *ShopTx) InsertOutbox(row OutboxRow) error {
+	if tx.db.failNextOutboxWrite {
+		tx.db.failNextOutboxWrite = false
+		return ErrStorageFailed
+	}
+	tx.outbox = append(tx.outbox, row)
+	return nil
+}
+
+// WithTx runs fn and commits all staged writes only if fn returns nil.
+func (db *ShopDB) WithTx(fn func(tx *ShopTx) error) error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	tx := &ShopTx{db: db}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	for _, o := range tx.orders {
+		db.orders[o.ID] = o
+	}
+	for _, r := range tx.outbox {
+		db.nextSeq++
+		copyRow := r
+		copyRow.Seq = db.nextSeq
+		db.outbox[copyRow.Seq] = &copyRow
+	}
+	return nil
+}
+
+// SaveOrder writes an order directly without a transaction.
+func (db *ShopDB) SaveOrder(o Order) error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	db.orders[o.ID] = o
+	return nil
+}
+
+// InsertOutbox writes an outbox row directly without a transaction.
+func (db *ShopDB) InsertOutbox(row OutboxRow) error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.failNextOutboxWrite {
+		db.failNextOutboxWrite = false
+		return ErrStorageFailed
+	}
+	db.nextSeq++
+	copyRow := row
+	copyRow.Seq = db.nextSeq
+	db.outbox[copyRow.Seq] = &copyRow
+	return nil
+}
+
+// UnsentRows returns all rows that are neither sent nor dead-lettered.
+// Note: Go map iteration order is not sorted by Seq.
+func (db *ShopDB) UnsentRows() []OutboxRow {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	out := make([]OutboxRow, 0)
+	for _, r := range db.outbox {
+		if !r.Sent && !r.DeadLetter {
+			out = append(out, *r)
+		}
+	}
+	return out
+}
+
+// MarkSent marks a row as published.
+func (db *ShopDB) MarkSent(seq int64) error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.failNextMarkSent {
+		db.failNextMarkSent = false
+		return ErrStorageFailed
+	}
+	if r, ok := db.outbox[seq]; ok {
+		r.Sent = true
+	}
+	return nil
+}
+
+// RecordFailure increments Attempts and moves the row to dead-letter at maxAttempts.
+func (db *ShopDB) RecordFailure(seq int64, maxAttempts int) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	r, ok := db.outbox[seq]
+	if !ok {
+		return
+	}
+	r.Attempts++
+	if r.Attempts >= maxAttempts {
+		r.DeadLetter = true
+	}
+}
+
+func (db *ShopDB) HasOrder(id string) bool {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	_, ok := db.orders[id]
+	return ok
+}
+
+func (db *ShopDB) OutboxCount() int {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	return len(db.outbox)
+}
+
+func (db *ShopDB) RowBySeq(seq int64) (OutboxRow, bool) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	r, ok := db.outbox[seq]
+	if !ok {
+		return OutboxRow{}, false
+	}
+	return *r, true
+}
+
+func (db *ShopDB) AllRowsSorted() []OutboxRow {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	out := make([]OutboxRow, 0, len(db.outbox))
+	for _, r := range db.outbox {
+		out = append(out, *r)
+	}
+	slices.SortFunc(out, func(a, b OutboxRow) int {
+		return cmp.Compare(a.Seq, b.Seq)
+	})
+	return out
+}
+
+// FakePublisher is a deterministic test broker.
+type FakePublisher struct {
+	Published []BrokerEvent
+	FailCalls map[int]bool
+	callCount int
+}
+
+func NewFakePublisher() *FakePublisher {
+	return &FakePublisher{FailCalls: make(map[int]bool)}
+}
+
+func (p *FakePublisher) Publish(ctx context.Context, evt BrokerEvent) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p.callCount++
+	if p.FailCalls[p.callCount] {
+		return ErrPublishFailed
+	}
+	p.Published = append(p.Published, evt)
+	return nil
+}
+
+func at(sec int) time.Time {
+	return time.Date(2026, 5, 1, 10, 0, sec, 0, time.UTC)
+}
+
+func errIs(err, target error) bool {
+	return errors.Is(err, target)
+}
+
+func bgCtx() context.Context {
+	return context.Background()
+}
+
+---FILE: relay.go---
+package main
+
+import (
+	"context"
+	"fmt"
+	"sync"
+)
+
+// PlaceOrder saves the order and its "order_placed" outbox row.
+func PlaceOrder(db *ShopDB, order Order) error {
+	if order.ID == "" || order.CustomerID == "" {
+		return ErrEmptyOrder
+	}
+	if err := db.SaveOrder(order); err != nil {
+		return err
+	}
+	row := OutboxRow{
+		EventID:     "evt-" + order.ID,
+		AggregateID: order.ID,
+		EventType:   "order_placed",
+		Payload:     fmt.Sprintf("%s:%d", order.CustomerID, order.TotalCents),
+		CreatedAt:   order.CreatedAt,
+	}
+	return db.InsertOutbox(row)
+}
+
+// Relay reads pending outbox rows and publishes them to the broker.
+type Relay struct {
+	db          *ShopDB
+	pub         Publisher
+	batchSize   int
+	maxAttempts int
+}
+
+func NewRelay(db *ShopDB, pub Publisher, batchSize, maxAttempts int) *Relay {
+	return &Relay{
+		db:          db,
+		pub:         pub,
+		batchSize:   batchSize,
+		maxAttempts: maxAttempts,
+	}
+}
+
+// RunOnce processes up to batchSize pending rows in creation order.
+func (r *Relay) RunOnce(ctx context.Context) (int, error) {
+	if r.batchSize <= 0 || r.maxAttempts <= 0 {
+		return 0, nil
+	}
+	rows := r.db.UnsentRows()
+	if len(rows) > r.batchSize {
+		rows = rows[:r.batchSize]
+	}
+	published := 0
+	for _, row := range rows {
+		if err := r.db.MarkSent(row.Seq); err != nil {
+			return published, err
+		}
+		evt := BrokerEvent{
+			EventID:     row.EventID,
+			AggregateID: row.AggregateID,
+			EventType:   row.EventType,
+			Payload:     row.Payload,
+		}
+		if err := r.pub.Publish(ctx, evt); err != nil {
+			r.db.RecordFailure(row.Seq, r.maxAttempts)
+			continue
+		}
+		published++
+	}
+	return published, nil
+}
+
+// Consumer processes incoming broker events and ignores duplicates.
+type Consumer struct {
+	mu   sync.Mutex
+	seen map[string]bool
+}
+
+func NewConsumer() *Consumer {
+	return &Consumer{seen: make(map[string]bool)}
+}
+
+// Process returns true if this EventID is new, or false if already processed.
+func (c *Consumer) Process(evt BrokerEvent) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.seen[evt.EventID] {
+		return false
+	}
+	c.seen[evt.EventID] = true
+	return true
+}
+
+---TESTS---
+Input: func() any { db := NewShopDB(); db.failNextOutboxWrite = true; err := PlaceOrder(db, Order{ID: "o1", CustomerID: "c1", TotalCents: 1200, CreatedAt: at(1)}); return []any{errIs(err, ErrStorageFailed), db.HasOrder("o1"), db.OutboxCount()} }()
+Expected: [true, false, 0]
+Description: When outbox insert fails, neither the order nor the outbox row is saved
+
+Input: func() any { db := NewShopDB(); err := PlaceOrder(db, Order{ID: "", CustomerID: "c1"}); return []any{errIs(err, ErrEmptyOrder), db.OutboxCount()} }()
+Expected: [true, 0]
+Description: Empty order id returns ErrEmptyOrder and saves nothing
+
+Input: func() any { db := NewShopDB(); for _, id := range []string{"o1", "o2", "o3", "o4", "o5", "o6", "o7", "o8", "o9", "o10"} { _ = PlaceOrder(db, Order{ID: id, CustomerID: "c1", TotalCents: 500, CreatedAt: at(1)}) }; pub := NewFakePublisher(); relay := NewRelay(db, pub, 5, 3); n, err := relay.RunOnce(bgCtx()); ids := []string{}; for _, e := range pub.Published { ids = append(ids, e.AggregateID) }; return []any{n, err == nil, ids, len(db.UnsentRows())} }()
+Expected: [5, true, ["o1", "o2", "o3", "o4", "o5"], 5]
+Description: RunOnce processes rows in creation order up to batchSize
+
+Input: func() any { db := NewShopDB(); for _, id := range []string{"o1", "o2", "o3"} { _ = PlaceOrder(db, Order{ID: id, CustomerID: "c1", TotalCents: 500, CreatedAt: at(1)}) }; pub := NewFakePublisher(); pub.FailCalls[2] = true; relay := NewRelay(db, pub, 3, 3); n, err := relay.RunOnce(bgCtx()); r2, _ := db.RowBySeq(2); r3, _ := db.RowBySeq(3); return []any{n, errIs(err, ErrPublishFailed), len(pub.Published), r2.Sent, r2.Attempts, r3.Attempts} }()
+Expected: [1, true, 1, false, 1, 0]
+Description: Publish failure leaves row 2 unsent, increments Attempts, and stops the batch before row 3
+
+Input: func() any { db := NewShopDB(); _ = PlaceOrder(db, Order{ID: "o1", CustomerID: "c1", TotalCents: 500, CreatedAt: at(1)}); db.failNextMarkSent = true; pub := NewFakePublisher(); relay := NewRelay(db, pub, 2, 3); n1, err1 := relay.RunOnce(bgCtx()); n2, err2 := relay.RunOnce(bgCtx()); c := NewConsumer(); res := []bool{}; for _, e := range pub.Published { res = append(res, c.Process(e)) }; return []any{n1, err1 != nil, n2, err2 == nil, len(pub.Published), pub.Published[0].EventID == pub.Published[1].EventID, res} }()
+Expected: [0, true, 1, true, 2, true, [true, false]]
+Description: Crash after publish before mark re-publishes the same EventID and Consumer dedupes it
+
+Input: func() any { db := NewShopDB(); _ = PlaceOrder(db, Order{ID: "o1", CustomerID: "c1", TotalCents: 500, CreatedAt: at(1)}); _ = PlaceOrder(db, Order{ID: "o2", CustomerID: "c1", TotalCents: 500, CreatedAt: at(2)}); pub := NewFakePublisher(); pub.FailCalls[1] = true; pub.FailCalls[2] = true; pub.FailCalls[3] = true; relay := NewRelay(db, pub, 2, 3); _, _ = relay.RunOnce(bgCtx()); _, _ = relay.RunOnce(bgCtx()); _, _ = relay.RunOnce(bgCtx()); r1, _ := db.RowBySeq(1); n, err := relay.RunOnce(bgCtx()); return []any{r1.DeadLetter, r1.Attempts, n, err == nil, pub.Published[0].AggregateID} }()
+Expected: [true, 3, 1, true, "o2"]
+Description: Row exceeding maxAttempts moves to dead-letter so the next RunOnce delivers o2
+
+---REFERENCE---
+package main
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"sync"
+)
+
+// PlaceOrder saves the order and its "order_placed" outbox row atomically.
+func PlaceOrder(db *ShopDB, order Order) error {
+	if order.ID == "" || order.CustomerID == "" {
+		return ErrEmptyOrder
+	}
+	return db.WithTx(func(tx *ShopTx) error {
+		if err := tx.SaveOrder(order); err != nil {
+			return err
+		}
+		row := OutboxRow{
+			EventID:     "evt-" + order.ID,
+			AggregateID: order.ID,
+			EventType:   "order_placed",
+			Payload:     fmt.Sprintf("%s:%d", order.CustomerID, order.TotalCents),
+			CreatedAt:   order.CreatedAt,
+		}
+		return tx.InsertOutbox(row)
+	})
+}
+
+// Relay reads pending outbox rows and publishes them to the broker.
+type Relay struct {
+	db          *ShopDB
+	pub         Publisher
+	batchSize   int
+	maxAttempts int
+}
+
+func NewRelay(db *ShopDB, pub Publisher, batchSize, maxAttempts int) *Relay {
+	return &Relay{
+		db:          db,
+		pub:         pub,
+		batchSize:   batchSize,
+		maxAttempts: maxAttempts,
+	}
+}
+
+// RunOnce processes up to batchSize pending rows in creation order.
+func (r *Relay) RunOnce(ctx context.Context) (int, error) {
+	if r.batchSize <= 0 || r.maxAttempts <= 0 {
+		return 0, nil
+	}
+	rows := r.db.UnsentRows()
+	slices.SortFunc(rows, func(a, b OutboxRow) int {
+		return cmp.Compare(a.Seq, b.Seq)
+	})
+	if len(rows) > r.batchSize {
+		rows = rows[:r.batchSize]
+	}
+	published := 0
+	for _, row := range rows {
+		evt := BrokerEvent{
+			EventID:     row.EventID,
+			AggregateID: row.AggregateID,
+			EventType:   row.EventType,
+			Payload:     row.Payload,
+		}
+		if err := r.pub.Publish(ctx, evt); err != nil {
+			r.db.RecordFailure(row.Seq, r.maxAttempts)
+			return published, err
+		}
+		if err := r.db.MarkSent(row.Seq); err != nil {
+			return published, err
+		}
+		published++
+	}
+	return published, nil
+}
+
+// Consumer processes incoming broker events and ignores duplicates.
+type Consumer struct {
+	mu   sync.Mutex
+	seen map[string]bool
+}
+
+func NewConsumer() *Consumer {
+	return &Consumer{seen: make(map[string]bool)}
+}
+
+// Process returns true if this EventID is new, or false if already processed.
+func (c *Consumer) Process(evt BrokerEvent) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.seen[evt.EventID] {
+		return false
+	}
+	c.seen[evt.EventID] = true
+	return true
+}
