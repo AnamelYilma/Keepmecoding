@@ -1,0 +1,343 @@
+---METADATA---
+track: 1
+level: 6
+type: Build Logic
+topic: Verification
+title: Single-Use Password Reset Token
+summary: Build the secret code inside a bank app's "reset your password" email link. It must be impossible to guess, useless to a thief who copies the database, dead after 15 minutes, and work only once.
+editableLanguage: go
+editableFiles: token.go
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A bank app has a "Forgot password?" button. The server emails the user a link with a secret token in it.
+- Whoever holds a working token can set a new password and take over the account. A weak, leaked, or reusable token means stolen money.
+- token = a long random secret that proves "this person can read this email inbox".
+- hex = writing each byte as two characters from 0-9 and a-f. 32 bytes become 64 characters.
+- hash = a one-way fingerprint of a text. sha256 turns the same text into the same 32 bytes, but you cannot turn the bytes back into the text.
+- single use = after one successful use, the token is dead, even if someone copies the link later.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Build newToken, hashToken, Issue and Verify in token.go. The question they answer: is this link real, fresh, and unused?
+- The email sender calls Issue. The reset page calls Verify.
+- The random source and the clock are passed in, so tests can control them.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Issue sends back an empty token and Verify refuses every link, so no customer can reset a password.
+- Expected: Issue makes a fresh random token, keeps only its hash with an end time, and returns the token for the email.
+- Expected: Verify accepts the right token once, before its end time. Every other case gets a clear error value.
+
+LEARN FIRST:
+- io.ReadFull = read until a byte slice is completely full. A plain Read may stop early, but ReadFull returns an error if the source runs out.
+- Any value with a Read method is an io.Reader. Real code passes crypto/rand.Reader. Tests pass a fake reader with known bytes.
+    package main
+
+    import (
+        "fmt"
+        "io"
+        "strings"
+    )
+
+    func ticketNumber(src io.Reader) (string, error) {
+        buf := make([]byte, 4)
+        if _, err := io.ReadFull(src, buf); err != nil {
+            return "", err
+        }
+        return fmt.Sprintf("%x", buf), nil
+    }
+
+    func main() {
+        code, err := ticketNumber(strings.NewReader("abcd"))
+        fmt.Println(code, err)
+        _, err = ticketNumber(strings.NewReader("ab"))
+        fmt.Println(err)
+    }
+    // prints: 61626364 <nil>
+    // prints: unexpected EOF
+
+BUSINESS LOGIC:
+- Read exactly 32 random bytes and hex encode them. Fewer random bytes means a token that is much easier to guess.
+- If the random source fails or runs short, Issue returns an error and stores nothing. A half-random token is worse than no email.
+- Store only the sha256 hash of the token, never the token itself. If the database leaks, the thief still cannot build a working link.
+- A fast hash like sha256 is enough here. The token is 32 random bytes, so nobody can guess it from the hash.
+- Compare hashes with subtle.ConstantTimeCompare, not bytes.Equal. A normal compare stops at the first different byte.
+- That small time difference tells an attacker how much of a guess was right. Constant time hides it.
+- A token lives 15 minutes (the ttl, time to live). At exactly 15 minutes it is already expired. Short life means an old email in a shared inbox is useless.
+- Each user has at most one live token. A new Issue replaces the old one, so only the newest email works.
+- A wrong token returns ErrInvalidToken and keeps the real token alive. Otherwise anyone could cancel your reset by sending junk.
+- Say ErrExpired only when the token matched. A stranger with a wrong token learns nothing about the real one.
+- An empty user id returns ErrEmptyUser. A token for "nobody" must never exist.
+
+TARGET BOUNDARY:
+- Edit: token.go, the functions newToken, hashToken, Issue and Verify.
+- Reference: support.go holds the error values, a fake clock, and test helpers. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- A token verifies successfully at most once, even when two clicks arrive at the same moment. The mutex makes "check and delete" one step.
+- The raw token is never stored. Only the person who got the email knows it.
+- A failed Issue changes nothing in the store.
+- Verify never returns success after the end time.
+
+HOW TO APPROACH THIS:
+1. Start with the two small helpers. Ask: what can go wrong when I read from the random source?
+2. In Issue, check the input first, then make the token, and only then touch the map.
+3. In Verify, decide the order of checks. Which answer is safe to give a stranger, and which only to the real owner?
+4. Think about the double click. Where must the lock start so that no second caller can slip in between "found it" and "deleted it"?
+
+EDGE CASES & CONSTRAINTS:
+- Random source gives 32 bytes of value 1 -> token "0101...01" (64 characters).
+- Verify 14 minutes 59 seconds after Issue -> nil. Verify at exactly 15 minutes -> ErrExpired.
+- Wrong token after 15 minutes -> ErrInvalidToken, not ErrExpired.
+- Verify the same token twice -> nil, then ErrInvalidToken.
+- Twenty clicks at the same moment -> exactly one nil.
+- Verify(user, "") or Verify(unknownUser, token) -> ErrInvalidToken.
+- Random source with only 10 bytes -> Issue returns "" and an error, and the store stays empty.
+- Issue("") -> ErrEmptyUser.
+
+FINISH CHECKLIST:
+- newToken() returns 64 hex characters from 32 random bytes, or an error (tests 1, 7).
+- hashToken(raw) returns the sha256 bytes of the token text (test 2).
+- Issue(userID) stores hash and end time and returns the raw token (tests 1, 2, 6, 7).
+- Verify(userID, raw) returns nil once, ErrExpired or ErrInvalidToken otherwise (tests 1, 3, 4, 5, 6).
+
+HINTS:
+- Hint 1: Look at the imports you will need: crypto/sha256, crypto/subtle, encoding/hex, io and fmt. Each one does one job in this task.
+- Hint 2: Turn the ttl rule into a question: "is now still earlier than the end time?" Then test it in your head with now exactly equal to the end time.
+- Hint 3: Verify in order: lock, find the record, compare the hashes, delete the record, then check the time.
+
+---FILE: support.go (readonly)---
+package main
+
+import (
+	"bytes"
+	"encoding/hex"
+	"errors"
+	"io"
+	"sync"
+	"time"
+)
+
+var (
+	ErrEmptyUser    = errors.New("user id is empty")
+	ErrInvalidToken = errors.New("token is not valid")
+	ErrExpired      = errors.New("token has expired")
+)
+
+// fakeClock is a clock the tests move by hand.
+type fakeClock struct{ t time.Time }
+
+func newClock() *fakeClock {
+	return &fakeClock{t: time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)}
+}
+
+func (c *fakeClock) Now() time.Time { return c.t }
+
+func (c *fakeClock) Advance(sec int) { c.t = c.t.Add(time.Duration(sec) * time.Second) }
+
+// Test helpers.
+
+// randomBytes is a fake random source: 32 copies of each given byte, in order.
+func randomBytes(values ...byte) io.Reader {
+	var buf []byte
+	for _, v := range values {
+		buf = append(buf, bytes.Repeat([]byte{v}, 32)...)
+	}
+	return bytes.NewReader(buf)
+}
+
+// shortRandom is a broken random source that runs out after 10 bytes.
+func shortRandom() io.Reader { return bytes.NewReader(make([]byte, 10)) }
+
+// newTestStore builds a store with a 15 minute ttl.
+func newTestStore(rnd io.Reader, c *fakeClock) *TokenStore {
+	return NewTokenStore(rnd, c.Now, 15*time.Minute)
+}
+
+func hexOf(b []byte) string { return hex.EncodeToString(b) }
+
+func errIs(err, target error) bool { return errors.Is(err, target) }
+
+// clickAll sends n Verify calls at the same time and counts the successes.
+func clickAll(s *TokenStore, userID, raw string, n int) int {
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	wins := 0
+	for range n {
+		wg.Go(func() {
+			if s.Verify(userID, raw) == nil {
+				mu.Lock()
+				wins++
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	return wins
+}
+
+---FILE: token.go---
+package main
+
+import (
+	"io"
+	"sync"
+	"time"
+)
+
+// record is what the server keeps for one user's reset link.
+type record struct {
+	hash      []byte
+	expiresAt time.Time
+}
+
+// TokenStore issues and checks single-use reset tokens.
+type TokenStore struct {
+	mu      sync.Mutex
+	rand    io.Reader
+	now     func() time.Time
+	ttl     time.Duration
+	records map[string]record // user id -> the newest token
+}
+
+// NewTokenStore uses rnd as the random source and now as the clock.
+// Production passes crypto/rand.Reader and time.Now.
+func NewTokenStore(rnd io.Reader, now func() time.Time, ttl time.Duration) *TokenStore {
+	return &TokenStore{rand: rnd, now: now, ttl: ttl, records: map[string]record{}}
+}
+
+// newToken returns 32 random bytes as 64 hex characters.
+func (s *TokenStore) newToken() (string, error) {
+	// TODO: read 32 bytes from s.rand and hex encode them.
+	return "", nil
+}
+
+// hashToken returns the sha256 fingerprint of a raw token.
+func hashToken(raw string) []byte {
+	// TODO: hash the token text.
+	return nil
+}
+
+// Issue makes a new token for userID and returns the raw token for the email.
+func (s *TokenStore) Issue(userID string) (string, error) {
+	// TODO: check the input, make a token, keep only its hash and end time.
+	return "", nil
+}
+
+// Verify accepts raw once, before it expires.
+func (s *TokenStore) Verify(userID, raw string) error {
+	// TODO: find, compare in constant time, use up, check the time.
+	return ErrInvalidToken
+}
+
+---TESTS---
+Input: func() any { s := newTestStore(randomBytes(1), newClock()); raw, err := s.Issue("u1"); return []any{raw, err == nil, s.Verify("u1", raw) == nil} }()
+Expected: ["0101010101010101010101010101010101010101010101010101010101010101", true, true]
+Description: Happy path: the token is 64 hex characters from the random source and verifies
+
+Input: func() any { c := newClock(); s := newTestStore(randomBytes(1), c); raw, _ := s.Issue("u1"); r := s.records["u1"]; return []any{hexOf(r.hash) == raw, hexOf(r.hash), r.expiresAt.Sub(c.Now()).Minutes()} }()
+Expected: [false, "58badd9b455145b487ad24c7f259cc437cc4ffd0784716845249321fb5961cfc", 15]
+Description: The store keeps the sha256 hash, never the raw token, and an end time 15 minutes away
+
+Input: func() any { s := newTestStore(randomBytes(1), newClock()); raw, _ := s.Issue("u1"); wins := clickAll(s, "u1", raw, 20); return []any{wins, errIs(s.Verify("u1", raw), ErrInvalidToken)} }()
+Expected: [1, true]
+Description: The trap: twenty clicks at the same moment give exactly one success, and the link is dead after
+
+Input: func() any { c := newClock(); s := newTestStore(randomBytes(1, 2), c); a, _ := s.Issue("u1"); b, _ := s.Issue("u2"); c.Advance(15*60 - 1); e1 := s.Verify("u1", a); c.Advance(1); e2 := s.Verify("u2", "guess"); e3 := s.Verify("u2", b); return []any{e1 == nil, errIs(e2, ErrInvalidToken), errIs(e3, ErrExpired)} }()
+Expected: [true, true, true]
+Description: Exact boundary: valid one second before 15 minutes, expired at 15 minutes, and a wrong token never hears "expired"
+
+Input: func() any { s := newTestStore(randomBytes(1), newClock()); raw, _ := s.Issue("u1"); e1 := s.Verify("u1", "not-the-token"); e2 := s.Verify("u1", ""); e3 := s.Verify("u9", raw); return []any{errIs(e1, ErrInvalidToken), errIs(e2, ErrInvalidToken), errIs(e3, ErrInvalidToken), s.Verify("u1", raw) == nil} }()
+Expected: [true, true, true, true]
+Description: Wrong, empty, or other-user tokens are refused and do not burn the real token
+
+Input: func() any { s := newTestStore(randomBytes(1, 2), newClock()); first, _ := s.Issue("u1"); second, _ := s.Issue("u1"); return []any{errIs(s.Verify("u1", first), ErrInvalidToken), s.Verify("u1", second) == nil} }()
+Expected: [true, true]
+Description: A new token replaces the old one, so only the newest email works
+
+Input: func() any { s := newTestStore(shortRandom(), newClock()); raw, err := s.Issue("u1"); _, e2 := s.Issue(""); return []any{raw, err != nil, len(s.records), errIs(e2, ErrEmptyUser)} }()
+Expected: ["", true, 0, true]
+Description: A random source that runs short gives an error and stores nothing, and an empty user id is refused
+
+---REFERENCE---
+package main
+
+import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"sync"
+	"time"
+)
+
+// record is what the server keeps for one user's reset link.
+type record struct {
+	hash      []byte
+	expiresAt time.Time
+}
+
+// TokenStore issues and checks single-use reset tokens.
+type TokenStore struct {
+	mu      sync.Mutex
+	rand    io.Reader
+	now     func() time.Time
+	ttl     time.Duration
+	records map[string]record // user id -> the newest token
+}
+
+// NewTokenStore uses rnd as the random source and now as the clock.
+// Production passes crypto/rand.Reader and time.Now.
+func NewTokenStore(rnd io.Reader, now func() time.Time, ttl time.Duration) *TokenStore {
+	return &TokenStore{rand: rnd, now: now, ttl: ttl, records: map[string]record{}}
+}
+
+// newToken returns 32 random bytes as 64 hex characters.
+func (s *TokenStore) newToken() (string, error) {
+	buf := make([]byte, 32)
+	// ReadFull, not Read: a short read would silently leave zero bytes in the token.
+	if _, err := io.ReadFull(s.rand, buf); err != nil {
+		return "", fmt.Errorf("read random bytes: %w", err)
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+// hashToken returns the sha256 fingerprint of a raw token.
+func hashToken(raw string) []byte {
+	sum := sha256.Sum256([]byte(raw))
+	return sum[:]
+}
+
+// Issue makes a new token for userID and returns the raw token for the email.
+func (s *TokenStore) Issue(userID string) (string, error) {
+	if userID == "" {
+		return "", ErrEmptyUser
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	raw, err := s.newToken()
+	if err != nil {
+		return "", err
+	}
+	s.records[userID] = record{hash: hashToken(raw), expiresAt: s.now().Add(s.ttl)}
+	return raw, nil
+}
+
+// Verify accepts raw once, before it expires.
+func (s *TokenStore) Verify(userID, raw string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.records[userID]
+	if !ok || subtle.ConstantTimeCompare(rec.hash, hashToken(raw)) != 1 {
+		return ErrInvalidToken
+	}
+	// The token matched, so it is used up now, fresh or expired.
+	delete(s.records, userID)
+	if !s.now().Before(rec.expiresAt) {
+		return ErrExpired
+	}
+	return nil
+}
