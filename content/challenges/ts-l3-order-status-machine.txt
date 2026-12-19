@@ -1,0 +1,241 @@
+---METADATA---
+track: 5
+level: 3
+type: Build Logic
+topic: Business logic
+title: Order Status State Machine
+summary: Build the status rules for a food delivery order so kitchen and driver buttons only allow valid steps and record who made each change.
+editableLanguage: typescript
+editableFiles: src/stateMachine.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A food delivery app tracks each meal from checkout to the customer's door.
+- Today any screen can set any status. A driver accidentally tapped "Delivered" on an unpaid order, and support could not tell who changed it or when.
+- state machine = a fixed list of statuses plus a table of which moves are allowed.
+- transition = one step from the current status to a new status.
+- audit log = a list of past changes that records who acted and at what time.
+
+GOAL:
+- Write statusLabel, canTransition, and transitionOrder in src/stateMachine.ts.
+- The code answers two questions: is this status move allowed, and what is the new order with its updated history?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: statusLabel returns an empty string, canTransition always returns false, and transitionOrder leaves the order unchanged.
+- Expected: only allowed status moves succeed, each accepted move adds a history entry with who and when, and invalid moves return a clear reason without changing the order.
+
+LEARN FIRST:
+- union type = a TypeScript type for a fixed list of choices joined with "|", like "red" | "green".
+- never = a TypeScript type for a case that can never happen. Assigning the switch value to "never" in default makes the compiler fail if you forget a status.
+    type Light = "red" | "green";
+    function lightText(light: Light): string {
+      switch (light) {
+        case "red": return "Stop";
+        case "green": return "Go";
+        default: {
+          const missing: never = light;
+          throw new Error(`Unknown light: ${missing}`);
+        }
+      }
+    }
+    console.log(lightText("red")); // prints: Stop
+- Record<K, V> = an object type where every key in K must be present. TypeScript catches a missing status in your table.
+    type Step = "draft" | "sent";
+    const NEXT: Record<Step, readonly Step[]> = {
+      draft: ["sent"],
+      sent: [],
+    };
+    console.log(NEXT.draft.includes("sent"), NEXT.sent.length); // prints: true 0
+
+BUSINESS LOGIC:
+- statusLabel turns each status into screen text. Use "Pending payment" for pending and "Out for delivery" for shipped.
+- Use capitalized names for the rest: "Paid", "Packed", "Delivered", "Cancelled", and "Refunded".
+- Only moves listed in ALLOWED_TRANSITIONS are allowed. A pending order can go to paid or cancelled, never straight to shipped, because unpaid food must not leave the kitchen.
+- A paid or packed order can move forward (paid to packed, packed to shipped) or be refunded. A shipped order can only move to delivered, because the driver is already on the road and cannot cancel it.
+- A delivered order can only move to refunded. Cancelled and refunded are final, so no moves leave them.
+- Moving to the same status is rejected. A double tap on a button must not add a fake second entry to the audit log.
+- A rejected move returns { ok: false, reason } and leaves the input order and its history untouched.
+- An accepted move returns { ok: true, order } with the new status and a new history entry holding from, to, by, and at.
+
+WHERE TO WORK:
+- Edit: src/stateMachine.ts, functions statusLabel, canTransition, and transitionOrder.
+- Reference: src/types.ts defines OrderStatus, Order, HistoryEntry, TransitionResult, and ALLOWED_TRANSITIONS. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Start with statusLabel. Use a switch over all seven statuses and add a never check in default.
+2. Write canTransition next using ALLOWED_TRANSITIONS.
+3. In transitionOrder, check same-status moves first, then check canTransition.
+4. On success, return a new order object and a new history array so the old order stays intact.
+
+EDGE CASES TO WATCH:
+- pending -> shipped -> { ok: false, reason } because unpaid orders cannot ship.
+- shipped -> cancelled -> { ok: false, reason } because food on the road cannot be cancelled.
+- delivered -> refunded -> { ok: true, order } with a new history entry.
+- cancelled -> paid or refunded -> delivered -> { ok: false, reason } because final statuses never change.
+- paid -> paid -> { ok: false, reason } because same-status moves are rejected.
+- Input order after a rejected or accepted move -> its status and history array stay unchanged.
+
+FINISH CHECKLIST:
+- statusLabel(status) returns the display text for every OrderStatus with an exhaustive switch (test 1).
+- canTransition(from, to) returns true only for moves in ALLOWED_TRANSITIONS (test 2).
+- transitionOrder(order, nextStatus, actor, at) returns TransitionResult and never mutates the input order (tests 3 to 5).
+
+HINTS:
+- Hint 1: Look at ALLOWED_TRANSITIONS in src/types.ts. It already holds every allowed move from each status.
+- Hint 2: Check whether the order is already in the target status before checking ALLOWED_TRANSITIONS so you can return a clear reason right away.
+- Hint 3: Build the new order with object spread and array spread: copy order, set status, and append the new HistoryEntry to a copy of order.history.
+
+---FILE: src/types.ts (readonly)---
+export type OrderStatus =
+  | "pending"
+  | "paid"
+  | "packed"
+  | "shipped"
+  | "delivered"
+  | "cancelled"
+  | "refunded";
+
+export interface HistoryEntry {
+  from: OrderStatus;
+  to: OrderStatus;
+  by: string;
+  at: number; // milliseconds since 1970
+}
+
+export interface Order {
+  id: string;
+  status: OrderStatus;
+  history: HistoryEntry[];
+}
+
+export type TransitionResult =
+  | { ok: true; order: Order }
+  | { ok: false; reason: string };
+
+export const ALLOWED_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
+  pending: ["paid", "cancelled"],
+  paid: ["packed", "refunded"],
+  packed: ["shipped", "refunded"],
+  shipped: ["delivered"],
+  delivered: ["refunded"],
+  cancelled: [],
+  refunded: [],
+};
+
+---FILE: src/stateMachine.ts---
+import {
+  ALLOWED_TRANSITIONS,
+  type Order,
+  type OrderStatus,
+  type TransitionResult,
+} from "./types";
+
+export function statusLabel(status: OrderStatus): string {
+  // TODO: return a human label for each status, with an exhaustive never check.
+  return "";
+}
+
+export function canTransition(from: OrderStatus, to: OrderStatus): boolean {
+  // TODO: check ALLOWED_TRANSITIONS.
+  return false;
+}
+
+export function transitionOrder(
+  order: Order,
+  nextStatus: OrderStatus,
+  actor: string,
+  at: number
+): TransitionResult {
+  // TODO: reject same-status or disallowed moves; otherwise return a new order with a history entry.
+  return { ok: false, reason: "not implemented" };
+}
+
+---TESTS---
+Input: [statusLabel("pending"), statusLabel("paid"), statusLabel("packed"), statusLabel("shipped"), statusLabel("delivered"), statusLabel("cancelled"), statusLabel("refunded")]
+Expected: ["Pending payment", "Paid", "Packed", "Out for delivery", "Delivered", "Cancelled", "Refunded"]
+Description: statusLabel returns human-readable labels for all seven statuses
+
+Input: [canTransition("pending", "paid"), canTransition("pending", "shipped"), canTransition("shipped", "cancelled"), canTransition("delivered", "refunded"), canTransition("cancelled", "paid"), canTransition("refunded", "delivered")]
+Expected: [true, false, false, true, false, false]
+Description: canTransition allows valid moves and blocks unpaid shipping, cancelling shipped orders, and leaving final statuses
+
+Input: const o: Order = { id: "ord-1", status: "pending", history: [] }; const r1 = transitionOrder(o, "paid", "cashier-1", 1000); const r2 = r1.ok ? transitionOrder(r1.order, "packed", "kitchen-2", 2000) : r1; r2.ok ? [r2.order.status, r2.order.history.length, r2.order.history[1], o.status, o.history.length] : r2
+Expected: ["packed", 2, { "from": "paid", "to": "packed", "by": "kitchen-2", "at": 2000 }, "pending", 0]
+Description: Valid transitions update status, record who and when in history, and leave the original order unchanged
+
+Input: const o: Order = { id: "ord-2", status: "shipped", history: [] }; const r = transitionOrder(o, "cancelled", "support-1", 3000); [r.ok, r.ok ? "" : r.reason.length > 0, o.status]
+Expected: [false, true, "shipped"]
+Description: Disallowed move returns ok false with a reason and leaves the order unchanged
+
+Input: const o: Order = { id: "ord-3", status: "paid", history: [] }; const r = transitionOrder(o, "paid", "cashier-1", 4000); [r.ok, r.ok ? "" : r.reason.length > 0, o.history.length]
+Expected: [false, true, 0]
+Description: Moving to the same status is rejected with a reason and adds no history entry
+
+---REFERENCE---
+import {
+  ALLOWED_TRANSITIONS,
+  type Order,
+  type OrderStatus,
+  type TransitionResult,
+} from "./types";
+
+export function statusLabel(status: OrderStatus): string {
+  switch (status) {
+    case "pending":
+      return "Pending payment";
+    case "paid":
+      return "Paid";
+    case "packed":
+      return "Packed";
+    case "shipped":
+      return "Out for delivery";
+    case "delivered":
+      return "Delivered";
+    case "cancelled":
+      return "Cancelled";
+    case "refunded":
+      return "Refunded";
+    default: {
+      const missing: never = status;
+      throw new Error(`Unknown status: ${missing}`);
+    }
+  }
+}
+
+export function canTransition(from: OrderStatus, to: OrderStatus): boolean {
+  return ALLOWED_TRANSITIONS[from]?.includes(to) ?? false;
+}
+
+export function transitionOrder(
+  order: Order,
+  nextStatus: OrderStatus,
+  actor: string,
+  at: number
+): TransitionResult {
+  if (order.status === nextStatus) {
+    return { ok: false, reason: `Order is already ${order.status}` };
+  }
+  if (!canTransition(order.status, nextStatus)) {
+    return {
+      ok: false,
+      reason: `Cannot move from ${order.status} to ${nextStatus}`,
+    };
+  }
+  const entry = {
+    from: order.status,
+    to: nextStatus,
+    by: actor,
+    at,
+  };
+  return {
+    ok: true,
+    order: {
+      ...order,
+      status: nextStatus,
+      history: [...order.history, entry],
+    },
+  };
+}
