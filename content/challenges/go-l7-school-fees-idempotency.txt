@@ -1,0 +1,411 @@
+---METADATA---
+track: 5
+level: 7
+type: Fix Bug
+topic: Payments
+title: Fix School Fees Idempotency Store
+summary: Parents on slow Wi-Fi tap "Pay fees" twice and get charged twice, or reuse a key for a second child and see the wrong receipt. Fix the Go idempotency store so every key is safe, checked, and expires on time.
+editableLanguage: go
+editableFiles: store.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A school portal lets parents pay semester fees online. On slow home Wi-Fi, a parent taps "Pay" twice or the browser retries.
+- Right now, a retry while the first charge is still running slips past, a reused key with a different child returns the old receipt, and old keys never expire.
+- idempotency key = a unique id the browser sends with a payment request so the server can spot a repeat.
+- fingerprint = a short fixed text built from the request fields to check if two requests have the exact same body.
+- in-flight = a payment request that has started charging the card and has not finished yet.
+- mutex = a lock (sync.Mutex) that lets only one request read or change the map at a time.
+- deadlock = a freeze where a request waits forever for a lock it already holds.
+- TTL = time to live, the length of time a finished key is kept before it expires.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix `IdempotencyStore.Pay` in `store.go`.
+- The question `Pay` answers: should we run the card charge now, replay a saved receipt, or reject this key?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: an in-flight key returns an empty receipt with status 200 instead of 409.
+- Current: reusing a key with a different student or amount replays the first receipt instead of returning 422.
+- Current: expired keys still replay the old receipt instead of running a new charge.
+- Expected: a fresh key runs the charge once and saves the receipt. Same key and same body before TTL replays it. Same key while in flight returns 409 (`ErrInFlight`). Same key and different body returns 422 (`ErrBodyMismatch`). Expired keys are cleared and charged fresh.
+
+LEARN FIRST:
+- Lock around the map, unlock before slow work = hold `sync.Mutex` only while reading or writing the map, never while calling an external payment gateway.
+- If you hold the lock during the charge, a second request with the same key blocks or deadlocks instead of getting a fast 409.
+    package main
+
+    import (
+        "fmt"
+        "sync"
+    )
+
+    type Gate struct {
+        mu   sync.Mutex
+        busy map[string]bool
+    }
+
+    func (g *Gate) Run(key string, work func() string) string {
+        g.mu.Lock()
+        if g.busy[key] {
+            g.mu.Unlock()
+            return "busy"
+        }
+        g.busy[key] = true
+        g.mu.Unlock()
+
+        out := work()
+
+        g.mu.Lock()
+        delete(g.busy, key)
+        g.mu.Unlock()
+        return out
+    }
+
+    func main() {
+        var g *Gate
+        var inner string
+        g = &Gate{busy: map[string]bool{}}
+        res := g.Run("k1", func() string {
+            inner = g.Run("k1", func() string { return "never" })
+            return "done"
+        })
+        fmt.Println(res, inner)
+    }
+    // prints: done busy
+
+BUSINESS LOGIC:
+- Missing or empty key returns status 400 and `ErrMissingKey`. A payment without an idempotency key cannot be safely retried.
+- Before calling `charge`, save an in-flight entry in the map under the mutex, then unlock. This blocks a second call with the same key from charging the card again.
+- If an entry exists and is in flight, return status 409 and `ErrInFlight`. Telling the client to wait stops double charges without blocking the server. (409 means "still running, try again soon"; 422 means "wrong data for this key".)
+- If an entry is done and the current time is at or after `expiresAt`, delete it and treat the request as new. Old keys must expire so the map does not grow forever.
+- If an active done entry has a different body fingerprint, return status 422 and `ErrBodyMismatch`. A key belongs to one exact payment, never two different students or amounts.
+- If an active done entry has the same fingerprint, return status 200 with `Replayed: true` and the saved receipt. The parent sees their receipt without paying twice.
+- If `charge` returns an error, delete the in-flight entry so the parent can retry the same key after fixing the card or network.
+
+TARGET BOUNDARY:
+- Edit: `store.go`, method `(*IdempotencyStore).Pay`.
+- Reference: `types.go` has `FeeRequest`, `Receipt`, `PayResponse`, and the shared error values (`ErrMissingKey`, `ErrInFlight`, `ErrBodyMismatch`). Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- Never hold `s.mu` while calling `s.charge`. Holding the lock during a slow call or a call that enters `Pay` again deadlocks the store.
+- A single key never charges the card twice unless the key expired or the first charge failed.
+- A failed charge never leaves a stuck `stateInFlight` entry behind.
+- Reusing a key with a different body never returns another student's receipt.
+
+HOW TO APPROACH THIS:
+1. Read `Pay` from top to bottom while `s.mu` is locked on the first check.
+2. Ask in order: is the key still in flight, is a finished entry expired, or does the body differ?
+3. Make sure you unlock `s.mu` on every early return path.
+4. Keep the `charge` call outside the lock, and clean up the in-flight entry if `charge` fails.
+
+EDGE CASES & CONSTRAINTS:
+- Empty key `""` -> status 400, `ErrMissingKey`.
+- Same key, same body, within TTL -> status 200, `Replayed: true`, `charge` called once.
+- Same key while first call is still inside `charge` -> status 409, `ErrInFlight`.
+- Same key, different `AmountCents` or `StudentID` -> status 422, `ErrBodyMismatch`.
+- Same key at exactly `expiresAt` (`now == expiresAt`) -> expired, runs `charge` again, `Replayed: false`.
+- First `charge` returns an error, second call with same key -> runs `charge` again and succeeds.
+
+FINISH CHECKLIST:
+- `Pay` checks expiry, in-flight state, and fingerprint in the right order (tests 2, 3, 4, 5).
+- `Pay` never holds `s.mu` during `s.charge`, so re-entrant test 3 returns 409 without deadlocking.
+- Failed charges remove the in-flight entry so retries succeed (test 6).
+
+HINTS:
+- Hint 1: Look at the `if entry, ok := s.entries[key]; ok` block in `Pay`. It currently returns `Replayed: true` for every existing entry without checking anything.
+- Hint 2: Check `stateInFlight` before checking expiry. An in-flight entry has no `expiresAt` yet (its time is zero), so checking expiry first would treat a running charge as expired.
+- Hint 3: Inside the existing-entry branch, first unlock and return 409 if the entry is in flight. Next, if it is expired, delete it and fall through to a fresh charge. Otherwise reject a different fingerprint with 422, or replay the saved receipt.
+
+---FILE: types.go (readonly)---
+package main
+
+import (
+	"errors"
+	"time"
+)
+
+var (
+	ErrMissingKey   = errors.New("missing idempotency key")
+	ErrInFlight     = errors.New("request is already in flight")
+	ErrBodyMismatch = errors.New("idempotency key reused with a different request body")
+)
+
+// FeeRequest is the school fee payment payload sent by the parent.
+type FeeRequest struct {
+	StudentID   string `json:"studentId"`
+	AmountCents int64  `json:"amountCents"`
+	Term        string `json:"term"`
+}
+
+// Receipt is returned by the payment gateway after a successful charge.
+type Receipt struct {
+	ReceiptID   string `json:"receiptId"`
+	AmountCents int64  `json:"amountCents"`
+}
+
+// PayResponse is the result of IdempotencyStore.Pay.
+type PayResponse struct {
+	Status   int      `json:"status"`
+	Replayed bool     `json:"replayed"`
+	Receipt  *Receipt `json:"receipt,omitempty"`
+}
+
+// Clock returns the current time. Tests inject a deterministic clock.
+type Clock func() time.Time
+
+// ChargeFunc runs the actual payment gateway charge.
+type ChargeFunc func(req FeeRequest) (Receipt, error)
+
+// at builds a fixed test time: 10:00 plus sec seconds, in UTC.
+func at(sec int) time.Time {
+	return time.Date(2026, 4, 1, 10, 0, sec, 0, time.UTC)
+}
+
+func newTestStore(ttlSec int, now Clock, charge ChargeFunc) *IdempotencyStore {
+	return NewIdempotencyStore(time.Duration(ttlSec)*time.Second, now, charge)
+}
+
+func fixedClock(sec int) Clock {
+	return func() time.Time { return at(sec) }
+}
+
+func stepClock(sec *int) Clock {
+	return func() time.Time { return at(*sec) }
+}
+
+func errIs(err, target error) bool {
+	return errors.Is(err, target)
+}
+
+func newErr(msg string) error {
+	return errors.New(msg)
+}
+
+func receiptID(n int) string {
+	return "r" + string(rune('0'+n))
+}
+
+---FILE: store.go---
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"sync"
+	"time"
+)
+
+type entryState int
+
+const (
+	stateInFlight entryState = iota
+	stateDone
+)
+
+type storeEntry struct {
+	state       entryState
+	fingerprint string
+	receipt     Receipt
+	expiresAt   time.Time
+}
+
+// IdempotencyStore guards a school fee charge function against duplicate requests.
+type IdempotencyStore struct {
+	mu      sync.Mutex
+	ttl     time.Duration
+	now     Clock
+	charge  ChargeFunc
+	entries map[string]storeEntry
+}
+
+// NewIdempotencyStore creates a store with the given TTL, clock, and charge function.
+func NewIdempotencyStore(ttl time.Duration, now Clock, charge ChargeFunc) *IdempotencyStore {
+	return &IdempotencyStore{
+		ttl:     ttl,
+		now:     now,
+		charge:  charge,
+		entries: make(map[string]storeEntry),
+	}
+}
+
+func fingerprint(req FeeRequest) string {
+	raw, _ := json.Marshal(req)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// Pay runs or replays a school fee payment for the given idempotency key.
+func (s *IdempotencyStore) Pay(key string, req FeeRequest) (PayResponse, error) {
+	if key == "" {
+		return PayResponse{Status: 400}, ErrMissingKey
+	}
+
+	fp := fingerprint(req)
+	now := s.now()
+
+	s.mu.Lock()
+	if entry, ok := s.entries[key]; ok {
+		s.mu.Unlock()
+		rcpt := entry.receipt
+		return PayResponse{Status: 200, Replayed: true, Receipt: &rcpt}, nil
+	}
+
+	s.entries[key] = storeEntry{
+		state:       stateInFlight,
+		fingerprint: fp,
+	}
+	s.mu.Unlock()
+
+	receipt, err := s.charge(req)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err != nil {
+		delete(s.entries, key)
+		return PayResponse{Status: 502}, err
+	}
+
+	s.entries[key] = storeEntry{
+		state:       stateDone,
+		fingerprint: fp,
+		receipt:     receipt,
+		expiresAt:   now.Add(s.ttl),
+	}
+
+	rcpt := receipt
+	return PayResponse{Status: 200, Replayed: false, Receipt: &rcpt}, nil
+}
+
+---TESTS---
+Input: func() any { calls := 0; s := newTestStore(30, fixedClock(0), func(r FeeRequest) (Receipt, error) { calls++; return Receipt{ReceiptID: "r1", AmountCents: r.AmountCents}, nil }); r1, e1 := s.Pay("k1", FeeRequest{StudentID: "stu-1", AmountCents: 50000, Term: "fall"}); r2, e2 := s.Pay("k1", FeeRequest{StudentID: "stu-1", AmountCents: 50000, Term: "fall"}); return []any{calls, r1.Status, r1.Replayed, e1 == nil, r2.Status, r2.Replayed, r2.Receipt.ReceiptID, e2 == nil} }()
+Expected: [1, 200, false, true, 200, true, "r1", true]
+Description: Same key and same body replays the stored receipt without calling charge a second time
+
+Input: func() any { s := newTestStore(30, fixedClock(0), func(r FeeRequest) (Receipt, error) { return Receipt{ReceiptID: "r1", AmountCents: r.AmountCents}, nil }); _, _ = s.Pay("k1", FeeRequest{StudentID: "stu-1", AmountCents: 50000, Term: "fall"}); r2, err := s.Pay("k1", FeeRequest{StudentID: "stu-2", AmountCents: 50000, Term: "fall"}); return []any{r2.Status, errIs(err, ErrBodyMismatch)} }()
+Expected: [422, true]
+Description: Same key with a different student returns 422 ErrBodyMismatch
+
+Input: func() any { var s *IdempotencyStore; var inner PayResponse; var innerErr error; s = newTestStore(30, fixedClock(0), func(r FeeRequest) (Receipt, error) { inner, innerErr = s.Pay("k1", r); return Receipt{ReceiptID: "r1", AmountCents: r.AmountCents}, nil }); outer, outerErr := s.Pay("k1", FeeRequest{StudentID: "stu-1", AmountCents: 50000, Term: "fall"}); return []any{outer.Status, outerErr == nil, inner.Status, errIs(innerErr, ErrInFlight)} }()
+Expected: [200, true, 409, true]
+Description: Re-entrant call with the same key while charge is running returns 409 ErrInFlight without deadlocking
+
+Input: func() any { sec := 0; calls := 0; s := newTestStore(30, stepClock(&sec), func(r FeeRequest) (Receipt, error) { calls++; return Receipt{ReceiptID: receiptID(calls), AmountCents: r.AmountCents}, nil }); _, _ = s.Pay("k1", FeeRequest{StudentID: "stu-1", AmountCents: 50000, Term: "fall"}); sec = 29; r2, _ := s.Pay("k1", FeeRequest{StudentID: "stu-1", AmountCents: 50000, Term: "fall"}); sec = 30; r3, _ := s.Pay("k1", FeeRequest{StudentID: "stu-1", AmountCents: 50000, Term: "fall"}); return []any{calls, r2.Replayed, r2.Receipt.ReceiptID, r3.Replayed, r3.Receipt.ReceiptID} }()
+Expected: [2, true, "r1", false, "r2"]
+Description: Key replays at 29 seconds and expires at exactly 30 seconds TTL so charge runs again
+
+Input: func() any { s := newTestStore(30, fixedClock(0), func(r FeeRequest) (Receipt, error) { return Receipt{}, newErr("unused") }); r, err := s.Pay("", FeeRequest{StudentID: "stu-1", AmountCents: 50000, Term: "fall"}); return []any{r.Status, errIs(err, ErrMissingKey)} }()
+Expected: [400, true]
+Description: Empty idempotency key returns 400 ErrMissingKey
+
+Input: func() any { calls := 0; s := newTestStore(30, fixedClock(0), func(r FeeRequest) (Receipt, error) { calls++; if calls == 1 { return Receipt{}, newErr("gateway timeout") }; return Receipt{ReceiptID: "r2", AmountCents: r.AmountCents}, nil }); r1, e1 := s.Pay("k1", FeeRequest{StudentID: "stu-1", AmountCents: 50000, Term: "fall"}); r2, e2 := s.Pay("k1", FeeRequest{StudentID: "stu-1", AmountCents: 50000, Term: "fall"}); return []any{calls, r1.Status, e1 != nil, r2.Status, r2.Replayed, r2.Receipt.ReceiptID, e2 == nil} }()
+Expected: [2, 502, true, 200, false, "r2", true]
+Description: A failed charge removes the in-flight key so a retry can succeed
+
+---REFERENCE---
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"sync"
+	"time"
+)
+
+type entryState int
+
+const (
+	stateInFlight entryState = iota
+	stateDone
+)
+
+type storeEntry struct {
+	state       entryState
+	fingerprint string
+	receipt     Receipt
+	expiresAt   time.Time
+}
+
+// IdempotencyStore guards a school fee charge function against duplicate requests.
+type IdempotencyStore struct {
+	mu      sync.Mutex
+	ttl     time.Duration
+	now     Clock
+	charge  ChargeFunc
+	entries map[string]storeEntry
+}
+
+// NewIdempotencyStore creates a store with the given TTL, clock, and charge function.
+func NewIdempotencyStore(ttl time.Duration, now Clock, charge ChargeFunc) *IdempotencyStore {
+	return &IdempotencyStore{
+		ttl:     ttl,
+		now:     now,
+		charge:  charge,
+		entries: make(map[string]storeEntry),
+	}
+}
+
+func fingerprint(req FeeRequest) string {
+	raw, _ := json.Marshal(req)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// Pay runs or replays a school fee payment for the given idempotency key.
+func (s *IdempotencyStore) Pay(key string, req FeeRequest) (PayResponse, error) {
+	if key == "" {
+		return PayResponse{Status: 400}, ErrMissingKey
+	}
+
+	fp := fingerprint(req)
+	now := s.now()
+
+	s.mu.Lock()
+	if entry, ok := s.entries[key]; ok {
+		if entry.state == stateInFlight {
+			s.mu.Unlock()
+			return PayResponse{Status: 409}, ErrInFlight
+		}
+		if !now.Before(entry.expiresAt) {
+			delete(s.entries, key)
+		} else if entry.fingerprint != fp {
+			s.mu.Unlock()
+			return PayResponse{Status: 422}, ErrBodyMismatch
+		} else {
+			s.mu.Unlock()
+			rcpt := entry.receipt
+			return PayResponse{Status: 200, Replayed: true, Receipt: &rcpt}, nil
+		}
+	}
+
+	s.entries[key] = storeEntry{
+		state:       stateInFlight,
+		fingerprint: fp,
+	}
+	s.mu.Unlock()
+
+	receipt, err := s.charge(req)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err != nil {
+		delete(s.entries, key)
+		return PayResponse{Status: 502}, err
+	}
+
+	s.entries[key] = storeEntry{
+		state:       stateDone,
+		fingerprint: fp,
+		receipt:     receipt,
+		expiresAt:   now.Add(s.ttl),
+	}
+
+	rcpt := receipt
+	return PayResponse{Status: 200, Replayed: false, Receipt: &rcpt}, nil
+}
