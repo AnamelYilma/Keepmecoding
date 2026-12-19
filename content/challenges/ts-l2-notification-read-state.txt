@@ -1,0 +1,124 @@
+---METADATA---
+track: 5
+level: 2
+type: Build Logic
+topic: Notifications
+title: Mark Notifications as Read
+summary: Build the read action for an in-app inbox: mark one or mark all, keep the unread count right, and never mark a notification the user has not seen yet.
+editableLanguage: typescript
+editableFiles: src/inbox.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A shop app has a bell icon with a red number on it. The number tells the user how many new messages they have.
+- When the user opens one message, or presses "Mark all as read", the red number must go down by the right amount.
+- notification = one short message for the user, like "Your order has shipped".
+- unread = the user has not opened it yet. The red number counts these.
+
+GOAL:
+- Write applyReadAction. It takes the user's notifications and one action, and returns the new list plus the new unread count.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: applyReadAction returns the list unchanged and always reports 0 unread, so the bell number is wrong.
+- Expected: "one" marks a single notification as read. "all" marks every notification that was already on screen when the user pressed the button. The unread count matches the returned list.
+
+LEARN FIRST:
+- Discriminated union = one type with a few shapes. A shared field (here "kind") tells you which shape you have.
+- After you check the "kind" field, TypeScript knows which other fields exist.
+    type Shape = { kind: "circle"; radius: number } | { kind: "square"; side: number };
+    function area(s: Shape): number {
+      if (s.kind === "circle") return 3 * s.radius * s.radius;
+      return s.side * s.side;
+    }
+    console.log(area({ kind: "square", side: 4 })); // prints: 16
+- Copy, do not change = make a new object with the spread operator "...". The old object stays the same.
+    const book = { title: "Go", read: false };
+    const done = { ...book, read: true };
+    console.log(book.read, done.read); // prints: false true
+
+BUSINESS LOGIC:
+- Marking an id that does not exist changes nothing. A message may be deleted on another phone before this click arrives, and that must not crash the inbox.
+- "Mark all as read" only marks notifications created at or before the action time "seenAt". A message that arrives one second after the click was never seen, so it must stay unread.
+- Never change the input list. The screen still shows the old list while the new one is built. Changing it in place can show half-updated data.
+- The unread count must be counted from the returned list. A separate counter drifts away from the real data over time.
+
+WHERE TO WORK:
+- Edit: src/inbox.ts, function applyReadAction.
+- Reference: src/types.ts has the Notification and ReadAction types. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Look at action.kind first. Each kind has its own rule.
+2. Build a new list. For each notification, decide: should this one become read?
+3. Count the unread items in the new list, not in the old one.
+4. Return both the new list and the count.
+
+EDGE CASES TO WATCH:
+- Mark one with an id that is not in the list -> list unchanged, count unchanged.
+- Mark one on a message that is already read -> still read, count unchanged.
+- Mark all with seenAt = 1000, and a message created at 1005 -> that message stays unread.
+- Mark all with seenAt = 1000, and a message created at exactly 1000 -> it becomes read.
+- Empty list -> { items: [], unread: 0 }.
+
+FINISH CHECKLIST:
+- applyReadAction(items, action) returns { items, unread } with a new list and the correct unread count (tests 1 to 3).
+- The input array and its objects are not changed (test 3 checks this).
+
+HINTS:
+- Hint 1: Start with the "kind" check. Write the "one" branch first, because it is the smaller rule.
+- Hint 2: For "all", the time check is the important part. Compare createdAt with seenAt.
+- Hint 3: The shape is: build the new list with map, then count with filter, then return an object with both.
+
+---FILE: src/types.ts (readonly)---
+export interface Notification {
+  id: string;
+  text: string;
+  createdAt: number; // milliseconds since 1970
+  read: boolean;
+}
+
+export type ReadAction =
+  | { kind: "one"; id: string }
+  | { kind: "all"; seenAt: number };
+
+export interface InboxState {
+  items: Notification[];
+  unread: number;
+}
+
+---FILE: src/inbox.ts---
+import type { Notification, ReadAction, InboxState } from "./types";
+
+export function applyReadAction(items: Notification[], action: ReadAction): InboxState {
+  // TODO: mark one or all as read, without changing the input, and count unread.
+  return { items, unread: 0 };
+}
+
+---TESTS---
+Input: applyReadAction([{ id: "a", text: "Shipped", createdAt: 100, read: false }, { id: "b", text: "Paid", createdAt: 200, read: false }], { kind: "one", id: "a" })
+Expected: { "items": [{ "id": "a", "text": "Shipped", "createdAt": 100, "read": true }, { "id": "b", "text": "Paid", "createdAt": 200, "read": false }], "unread": 1 }
+Description: Marking one message as read leaves the other unread and the count is 1
+
+Input: applyReadAction([{ id: "a", text: "Old", createdAt: 1000, read: false }, { id: "b", text: "New", createdAt: 1005, read: false }], { kind: "all", seenAt: 1000 }).unread
+Expected: 1
+Description: Mark all keeps a message that arrived after seenAt unread, and a message at exactly seenAt becomes read
+
+Input: const list = [{ id: "a", text: "Hi", createdAt: 1, read: false }]; const out = applyReadAction(list, { kind: "one", id: "zzz" }); [list[0].read, out.unread, out.items !== list]
+Expected: [false, 1, true]
+Description: Unknown id changes nothing, the input is not changed, and a new list is returned
+
+---REFERENCE---
+import type { Notification, ReadAction, InboxState } from "./types";
+
+export function applyReadAction(items: Notification[], action: ReadAction): InboxState {
+  const next = items.map((n) => {
+    if (n.read) return n;
+    const shouldRead =
+      action.kind === "one" ? n.id === action.id : n.createdAt <= action.seenAt;
+    return shouldRead ? { ...n, read: true } : n;
+  });
+  const unread = next.filter((n) => !n.read).length;
+  return { items: next, unread };
+}
