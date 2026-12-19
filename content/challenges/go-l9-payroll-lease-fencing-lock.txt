@@ -1,0 +1,460 @@
+---METADATA---
+track: 8
+level: 9
+type: Fix Bug
+topic: Scaling
+title: Fix Distributed Lock and Fencing in Go
+summary: Multiple payroll servers share a lease lock, but a paused worker can overwrite newer payroll batches and drop the active lock. Fix the Go lock store and ledger so expired leases, fencing tokens, and releases stay safe.
+editableLanguage: go
+editableFiles: lock.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- An HR company runs a nightly payroll job across three worker servers. Only one server may run the batch and write payouts to the ledger.
+- Each server grabs a distributed lock before starting. Last week, Server A hit a garbage collection pause and froze for 15 seconds.
+- Its lease expired while frozen, so Server B took over and wrote the payroll. Then Server A woke up, paid employees a second time, and released Server B's lock.
+- distributed lock = a shared lock outside any single server, so multiple servers agree who owns the job.
+- lease = a lock that expires at a set time, so a crashed server cannot hold it forever.
+- TTL = time to live, the length of time a lease stays active before it expires.
+- garbage collection pause = a freeze when a server stops all work to clean up memory, so it misses its lease expiry without knowing it.
+- fencing token = a monotonic (always increasing) number that goes up by 1 on every acquire. The ledger keeps the highest token seen and rejects stale (outdated) tokens.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix lock.go: Acquire, Renew, Release on LockStore, and Write on PayrollLedger.
+- The question this system answers: can this worker safely hold the lock right now, and is this write from the newest lock holder?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: taking over an expired lease reuses the old token, Renew extends already expired leases, Release ignores owner and token, and Write accepts stale tokens.
+- Expected: Acquire gives a strictly higher token every time. Renew works only before expiry for the matching owner and token.
+- Expected: Release frees the lock only for the matching owner and token. Write rejects any token lower than the highest seen.
+
+LEARN FIRST:
+- time.Time.Before = checks if one time is strictly earlier than another. For an expiry check where now >= expiresAt means expired, use !now.Before(expiresAt) instead of now.After(expiresAt).
+- now.After(expiresAt) misses the exact boundary when now equals expiresAt.
+    package main
+
+    import (
+    	"fmt"
+    	"time"
+    )
+
+    func isExpired(now, expiresAt time.Time) bool {
+    	return !now.Before(expiresAt)
+    }
+
+    func main() {
+    	exp := time.Date(2026, 1, 1, 9, 0, 10, 0, time.UTC)
+    	fmt.Println(isExpired(exp.Add(-time.Second), exp)) // prints: false
+    	fmt.Println(isExpired(exp, exp))                  // prints: true
+    	fmt.Println(isExpired(exp.Add(time.Second), exp)) // prints: true
+    }
+
+BUSINESS LOGIC:
+- Acquire(owner, ttl) succeeds if no lock is held or the current lease has expired (now >= expiresAt). It sets a new expiry and returns a token that is 1 higher than the previous acquire. Without a rising token, a new holder looks identical to an old paused holder.
+- Acquire fails with ErrLockHeld if another (or the same) owner still holds an active lease (now < expiresAt). Allowing re-acquire before expiry would let two jobs overlap.
+- Renew(owner, token, ttl) extends the lease only if the lock is held, owner and token match, and the lease has not expired (now < expiresAt). It keeps the same token because ownership did not change. Extending an expired lease would revive a dead lock after another server may be about to take over.
+- Release(owner, token) frees the lock only if the lock is held and both owner and token match. A paused server calling Release with an old token must never drop the new holder's lock.
+- PayrollLedger.Write(token, batchID, amountCents) rejects any token lower than the highest token seen so far with ErrStaleToken. If the ledger did not check the token itself, a paused server could pay employees twice. Equal tokens are allowed because one holder may write several batches during its lease.
+- Invalid inputs (empty owner, ttl <= 0, token <= 0, empty batchID) return ErrInvalidInput without changing state. Bad inputs must never corrupt the lock or record broken payouts.
+
+TARGET BOUNDARY:
+- Edit: lock.go, methods Acquire, Renew, Release on LockStore and Write on PayrollLedger.
+- Reference: types.go has Lease, LedgerEntry, the sentinel errors, and test helpers at and errIs. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- Fencing tokens strictly increase by 1 on every successful Acquire, even after Release or expiry.
+- At most one owner holds an unexpired lease at any moment.
+- A paused server with an old token can never write to the ledger after a newer token has been written, and can never release a newer lease.
+- All shared state in LockStore and PayrollLedger is guarded by a sync.Mutex.
+
+HOW TO APPROACH THIS:
+1. Check Acquire first: trace what happens to nextToken when taking over an expired lease.
+2. Check Renew next: list every condition required before extending ExpiresAt, including the exact expiry boundary.
+3. Check Release: ask what happens when an old holder wakes up and calls Release with an outdated token.
+4. Check PayrollLedger.Write: trace a write with token 2 followed by a late write with token 1.
+
+EDGE CASES & CONSTRAINTS:
+- now == expiresAt on Acquire -> lease is expired, new Acquire succeeds with next token.
+- now == expiresAt on Renew -> lease is expired, returns ErrExpired without extending.
+- Paused Server A (token 1) wakes after Server B (token 2) wrote -> Write(1, ...) returns ErrStaleToken, Release("a", 1) returns ErrNotOwner, B's lock stays held.
+- Same owner re-acquires after expiry (gets token 2), then old goroutine calls Release("a", 1) -> returns ErrNotOwner, token 2 stays held.
+- Same holder writes twice with token 2 -> both succeed.
+- Empty owner or ttl <= 0 -> returns ErrInvalidInput.
+
+FINISH CHECKLIST:
+- LockStore.Acquire returns strictly increasing tokens and respects now >= expiresAt (tests 1, 2, 7).
+- LockStore.Renew checks held state, owner, token, and non-expiry (tests 1, 4).
+- LockStore.Release checks held state, owner, and token (tests 3, 5, 7).
+- PayrollLedger.Write rejects tokens below highestToken and records highestToken (tests 3, 6).
+- Invalid inputs return ErrInvalidInput without mutating state (test 8).
+
+HINTS:
+- Hint 1: Look at the paused-server test (test 3). Trace the token value and the Release check when Server A wakes up.
+- Hint 2: Both Acquire (when taking over) and Renew depend on the exact rule for when a lease is expired: now >= expiresAt.
+- Hint 3: Fix in order: issue a higher token on every Acquire, and check expiry in Renew. Then require matching owner and token in Release, and reject lower tokens in Write.
+
+---FILE: types.go (readonly)---
+package main
+
+import (
+	"errors"
+	"time"
+)
+
+var (
+	ErrLockHeld     = errors.New("lock already held")
+	ErrNotOwner     = errors.New("not lock owner")
+	ErrExpired      = errors.New("lease expired")
+	ErrStaleToken   = errors.New("stale fencing token")
+	ErrInvalidInput = errors.New("invalid input")
+)
+
+// Lease represents an active or expired distributed lock lease.
+type Lease struct {
+	Owner     string    `json:"owner"`
+	Token     int64     `json:"token"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+// LedgerEntry is one payroll batch recorded by a lock holder.
+type LedgerEntry struct {
+	BatchID     string `json:"batchId"`
+	Token       int64  `json:"token"`
+	AmountCents int64  `json:"amountCents"`
+}
+
+// at builds a fixed UTC test time: 09:00 plus sec seconds.
+func at(sec int) time.Time {
+	return time.Date(2026, 1, 1, 9, 0, sec, 0, time.UTC)
+}
+
+// dur returns n seconds as a time.Duration for tests.
+func dur(n int) time.Duration {
+	return time.Duration(n) * time.Second
+}
+
+// newTestStore creates a LockStore with a fake clock starting at 09:00:00 and a setter in seconds.
+func newTestStore() (*LockStore, func(sec int)) {
+	cur := at(0)
+	return NewLockStore(func() time.Time { return cur }), func(sec int) {
+		cur = at(sec)
+	}
+}
+
+func errIs(err, target error) bool {
+	return errors.Is(err, target)
+}
+
+---FILE: lock.go---
+package main
+
+import (
+	"sync"
+	"time"
+)
+
+// LockStore holds a single lease protected by a mutex and an injected clock.
+type LockStore struct {
+	mu        sync.Mutex
+	now       func() time.Time
+	held      bool
+	lease     Lease
+	nextToken int64
+}
+
+// NewLockStore creates a LockStore using now as its clock.
+func NewLockStore(now func() time.Time) *LockStore {
+	return &LockStore{now: now}
+}
+
+// Acquire grants a lease to owner for ttl if free or expired.
+func (s *LockStore) Acquire(owner string, ttl time.Duration) (Lease, error) {
+	if owner == "" || ttl <= 0 {
+		return Lease{}, ErrInvalidInput
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := s.now()
+	if s.held && now.Before(s.lease.ExpiresAt) {
+		return Lease{}, ErrLockHeld
+	}
+
+	var token int64
+	if s.held {
+		// Bug 1: reuses the expired holder's token instead of issuing a higher one.
+		token = s.lease.Token
+	} else {
+		s.nextToken++
+		token = s.nextToken
+	}
+
+	s.held = true
+	s.lease = Lease{
+		Owner:     owner,
+		Token:     token,
+		ExpiresAt: now.Add(ttl),
+	}
+	return s.lease, nil
+}
+
+// Renew extends an active lease for the matching owner and token.
+func (s *LockStore) Renew(owner string, token int64, ttl time.Duration) (Lease, error) {
+	if owner == "" || token <= 0 || ttl <= 0 {
+		return Lease{}, ErrInvalidInput
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !s.held || s.lease.Owner != owner || s.lease.Token != token {
+		return Lease{}, ErrNotOwner
+	}
+
+	// Bug 2: misses the expiry check, allowing an expired lease to be extended.
+	s.lease.ExpiresAt = s.now().Add(ttl)
+	return s.lease, nil
+}
+
+// Release frees the lock if held by the matching owner and token.
+func (s *LockStore) Release(owner string, token int64) error {
+	if owner == "" || token <= 0 {
+		return ErrInvalidInput
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Bug 3: does not verify owner and token, so a late Release drops another holder's lock.
+	if !s.held {
+		return ErrNotOwner
+	}
+	s.held = false
+	return nil
+}
+
+// Current returns the stored lease and whether the lock is currently marked held.
+func (s *LockStore) Current() (Lease, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lease, s.held
+}
+
+// PayrollLedger stores written payroll batches and guards against stale fencing tokens.
+type PayrollLedger struct {
+	mu           sync.Mutex
+	highestToken int64
+	entries      []LedgerEntry
+}
+
+// NewPayrollLedger creates an empty PayrollLedger.
+func NewPayrollLedger() *PayrollLedger {
+	return &PayrollLedger{}
+}
+
+// Write records a payroll batch if token is at least as high as the highest seen token.
+func (l *PayrollLedger) Write(token int64, batchID string, amountCents int64) error {
+	if token <= 0 || batchID == "" {
+		return ErrInvalidInput
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	// Bug 4: updates highestToken for newer tokens, but never rejects lower ones.
+	if token > l.highestToken {
+		l.highestToken = token
+	}
+	l.entries = append(l.entries, LedgerEntry{
+		BatchID:     batchID,
+		Token:       token,
+		AmountCents: amountCents,
+	})
+	return nil
+}
+
+// Entries returns a copy of all recorded ledger entries.
+func (l *PayrollLedger) Entries() []LedgerEntry {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]LedgerEntry, len(l.entries))
+	copy(out, l.entries)
+	return out
+}
+
+// HighestToken returns the highest fencing token accepted so far.
+func (l *PayrollLedger) HighestToken() int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.highestToken
+}
+
+---TESTS---
+Input: func() any { s, setSec := newTestStore(); l1, err1 := s.Acquire("a", dur(10)); _, errSame := s.Acquire("a", dur(10)); _, err2 := s.Acquire("b", dur(10)); setSec(5); l1r, err3 := s.Renew("a", l1.Token, dur(10)); return []any{err1 == nil, l1.Token, errIs(errSame, ErrLockHeld), errIs(err2, ErrLockHeld), err3 == nil, l1r.Token, l1r.ExpiresAt.Equal(at(15))} }()
+Expected: [true, 1, true, true, true, 1, true]
+Description: Acquire grants token 1, blocks both the same owner and another worker while active, and Renew extends expiry without changing the token
+
+Input: func() any { s, setSec := newTestStore(); _, _ = s.Acquire("a", dur(10)); setSec(9); _, errBefore := s.Acquire("b", dur(5)); setSec(10); l2, errAt := s.Acquire("b", dur(5)); return []any{errIs(errBefore, ErrLockHeld), errAt == nil, l2.Token, l2.ExpiresAt.Equal(at(15))} }()
+Expected: [true, true, 2, true]
+Description: Exact expiry boundary: lock is still held at 9s, expires at 10s, and B acquires with token 2
+
+Input: func() any { s, setSec := newTestStore(); ledger := NewPayrollLedger(); la, _ := s.Acquire("a", dur(10)); setSec(12); lb, _ := s.Acquire("b", dur(10)); errB := ledger.Write(lb.Token, "batch-b", 5000); errA := ledger.Write(la.Token, "batch-a", 9999); errRel := s.Release("a", la.Token); _, errC := s.Acquire("c", dur(5)); return []any{lb.Token, errB == nil, errIs(errA, ErrStaleToken), len(ledger.Entries()), ledger.Entries()[0].BatchID, errIs(errRel, ErrNotOwner), errIs(errC, ErrLockHeld)} }()
+Expected: [2, true, true, 1, "batch-b", true, true]
+Description: Paused server scenario: A wakes after B acquired and wrote, A's write is rejected, and A's late Release does not free B's lock
+
+Input: func() any { s, setSec := newTestStore(); l1, _ := s.Acquire("a", dur(10)); _, errWrongOwner := s.Renew("b", l1.Token, dur(5)); _, errWrongTok := s.Renew("a", 99, dur(5)); setSec(10); _, errExp := s.Renew("a", l1.Token, dur(5)); cur, _ := s.Current(); _ = s.Release("a", l1.Token); _, errRel := s.Renew("a", l1.Token, dur(5)); return []any{errIs(errWrongOwner, ErrNotOwner), errIs(errWrongTok, ErrNotOwner), errIs(errExp, ErrExpired), cur.ExpiresAt.Equal(at(10)), errIs(errRel, ErrNotOwner)} }()
+Expected: [true, true, true, true, true]
+Description: Renew rejects wrong owner, wrong token, expired leases at the exact boundary, and released leases
+
+Input: func() any { s, setSec := newTestStore(); l1, _ := s.Acquire("a", dur(10)); setSec(11); l2, _ := s.Acquire("a", dur(10)); errLate := s.Release("a", l1.Token); _, errB := s.Acquire("b", dur(5)); return []any{l2.Token, errIs(errLate, ErrNotOwner), errIs(errB, ErrLockHeld)} }()
+Expected: [2, true, true]
+Description: Same owner re-acquires after expiry with token 2, and a late Release with token 1 does not drop token 2
+
+Input: func() any { s, setSec := newTestStore(); ledger := NewPayrollLedger(); _, _ = s.Acquire("a", dur(5)); setSec(6); l2, _ := s.Acquire("b", dur(5)); err1 := ledger.Write(l2.Token, "b1", 100); err2 := ledger.Write(l2.Token, "b2", 200); setSec(12); l3, _ := s.Acquire("c", dur(5)); err3 := ledger.Write(l3.Token, "c1", 300); errOld := ledger.Write(l2.Token, "b3", 400); return []any{err1 == nil, err2 == nil, err3 == nil, errIs(errOld, ErrStaleToken), ledger.HighestToken(), len(ledger.Entries())} }()
+Expected: [true, true, true, true, 3, 3]
+Description: Multiple writes with the current token succeed, and once a higher token writes, older tokens are rejected
+
+Input: func() any { s, _ := newTestStore(); l1, _ := s.Acquire("a", dur(10)); errRel := s.Release("a", l1.Token); _, held := s.Current(); l2, errAcq := s.Acquire("b", dur(10)); return []any{errRel == nil, held, errAcq == nil, l2.Token} }()
+Expected: [true, false, true, 2]
+Description: Normal Release frees the lock and the next Acquire still receives a strictly higher token
+
+Input: func() any { s, _ := newTestStore(); ledger := NewPayrollLedger(); _, e1 := s.Acquire("", dur(5)); _, e2 := s.Acquire("a", 0); _, e2b := s.Acquire("a", dur(-5)); _, e3 := s.Renew("a", 0, dur(5)); e4 := s.Release("", 1); e5 := ledger.Write(0, "x", 10); e6 := ledger.Write(1, "", 10); return []any{errIs(e1, ErrInvalidInput), errIs(e2, ErrInvalidInput), errIs(e2b, ErrInvalidInput), errIs(e3, ErrInvalidInput), errIs(e4, ErrInvalidInput), errIs(e5, ErrInvalidInput), errIs(e6, ErrInvalidInput)} }()
+Expected: [true, true, true, true, true, true, true]
+Description: Invalid owner, zero or negative ttl, bad token, or empty batchID returns ErrInvalidInput without mutating state
+
+---REFERENCE---
+package main
+
+import (
+	"sync"
+	"time"
+)
+
+// LockStore holds a single lease protected by a mutex and an injected clock.
+type LockStore struct {
+	mu        sync.Mutex
+	now       func() time.Time
+	held      bool
+	lease     Lease
+	nextToken int64
+}
+
+// NewLockStore creates a LockStore using now as its clock.
+func NewLockStore(now func() time.Time) *LockStore {
+	return &LockStore{now: now}
+}
+
+// Acquire grants a lease to owner for ttl if free or expired.
+func (s *LockStore) Acquire(owner string, ttl time.Duration) (Lease, error) {
+	if owner == "" || ttl <= 0 {
+		return Lease{}, ErrInvalidInput
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := s.now()
+	if s.held && now.Before(s.lease.ExpiresAt) {
+		return Lease{}, ErrLockHeld
+	}
+
+	s.nextToken++
+	s.held = true
+	s.lease = Lease{
+		Owner:     owner,
+		Token:     s.nextToken,
+		ExpiresAt: now.Add(ttl),
+	}
+	return s.lease, nil
+}
+
+// Renew extends an active lease for the matching owner and token.
+func (s *LockStore) Renew(owner string, token int64, ttl time.Duration) (Lease, error) {
+	if owner == "" || token <= 0 || ttl <= 0 {
+		return Lease{}, ErrInvalidInput
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !s.held || s.lease.Owner != owner || s.lease.Token != token {
+		return Lease{}, ErrNotOwner
+	}
+	now := s.now()
+	if !now.Before(s.lease.ExpiresAt) {
+		return Lease{}, ErrExpired
+	}
+
+	s.lease.ExpiresAt = now.Add(ttl)
+	return s.lease, nil
+}
+
+// Release frees the lock if held by the matching owner and token.
+func (s *LockStore) Release(owner string, token int64) error {
+	if owner == "" || token <= 0 {
+		return ErrInvalidInput
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !s.held || s.lease.Owner != owner || s.lease.Token != token {
+		return ErrNotOwner
+	}
+	s.held = false
+	return nil
+}
+
+// Current returns the stored lease and whether the lock is currently marked held.
+func (s *LockStore) Current() (Lease, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lease, s.held
+}
+
+// PayrollLedger stores written payroll batches and guards against stale fencing tokens.
+type PayrollLedger struct {
+	mu           sync.Mutex
+	highestToken int64
+	entries      []LedgerEntry
+}
+
+// NewPayrollLedger creates an empty PayrollLedger.
+func NewPayrollLedger() *PayrollLedger {
+	return &PayrollLedger{}
+}
+
+// Write records a payroll batch if token is at least as high as the highest seen token.
+func (l *PayrollLedger) Write(token int64, batchID string, amountCents int64) error {
+	if token <= 0 || batchID == "" {
+		return ErrInvalidInput
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if token < l.highestToken {
+		return ErrStaleToken
+	}
+	if token > l.highestToken {
+		l.highestToken = token
+	}
+	l.entries = append(l.entries, LedgerEntry{
+		BatchID:     batchID,
+		Token:       token,
+		AmountCents: amountCents,
+	})
+	return nil
+}
+
+// Entries returns a copy of all recorded ledger entries.
+func (l *PayrollLedger) Entries() []LedgerEntry {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]LedgerEntry, len(l.entries))
+	copy(out, l.entries)
+	return out
+}
+
+// HighestToken returns the highest fencing token accepted so far.
+func (l *PayrollLedger) HighestToken() int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.highestToken
+}
