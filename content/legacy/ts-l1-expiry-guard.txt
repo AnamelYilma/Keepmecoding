@@ -1,0 +1,108 @@
+---METADATA---
+track: 1
+level: 1
+type: Build Logic
+topic: Authentication
+title: Check Login Ticket Expiry Time
+summary: Check if a clinic portal login ticket is still valid using its expiry time, the current time, and a small clock grace period.
+editableLanguage: typescript
+editableFiles: src/solution.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A clinic patient portal lets patients sign in to view lab results. After signing in, the browser holds a login ticket with an expiry time.
+- If an old or broken ticket still works, another person on a shared clinic computer could open private results.
+- If a valid ticket fails because a phone clock is a few seconds behind, honest patients get locked out.
+- login ticket = a short-lived pass the server gives your browser after you sign in.
+- timestamp = a number that marks a point in time, here written as Unix time (whole seconds since January 1, 1970).
+- clock skew = a small time difference between two computers whose clocks do not match.
+
+GOAL:
+- Write isTokenExpired. It answers one question: is this login ticket too old or broken to use?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: isTokenExpired always returns false, so expired or broken tickets are accepted.
+- Expected: it returns true when the expiry time is zero, negative, not a real number (like NaN), or at or before the adjusted current time. It returns false only when the ticket is still in the future.
+
+LEARN FIRST:
+- Number.isFinite = checks that a value is a real number, not NaN or Infinity.
+    function safePrice(p: number): number {
+      if (!Number.isFinite(p) || p <= 0) return 0;
+      return p;
+    }
+    console.log(safePrice(NaN), safePrice(15)); // prints: 0 15
+- Default parameter = a fallback value used when the caller leaves an argument out.
+    function addTip(bill: number, tip: number = 2): number {
+      return bill + tip;
+    }
+    console.log(addTip(10), addTip(10, 5)); // prints: 12 15
+
+BUSINESS LOGIC:
+- An expiry of 0, a negative number, or a non-finite number like NaN is broken. Treat it as expired so a broken ticket never opens an account.
+- A ticket that expires at the exact current second is already expired. Access must end on the boundary, not one second late.
+- clockSkewSec gives a small grace window when clocks disagree. Ignore negative clockSkewSec values by treating them as 0, so a bad argument never shortens a valid ticket.
+
+WHERE TO WORK:
+- Edit: src/solution.ts, function isTokenExpired.
+- Reference: None. Everything is in this single file.
+
+HOW TO APPROACH THIS:
+1. First ask: is tokenExpSec a real, positive number? Reject broken input before doing any math.
+2. Next decide what the latest allowed cutoff time is, taking clockSkewSec into account.
+3. Make sure a negative clockSkewSec cannot make the cutoff stricter.
+4. Compare tokenExpSec against that cutoff and return true if it has expired.
+
+EDGE CASES TO WATCH:
+- tokenExpSec is 0, negative, or NaN -> returns true.
+- tokenExpSec equals currentTimestampSec with no clock skew -> returns true.
+- tokenExpSec is 20 seconds in the past, clockSkewSec is 30 -> returns false.
+- clockSkewSec is negative (-30) -> treated as 0, so a future ticket stays valid.
+- tokenExpSec is strictly greater than currentTimestampSec -> returns false.
+
+FINISH CHECKLIST:
+- isTokenExpired(tokenExpSec, currentTimestampSec, clockSkewSec) returns true for past, boundary, and invalid expiries (tests 1 and 3).
+- It returns false for future tokens or tokens saved by clock skew (tests 2 and 3).
+
+HINTS:
+- Hint 1: Check Number.isFinite and the zero-or-less rule at the very top of the function.
+- Hint 2: A grace period moves the cutoff earlier in time, giving a recently expired ticket a few extra seconds.
+- Hint 3: Guard bad tokenExpSec first, clamp clockSkewSec to at least 0, compute the cutoff, and return the comparison.
+
+---FILE: src/solution.ts---
+export function isTokenExpired(
+  tokenExpSec: number,
+  currentTimestampSec: number,
+  clockSkewSec: number = 0
+): boolean {
+  // TODO: Reject invalid or non-positive expiries, apply clockSkewSec, and check if expired.
+  return false;
+}
+
+---TESTS---
+Input: isTokenExpired(1700000000, 1700000100)
+Expected: true
+Description: Expired token with timestamp in the past returns true
+
+Input: isTokenExpired(1700000500, 1700000100)
+Expected: false
+Description: Valid token with expiry in the future returns false
+
+Input: [isTokenExpired(1700000100, 1700000100), isTokenExpired(1700000080, 1700000100, 30), isTokenExpired(1700000120, 1700000100, -30), isTokenExpired(0, -100), isTokenExpired(-5, -100), isTokenExpired(NaN, 1700000100)]
+Expected: [true, false, false, true, true, true]
+Description: Exact boundary, clock skew grace period, negative skew ignored, non-positive expiry, and NaN expiry are all handled
+
+---REFERENCE---
+export function isTokenExpired(
+  tokenExpSec: number,
+  currentTimestampSec: number,
+  clockSkewSec: number = 0
+): boolean {
+  if (!Number.isFinite(tokenExpSec) || tokenExpSec <= 0) {
+    return true;
+  }
+  const effectiveCutoff = currentTimestampSec - Math.max(0, clockSkewSec);
+  return tokenExpSec <= effectiveCutoff;
+}
