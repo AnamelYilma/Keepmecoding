@@ -1,0 +1,366 @@
+---METADATA---
+track: 6
+level: 6
+type: Fix Bug
+topic: CRUD & Querying
+title: Fix Cursor Paging in Bank History
+summary: A bank app loses some payments when the user scrolls the account history, and a damaged link shows an empty list. Fix the Go cursor code so every payment appears exactly once.
+editableLanguage: go
+editableFiles: cursor.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A bank app shows the account history, newest payment first. The server sends a few rows at a time. The app asks for more when the user scrolls down.
+- Users report missing payments. A salary and two card payments booked in the same second show only one of them. People think money is gone and call the bank.
+- Some users also open an old or cut-off link and see "No payments". The server said nothing was wrong.
+- cursor = a bookmark string. It means "continue after this row". The server puts it in Next, and the app sends it back as after.
+- opaque = the app never reads or builds the cursor. It only passes it back.
+- tie = two rows with the same CreatedAt. Then the time cannot decide which row comes first.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix cursor.go: compare, decodeCursor and ListPage. encodeCursor already works.
+- The question ListPage answers: which rows come after this bookmark, and is there anything left after this page?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: when rows share a second and a page ends in the middle of them, the rest of them are skipped.
+- Current: a broken cursor gives an empty page and no error. The last page still has a Next cursor, so the app asks for an empty page.
+- Expected: following Next from the first page to the end gives every row exactly once, in one fixed order.
+- Expected: a broken cursor gives ErrBadCursor. Next is "" exactly when no rows are left.
+
+LEARN FIRST:
+- base64.RawURLEncoding = a base64 style that is safe inside a web link. It uses "-" and "_" instead of "+" and "/", and drops the "=" padding.
+- DecodeString returns two values: the bytes and an error. Text from a user can be broken, so the error must be checked, never thrown away with "_".
+    package main
+
+    import (
+        "encoding/base64"
+        "fmt"
+    )
+
+    func main() {
+        note := []byte("go>?")
+        fmt.Println(base64.StdEncoding.EncodeToString(note))
+        safe := base64.RawURLEncoding.EncodeToString(note)
+        fmt.Println(safe)
+
+        back, err := base64.RawURLEncoding.DecodeString(safe)
+        fmt.Println(string(back), err)
+
+        _, err = base64.RawURLEncoding.DecodeString("no way!")
+        fmt.Println(err != nil)
+    }
+    // prints: Z28+Pw==
+    // prints: Z28-Pw
+    // prints: go>? <nil>
+    // prints: true
+
+BUSINESS LOGIC:
+- Rows are sorted newest first. Rows with the same CreatedAt are sorted by ID, smallest first. A fixed order is the only way a bookmark can point at one exact place.
+- The next page starts at the first row that sorts after the bookmark. With ties, the time alone cannot find that place. Three payments at 08:00:20 would look like one.
+- The bookmark is compared by its values, not found by its ID. A payment can be cancelled and removed between two scrolls, and paging must still continue.
+- A cursor must be valid base64 and valid JSON, with both an ID and a time. Anything else gives ErrBadCursor.
+- A broken cursor must never become an empty list. An empty list tells the user "you have no payments", which is a lie.
+- Next must be "" when this page holds the last row. A Next that leads to an empty page makes the app show a spinner and then nothing.
+- limit must be 1 to MaxLimit (100). The starter already checks this, keep it.
+
+TARGET BOUNDARY:
+- Edit: cursor.go, the functions compare, decodeCursor and ListPage.
+- Reference: history.go has Txn, Page, the errors, MaxLimit and the test helpers like history, walkAll and rawCursor. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- Walking every page gives each row exactly once. No row is skipped and no row is shown twice.
+- The same request always gives the same page. Sorting never depends on luck.
+- ListPage never changes the caller's slice. It sorts its own copy.
+- A bad cursor is always an error value. It is never a panic (a Go crash that stops the request) and never a quiet empty page.
+
+HOW TO APPROACH THIS:
+1. Run walkAll(history(), 2) on paper. Write the sorted rows, cut pages of 2, and see where the bookmark lands.
+2. Ask what compare must return for two rows with the same time. Then check every place that uses compare.
+3. Read decodeCursor and count the errors that are thrown away. Then ask: which zero values mean "this bookmark is empty"?
+4. Look at the line that sets Next. Ask: what does Next promise the app, and what does this line really check?
+
+EDGE CASES & CONSTRAINTS:
+- 5 rows, limit 2, no cursor -> t5, t2, and a Next cursor.
+- t2, t3 and t4 share 08:00:20, limit 2 -> walking all pages gives t5, t2, t3, t4, t1. This is the main trap.
+- limit 5 on 5 rows -> all rows, Next "". A page that ends on the last row has no next page.
+- Bookmark after t2, then t2 is deleted -> the next page is still t3, t4.
+- after = "%%%" or base64 of "hello" or of {"x":1} -> ErrBadCursor.
+- limit 0 or 101 -> ErrBadLimit. limit 100 works.
+- No rows at all -> Items is an empty list, Next "".
+
+FINISH CHECKLIST:
+- compare(a, b) returns a negative number when a comes first, using ID when the times are equal (tests 2, 6).
+- decodeCursor(s) returns ErrBadCursor for broken or empty bookmarks (test 4).
+- ListPage(rows, after, limit) returns the right page, and Next is "" only when no rows are left (tests 1 to 7).
+
+HINTS:
+- Hint 1: The skipped rows in test 2 are the clue. Look at what compare returns when two rows have the same time.
+- Hint 2: Equal times need a second rule that can never tie. For decodeCursor, ask what Unmarshal puts in a field that the JSON did not have.
+- Hint 3: Work in this order. First compare, because walkAll depends on it. Then decodeCursor: every error and every missing field. Last, the Next line: compare what it checks with what Next promises.
+
+---FILE: history.go (readonly)---
+package main
+
+import (
+	"encoding/base64"
+	"errors"
+	"slices"
+	"time"
+)
+
+var (
+	ErrBadCursor = errors.New("bad cursor")
+	ErrBadLimit  = errors.New("limit must be from 1 to 100")
+)
+
+// MaxLimit is the largest page the API sends.
+const MaxLimit = 100
+
+// Txn is one row in the account history.
+type Txn struct {
+	ID        string    `json:"id"`
+	CreatedAt time.Time `json:"createdAt"`
+	Cents     int64     `json:"cents"`
+}
+
+// Page is one answer of the history API. Next is "" when no rows are left.
+type Page struct {
+	Items []Txn  `json:"items"`
+	Next  string `json:"next"`
+}
+
+// Test helpers.
+
+// at builds a fixed test time: 08:00 plus sec seconds, in UTC.
+func at(sec int) time.Time {
+	return time.Date(2026, 3, 1, 8, 0, sec, 0, time.UTC)
+}
+
+// history has three rows booked in the same second: a salary and two card payments.
+func history() []Txn {
+	return []Txn{
+		{ID: "t1", CreatedAt: at(10), Cents: -450},
+		{ID: "t2", CreatedAt: at(20), Cents: 250000},
+		{ID: "t3", CreatedAt: at(20), Cents: -999},
+		{ID: "t4", CreatedAt: at(20), Cents: -120},
+		{ID: "t5", CreatedAt: at(30), Cents: -3000},
+	}
+}
+
+// walkAll follows Next from the first page to the end and returns every ID seen.
+func walkAll(rows []Txn, limit int) []string {
+	seen := []string{}
+	after := ""
+	for range 20 {
+		p, err := ListPage(rows, after, limit)
+		if err != nil {
+			return append(seen, "error: "+err.Error())
+		}
+		seen = append(seen, ids(p)...)
+		if p.Next == "" {
+			return seen
+		}
+		after = p.Next
+	}
+	return seen
+}
+
+func ids(p Page) []string {
+	out := []string{}
+	for _, t := range p.Items {
+		out = append(out, t.ID)
+	}
+	return out
+}
+
+// rawCursor builds a cursor string from any text, like a damaged link would.
+func rawCursor(s string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(s))
+}
+
+// without returns rows minus the row with this ID, like a cancelled payment.
+func without(rows []Txn, id string) []Txn {
+	return slices.DeleteFunc(rows, func(t Txn) bool { return t.ID == id })
+}
+
+func errIs(err, target error) bool {
+	return errors.Is(err, target)
+}
+
+---FILE: cursor.go---
+package main
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"slices"
+	"time"
+)
+
+// cursor is what the opaque Next string holds: the sort key of the last row on a page.
+type cursor struct {
+	CreatedAt time.Time `json:"t"`
+	ID        string    `json:"id"`
+}
+
+func keyOf(t Txn) cursor {
+	return cursor{CreatedAt: t.CreatedAt, ID: t.ID}
+}
+
+// encodeCursor turns a sort key into a link-safe string.
+func encodeCursor(c cursor) string {
+	raw, _ := json.Marshal(c) // a time and a string always marshal
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// decodeCursor reads a bookmark that came back from the app.
+func decodeCursor(s string) (cursor, error) {
+	raw, _ := base64.RawURLEncoding.DecodeString(s)
+	var c cursor
+	_ = json.Unmarshal(raw, &c)
+	return c, nil
+}
+
+// compare orders rows newest first. It returns a negative number when a comes before b.
+func compare(a, b cursor) int {
+	return b.CreatedAt.Compare(a.CreatedAt)
+}
+
+// ListPage returns up to limit rows that come after the bookmark in after.
+func ListPage(rows []Txn, after string, limit int) (Page, error) {
+	if limit < 1 || limit > MaxLimit {
+		return Page{}, ErrBadLimit
+	}
+	sorted := append([]Txn{}, rows...) // own copy, never nil, so JSON shows [] not null
+	slices.SortFunc(sorted, func(a, b Txn) int { return compare(keyOf(a), keyOf(b)) })
+
+	start := 0
+	if after != "" {
+		c, err := decodeCursor(after)
+		if err != nil {
+			return Page{}, err
+		}
+		start = slices.IndexFunc(sorted, func(t Txn) bool { return compare(keyOf(t), c) > 0 })
+		if start < 0 {
+			start = len(sorted)
+		}
+	}
+
+	end := min(start+limit, len(sorted))
+	page := Page{Items: sorted[start:end]}
+	if end > start {
+		page.Next = encodeCursor(keyOf(sorted[end-1]))
+	}
+	return page, nil
+}
+
+---TESTS---
+Input: func() any { p, err := ListPage(history(), "", 2); return []any{ids(p), p.Next != "", err == nil} }()
+Expected: [["t5", "t2"], true, true]
+Description: The first page has the newest rows and a Next cursor
+
+Input: walkAll(history(), 2)
+Expected: ["t5", "t2", "t3", "t4", "t1"]
+Description: The trap: three rows in the same second are each shown exactly once across pages
+
+Input: func() any { all, _ := ListPage(history(), "", 5); p1, _ := ListPage(history(), "", 3); p2, _ := ListPage(history(), p1.Next, 2); return []any{all.Next, ids(p2), p2.Next} }()
+Expected: ["", ["t4", "t1"], ""]
+Description: Exact boundary: a page that ends on the last row has an empty Next
+
+Input: func() any { bad := []string{"%%%", rawCursor("hello"), rawCursor("{\"x\":1}"), rawCursor("{\"t\":\"2026-03-01T08:00:20Z\"}")}; out := []any{}; for _, s := range bad { _, err := ListPage(history(), s, 2); out = append(out, errIs(err, ErrBadCursor)) }; return out }()
+Expected: [true, true, true, true]
+Description: Broken base64, text that is not JSON, and JSON without an ID all give ErrBadCursor
+
+Input: func() any { _, e0 := ListPage(history(), "", 0); _, e101 := ListPage(history(), "", 101); _, e100 := ListPage(history(), "", 100); return []any{errIs(e0, ErrBadLimit), errIs(e101, ErrBadLimit), e100 == nil} }()
+Expected: [true, true, true]
+Description: limit must be from 1 to 100, and 100 itself is allowed
+
+Input: func() any { p1, _ := ListPage(history(), "", 2); rows := without(history(), "t2"); p2, err := ListPage(rows, p1.Next, 2); return []any{ids(p2), err == nil} }()
+Expected: [["t3", "t4"], true]
+Description: Paging continues after the bookmark row was deleted, and rows in the same second are not lost
+
+Input: func() any { in := history(); p, err := ListPage(nil, "", 10); _, _ = ListPage(in, "", 2); return []any{p, err == nil, in[0].ID} }()
+Expected: [{"items": [], "next": ""}, true, "t1"]
+Description: An empty history gives an empty list, and the caller's slice keeps its order
+
+---REFERENCE---
+package main
+
+import (
+	"cmp"
+	"encoding/base64"
+	"encoding/json"
+	"slices"
+	"strings"
+	"time"
+)
+
+// cursor is what the opaque Next string holds: the sort key of the last row on a page.
+type cursor struct {
+	CreatedAt time.Time `json:"t"`
+	ID        string    `json:"id"`
+}
+
+func keyOf(t Txn) cursor {
+	return cursor{CreatedAt: t.CreatedAt, ID: t.ID}
+}
+
+// encodeCursor turns a sort key into a link-safe string.
+func encodeCursor(c cursor) string {
+	raw, _ := json.Marshal(c) // a time and a string always marshal
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// decodeCursor reads a bookmark that came back from the app.
+func decodeCursor(s string) (cursor, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil {
+		return cursor{}, ErrBadCursor
+	}
+	var c cursor
+	if err := json.Unmarshal(raw, &c); err != nil {
+		return cursor{}, ErrBadCursor
+	}
+	// Unmarshal leaves zero values for missing fields, so check them.
+	if c.ID == "" || c.CreatedAt.IsZero() {
+		return cursor{}, ErrBadCursor
+	}
+	return c, nil
+}
+
+// compare orders rows newest first. It returns a negative number when a comes before b.
+// Rows from the same second are ordered by ID, so the order never changes between requests.
+func compare(a, b cursor) int {
+	return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), strings.Compare(a.ID, b.ID))
+}
+
+// ListPage returns up to limit rows that come after the bookmark in after.
+func ListPage(rows []Txn, after string, limit int) (Page, error) {
+	if limit < 1 || limit > MaxLimit {
+		return Page{}, ErrBadLimit
+	}
+	sorted := append([]Txn{}, rows...) // own copy, never nil, so JSON shows [] not null
+	slices.SortFunc(sorted, func(a, b Txn) int { return compare(keyOf(a), keyOf(b)) })
+
+	start := 0
+	if after != "" {
+		c, err := decodeCursor(after)
+		if err != nil {
+			return Page{}, err
+		}
+		start = slices.IndexFunc(sorted, func(t Txn) bool { return compare(keyOf(t), c) > 0 })
+		if start < 0 {
+			start = len(sorted)
+		}
+	}
+
+	end := min(start+limit, len(sorted))
+	page := Page{Items: sorted[start:end]}
+	if end < len(sorted) {
+		page.Next = encodeCursor(keyOf(sorted[end-1]))
+	}
+	return page, nil
+}
