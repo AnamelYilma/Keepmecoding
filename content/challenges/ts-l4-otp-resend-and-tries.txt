@@ -1,0 +1,180 @@
+---METADATA---
+track: 1
+level: 4
+type: Build Logic
+topic: Verification
+title: SMS Login Code Resend and Tries
+summary: Build the rules for a 6-digit SMS login code in a food delivery app: wait 60 seconds between resends, allow 3 wrong tries per code, and let each code work only once.
+editableLanguage: typescript
+editableFiles: src/otp.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A food delivery app logs people in with a 6-digit code sent by SMS. Each SMS costs the company money.
+- Today a bored user can press "Resend" 50 times in a minute. A thief can also try codes forever until one works and then order food on a stranger's card.
+- OTP (one-time password) = a short code that works for one login only.
+- resend wait (cooldown) = the time the user must wait before asking for another SMS.
+- wrong try = a 6-digit guess that does not match the code.
+
+GOAL:
+- Write secondsToWait, sendCode and checkCode. Together they answer: may we send a code now, and is this guess allowed and correct?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: every "Resend" press sends a new SMS, wrong guesses are never counted, and one code can log in again and again.
+- Expected: a new code is sent only 60 seconds or more after the last one. Otherwise the user sees how many seconds to wait.
+- Expected: each code allows 3 wrong tries. After that it is locked, even for the right code. A correct code works once.
+
+LEARN FIRST:
+- Union result with data = each "kind" of answer carries only the data that makes sense for it. A "too soon" answer carries days left, a "renewed" answer carries the new due day.
+    type Renew = { kind: "renewed"; dueDay: number } | { kind: "too_soon"; daysLeft: number };
+    function renewBook(dueDay: number, today: number): Renew {
+      if (dueDay - today > 3) return { kind: "too_soon", daysLeft: dueDay - today - 3 };
+      return { kind: "renewed", dueDay: dueDay + 14 };
+    }
+    const r = renewBook(20, 10);
+    if (r.kind === "too_soon") console.log("wait", r.daysLeft); // prints: wait 7
+- Math.ceil = round up to the next whole number. Math.round and Math.floor can round down.
+    const msLeft = 2100;
+    console.log(Math.round(msLeft / 1000), Math.floor(msLeft / 1000), Math.ceil(msLeft / 1000)); // prints: 2 2 3
+
+BUSINESS LOGIC:
+- The first code can always be sent. There is nothing to wait for yet.
+- A new code needs at least 60 seconds since the last send. At exactly 60 seconds it is allowed. This stops SMS spam and protects the company bill.
+- The wait is in whole seconds, rounded up. With 0.5 seconds left, show "wait 1". "Wait 0 seconds" and then a refusal confuses people.
+- A new code starts with 0 wrong tries. The 60 second wait still caps a thief at 3 guesses a minute.
+- That is about 4,300 guesses a day against 1,000,000 possible codes. Real apps also add a daily limit, but that is not part of this task.
+- A guess that is not exactly 6 digits returns "bad_format" and does not use a try. A missing digit is a typo, not an attack.
+- After 3 wrong tries the code is "locked". Even the right code is refused now. If the right code still worked, a thief could keep guessing and the limit would mean nothing.
+- A correct code returns "ok" and the code is used up. A screenshot of an old SMS must not log anyone in again.
+- No state, or a state with no live code, returns "no_code".
+- Never change the state you receive. Return a new state object. The caller decides when to save it.
+
+WHERE TO WORK:
+- Edit: src/otp.ts, functions secondsToWait, sendCode and checkCode.
+- Reference: src/types.ts has OtpState, the two result types, and the limits RESEND_WAIT_MS and MAX_WRONG_TRIES. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Start with secondsToWait. Work out the time left in milliseconds first, then turn it into seconds people can read.
+2. In sendCode, ask one question: is there an earlier send at all? Only then can a wait apply.
+3. In checkCode, list every answer it can give. Then decide which check must come first, so that no guess can skip the limit.
+4. Build every new state with spread. Never write to the old one.
+
+EDGE CASES TO WATCH:
+- sendCode(null, "482913", 1000) -> "sent", wrongTries 0.
+- Last send at 1000, now 31000 -> wait 30.
+- Last send at 0, now 59500 -> wait 1. Now exactly 60000 -> "sent".
+- Code "482913" with 2 wrong tries, guess "000000" -> "wrong" with triesLeft 0.
+- Code with 3 wrong tries, guess "482913" (the right code) -> "locked". This is the main trap.
+- Guess "", "48291" or "4829l3" -> "bad_format", wrongTries unchanged.
+- checkCode(null, "482913") -> "no_code".
+
+FINISH CHECKLIST:
+- secondsToWait(sentAt, now) returns whole seconds left, rounded up, or 0 (test 2).
+- sendCode(prev, code, now) returns "sent" with a fresh state or "wait" with seconds (tests 1, 2).
+- checkCode(state, input) returns ok, wrong, locked, bad_format or no_code, and never changes its input (tests 3 to 5).
+
+HINTS:
+- Hint 1: Look at the result types in types.ts. Every kind you see there is one branch you must return somewhere.
+- Hint 2: The lock check must happen before you compare the guess with the code. Otherwise the right code slips through a locked door.
+- Hint 3: In checkCode the order is: is there a code, is the code locked, is the guess well formed, is it correct, and last, count a wrong try.
+
+---FILE: src/types.ts (readonly)---
+export const RESEND_WAIT_MS = 60_000;
+export const MAX_WRONG_TRIES = 3;
+
+export interface OtpState {
+  // A real server keeps only a hash of the code. Plain text keeps this task small.
+  code: string | null; // null = no live code: never sent, or already used
+  sentAt: number; // milliseconds when the last SMS was sent
+  wrongTries: number; // wrong guesses against the current code
+}
+
+export type SendResult =
+  | { kind: "sent"; state: OtpState }
+  | { kind: "wait"; seconds: number };
+
+export type CheckResult =
+  | { kind: "ok"; state: OtpState }
+  | { kind: "wrong"; triesLeft: number; state: OtpState }
+  | { kind: "locked" }
+  | { kind: "bad_format" }
+  | { kind: "no_code" };
+
+---FILE: src/otp.ts---
+import { MAX_WRONG_TRIES } from "./types";
+import type { OtpState, SendResult, CheckResult } from "./types";
+
+// secondsToWait says how many whole seconds are left before a new SMS is allowed.
+export function secondsToWait(sentAt: number, now: number): number {
+  // TODO: time left until sentAt + RESEND_WAIT_MS, in whole seconds, rounded up.
+  return 0;
+}
+
+// sendCode decides if a new code may be sent now.
+export function sendCode(prev: OtpState | null, code: string, now: number): SendResult {
+  // TODO: respect the resend wait.
+  return { kind: "sent", state: { code, sentAt: now, wrongTries: 0 } };
+}
+
+// checkCode judges one guess from the login screen.
+export function checkCode(state: OtpState | null, input: string): CheckResult {
+  // TODO: format check, try limit, single use.
+  if (state === null || state.code === null) return { kind: "no_code" };
+  if (input === state.code) return { kind: "ok", state };
+  return { kind: "wrong", triesLeft: MAX_WRONG_TRIES, state };
+}
+
+---TESTS---
+Input: const a = sendCode(null, "482913", 1000); const b = a.kind === "sent" ? sendCode(a.state, "111111", 31000) : null; [a, b]
+Expected: [{ "kind": "sent", "state": { "code": "482913", "sentAt": 1000, "wrongTries": 0 } }, { "kind": "wait", "seconds": 30 }]
+Description: The first code is sent, and a resend 30 seconds later must wait 30 more seconds
+
+Input: const s = { code: "482913", sentAt: 0, wrongTries: 2 }; [sendCode(s, "111111", 59500), sendCode(s, "111111", 60000), secondsToWait(0, 59999)]
+Expected: [{ "kind": "wait", "seconds": 1 }, { "kind": "sent", "state": { "code": "111111", "sentAt": 60000, "wrongTries": 0 } }, 1]
+Description: Exact boundary: half a second left shows wait 1, and exactly 60 seconds sends a fresh code with 0 tries
+
+Input: const s = { code: "482913", sentAt: 0, wrongTries: 0 }; const r = checkCode(s, "482913"); [r, r.kind === "ok" ? checkCode(r.state, "482913") : null]
+Expected: [{ "kind": "ok", "state": { "code": null, "sentAt": 0, "wrongTries": 0 } }, { "kind": "no_code" }]
+Description: A correct code works once, and the same code is refused the second time
+
+Input: let s = { code: "482913", sentAt: 0, wrongTries: 0 }; const left = []; for (const g of ["000000", "111111", "222222"]) { const r = checkCode(s, g); left.push(r.kind === "wrong" ? r.triesLeft : -1); if (r.kind === "wrong") s = r.state; } [left, checkCode(s, "482913")]
+Expected: [[2, 1, 0], { "kind": "locked" }]
+Description: The trap: after 3 wrong tries the code is locked, even when the next guess is the right code
+
+Input: const s = { code: "482913", sentAt: 0, wrongTries: 1 }; [checkCode(s, ""), checkCode(s, "48291"), checkCode(s, "4829l3"), checkCode(null, "482913"), checkCode(s, "999999").kind, s.wrongTries]
+Expected: [{ "kind": "bad_format" }, { "kind": "bad_format" }, { "kind": "bad_format" }, { "kind": "no_code" }, "wrong", 1]
+Description: Badly formed guesses do not use a try, no state means no code, and the input state is never changed
+
+---REFERENCE---
+import { RESEND_WAIT_MS, MAX_WRONG_TRIES } from "./types";
+import type { OtpState, SendResult, CheckResult } from "./types";
+
+// secondsToWait says how many whole seconds are left before a new SMS is allowed.
+export function secondsToWait(sentAt: number, now: number): number {
+  const leftMs = sentAt + RESEND_WAIT_MS - now;
+  // Round up, so the screen never says "wait 0" while we still refuse.
+  return leftMs > 0 ? Math.ceil(leftMs / 1000) : 0;
+}
+
+// sendCode decides if a new code may be sent now.
+export function sendCode(prev: OtpState | null, code: string, now: number): SendResult {
+  if (prev !== null) {
+    const seconds = secondsToWait(prev.sentAt, now);
+    if (seconds > 0) return { kind: "wait", seconds };
+  }
+  return { kind: "sent", state: { code, sentAt: now, wrongTries: 0 } };
+}
+
+// checkCode judges one guess from the login screen.
+export function checkCode(state: OtpState | null, input: string): CheckResult {
+  if (state === null || state.code === null) return { kind: "no_code" };
+  if (state.wrongTries >= MAX_WRONG_TRIES) return { kind: "locked" };
+  if (!/^\d{6}$/.test(input)) return { kind: "bad_format" };
+  // Plain === is fine here: 3 tries are far too few for a timing attack.
+  if (input === state.code) return { kind: "ok", state: { ...state, code: null } };
+  const wrongTries = state.wrongTries + 1;
+  return { kind: "wrong", triesLeft: MAX_WRONG_TRIES - wrongTries, state: { ...state, wrongTries } };
+}
