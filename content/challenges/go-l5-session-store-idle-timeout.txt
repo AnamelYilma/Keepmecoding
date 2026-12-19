@@ -1,0 +1,334 @@
+---METADATA---
+track: 1
+level: 5
+type: Fix Bug
+topic: Authentication
+title: Fix the Go Session Store Timeout
+summary: A bank app's session store crashes on the first login of every new customer, and old sessions come back to life. Fix the Go code so sessions start safely and really end after 30 idle minutes.
+editableLanguage: go
+editableFiles: sessions.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A bank app keeps every logged-in device in a session store on the server.
+- Two bug reports came in. First, the server crashes when a brand new customer logs in. Second, a phone left on a cafe table for 2 hours could still open the account.
+- session = the server's note that one device is logged in. The device sends the session id with every request.
+- idle timeout = how long a session may sit unused. In this bank it is 30 minutes.
+- sliding expiry = each request restarts the 30 minute timer, so active customers stay logged in.
+- panic = a Go crash that stops the current work. Here it kills the login request.
+
+GOAL:
+- Fix Create and Touch in sessions.go. ListDevices and LogoutAll already work, but the tests use them too.
+- Touch answers one question: was this session still alive when the request came in?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Create panics for any user who has no session yet. Touch never ends a session, even after hours.
+- Expected: Create works for new and old users. Touch ends a session that was idle for 30 minutes or more, removes it, and sends back ErrExpired. A live session gets a fresh 30 minutes.
+
+LEARN FIRST:
+- nil map = a map that was declared but never made. Reading it is fine and gives the zero value. Writing to it panics.
+- A map of maps needs two makes: one for the outer map, and one for each inner map the first time you use it.
+    package main
+
+    import "fmt"
+
+    func main() {
+        shelves := map[string]map[string]int{}
+        fmt.Println(shelves["fruit"]["apple"], len(shelves["fruit"])) // prints: 0 0
+        if shelves["fruit"] == nil {
+            shelves["fruit"] = map[string]int{}
+        }
+        shelves["fruit"]["apple"] = 4
+        fmt.Println(shelves["fruit"]["apple"]) // prints: 4
+    }
+- time.Time compare = use Before, After, or Equal, never ==. "!now.Before(t)" means "now is t or later".
+    package main
+
+    import (
+        "fmt"
+        "time"
+    )
+
+    func main() {
+        closing := time.Date(2026, 1, 1, 18, 0, 0, 0, time.UTC)
+        now := closing
+        fmt.Println(now.After(closing), !now.Before(closing)) // prints: false true
+    }
+
+BUSINESS LOGIC:
+- A session is alive only while now is before LastSeen + idle. At exactly 30 minutes it is over. One clear cut stops servers from disagreeing.
+- Touch must decide "alive or dead" with the LastSeen of the previous request. A late request must never bring a dead session back to life.
+- A dead session is removed from both maps. If it stays in byUser, the "Your devices" page shows a phone that cannot be used.
+- Touch with an unknown id sends back ErrNotFound. The id may be fake, old, or already logged out.
+- Create must work for a customer who has never logged in before. Every bank customer has a first login.
+
+WHERE TO WORK:
+- Edit: sessions.go, functions Create and Touch. Use the remove helper that is already there.
+- Reference: types.go has Session, Clock, fakeClock, the error values, and the ids test helper. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Run test 1 in your head with a new user. Which line in Create writes into a map that may not exist yet?
+2. In Touch, look at the order of the lines. Ask: which LastSeen does the expiry check really use?
+3. Check the exact moment a session dies. At exactly 30 minutes, does your code say "dead"?
+4. Make sure the dead path removes the session before it returns.
+
+EDGE CASES TO WATCH:
+- First Create for a new user -> no panic.
+- Touch after 20 minutes, then again 20 minutes later -> both nil. Sliding keeps the session alive at minute 40.
+- Touch after exactly 30 minutes -> ErrExpired. The next Touch -> ErrNotFound.
+- Touch 2 hours later -> ErrExpired, never nil.
+- Touch("") -> ErrNotFound.
+- LogoutAll for a user with no sessions -> 0.
+
+FINISH CHECKLIST:
+- Create(id, userID, device) stores the session and adds it to byUser, also for a brand new user (tests 1, 3, 4).
+- Touch(id) returns nil and slides LastSeen for a live session, ErrExpired for a dead one, ErrNotFound for an unknown id (tests 1, 2, 5).
+
+HINTS:
+- Hint 1: Start with Create. A panic message that says "assignment to entry in nil map" points at one line.
+- Hint 2: In Touch, write down the value of s.LastSeen just before the time check. Is it still the time of the previous request?
+- Hint 3: The order in Touch is: find the session, work out its deadline from the old LastSeen, end it if the deadline has come, and only then slide LastSeen.
+
+---FILE: types.go (readonly)---
+package main
+
+import (
+	"errors"
+	"time"
+)
+
+var (
+	ErrNotFound = errors.New("session not found")
+	ErrExpired  = errors.New("session expired")
+)
+
+// Session is one logged-in device of one customer.
+type Session struct {
+	ID       string
+	UserID   string
+	Device   string
+	LastSeen time.Time
+}
+
+// Clock tells the store what time it is. Tests use a fake clock.
+type Clock interface {
+	Now() time.Time
+}
+
+// fakeClock only moves when a test calls Advance.
+type fakeClock struct {
+	now time.Time
+}
+
+func (c *fakeClock) Now() time.Time { return c.now }
+
+func (c *fakeClock) Advance(d time.Duration) { c.now = c.now.Add(d) }
+
+func newClock() *fakeClock {
+	return &fakeClock{now: time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)}
+}
+
+// Test helpers.
+
+func minutes(n int) time.Duration { return time.Duration(n) * time.Minute }
+
+func errIs(err, target error) bool { return errors.Is(err, target) }
+
+// ids returns the session ids in order, and never nil, for easy test output.
+func ids(list []Session) []string {
+	out := []string{}
+	for _, s := range list {
+		out = append(out, s.ID)
+	}
+	return out
+}
+
+---FILE: sessions.go---
+package main
+
+import (
+	"slices"
+	"time"
+)
+
+// Store keeps the live sessions of every customer.
+type Store struct {
+	clock    Clock
+	idle     time.Duration
+	sessions map[string]*Session
+	byUser   map[string]map[string]bool // user id -> set of session ids
+}
+
+// NewStore makes an empty store. idle is the sliding timeout.
+func NewStore(clock Clock, idle time.Duration) *Store {
+	return &Store{
+		clock:    clock,
+		idle:     idle,
+		sessions: map[string]*Session{},
+		byUser:   map[string]map[string]bool{},
+	}
+}
+
+// Create logs a device in.
+func (st *Store) Create(id, userID, device string) {
+	st.sessions[id] = &Session{ID: id, UserID: userID, Device: device, LastSeen: st.clock.Now()}
+	st.byUser[userID][id] = true
+}
+
+// Touch is called on every request. It keeps a live session alive
+// and ends a session that sat unused for too long.
+func (st *Store) Touch(id string) error {
+	s, ok := st.sessions[id]
+	if !ok {
+		return ErrNotFound
+	}
+	now := st.clock.Now()
+	s.LastSeen = now
+	if !now.Before(s.LastSeen.Add(st.idle)) {
+		st.remove(s)
+		return ErrExpired
+	}
+	return nil
+}
+
+// ListDevices returns the live sessions of one user, newest first.
+func (st *Store) ListDevices(userID string) []Session {
+	now := st.clock.Now()
+	var out []Session
+	for id := range st.byUser[userID] {
+		s := st.sessions[id]
+		if now.Before(s.LastSeen.Add(st.idle)) {
+			out = append(out, *s)
+		}
+	}
+	slices.SortFunc(out, func(a, b Session) int { return b.LastSeen.Compare(a.LastSeen) })
+	return out
+}
+
+// LogoutAll ends every session of userID except keepID and returns how
+// many it ended. Deleting from a map while ranging over it is safe in Go.
+func (st *Store) LogoutAll(userID, keepID string) int {
+	n := 0
+	for id := range st.byUser[userID] {
+		if id != keepID {
+			st.remove(st.sessions[id])
+			n++
+		}
+	}
+	return n
+}
+
+// remove deletes a session from both maps.
+func (st *Store) remove(s *Session) {
+	delete(st.sessions, s.ID)
+	delete(st.byUser[s.UserID], s.ID)
+}
+
+---TESTS---
+Input: func() any { clk := newClock(); st := NewStore(clk, minutes(30)); st.Create("s1", "ana", "Phone"); clk.Advance(minutes(20)); e1 := st.Touch("s1"); clk.Advance(minutes(20)); e2 := st.Touch("s1"); return []any{e1 == nil, e2 == nil, ids(st.ListDevices("ana"))} }()
+Expected: [true, true, ["s1"]]
+Description: A new customer can log in, and each request slides the 30 minute timer so the session lives past minute 30
+
+Input: func() any { clk := newClock(); st := NewStore(clk, minutes(30)); st.Create("s1", "ana", "Phone"); clk.Advance(minutes(30)); e1 := st.Touch("s1"); e2 := st.Touch("s1"); return []any{errIs(e1, ErrExpired), errIs(e2, ErrNotFound), ids(st.ListDevices("ana"))} }()
+Expected: [true, true, []]
+Description: At exactly 30 idle minutes the session is expired, removed from both maps, and then unknown
+
+Input: func() any { clk := newClock(); st := NewStore(clk, minutes(30)); st.Create("s1", "ana", "Phone"); st.Create("s2", "ana", "Laptop"); clk.Advance(minutes(120)); e1 := st.Touch("s1"); return []any{errIs(e1, ErrExpired), ids(st.ListDevices("ana"))} }()
+Expected: [true, []]
+Description: The trap: a request two hours later must not revive the dead session
+
+Input: func() any { clk := newClock(); st := NewStore(clk, minutes(30)); st.Create("p", "ana", "Phone"); st.Create("l", "ana", "Laptop"); st.Create("t", "ana", "Tablet"); st.Create("x", "ben", "PC"); clk.Advance(minutes(5)); _ = st.Touch("l"); before := ids(st.ListDevices("ana")); n := st.LogoutAll("ana", "l"); return []any{before[0], n, ids(st.ListDevices("ana")), ids(st.ListDevices("ben")), errIs(st.Touch("p"), ErrNotFound)} }()
+Expected: ["l", 2, ["l"], ["x"], true]
+Description: The newest device is listed first, and log out all keeps only the current device and never touches another customer
+
+Input: func() any { st := NewStore(newClock(), minutes(30)); return []any{errIs(st.Touch(""), ErrNotFound), st.LogoutAll("ghost", ""), ids(st.ListDevices("ghost"))} }()
+Expected: [true, 0, []]
+Description: Empty and unknown input gives ErrNotFound, zero logouts, and an empty device list
+
+---REFERENCE---
+package main
+
+import (
+	"slices"
+	"time"
+)
+
+// Store keeps the live sessions of every customer.
+type Store struct {
+	clock    Clock
+	idle     time.Duration
+	sessions map[string]*Session
+	byUser   map[string]map[string]bool // user id -> set of session ids
+}
+
+// NewStore makes an empty store. idle is the sliding timeout.
+func NewStore(clock Clock, idle time.Duration) *Store {
+	return &Store{
+		clock:    clock,
+		idle:     idle,
+		sessions: map[string]*Session{},
+		byUser:   map[string]map[string]bool{},
+	}
+}
+
+// Create logs a device in.
+func (st *Store) Create(id, userID, device string) {
+	st.sessions[id] = &Session{ID: id, UserID: userID, Device: device, LastSeen: st.clock.Now()}
+	if st.byUser[userID] == nil {
+		st.byUser[userID] = map[string]bool{}
+	}
+	st.byUser[userID][id] = true
+}
+
+// Touch is called on every request. It keeps a live session alive
+// and ends a session that sat unused for too long.
+func (st *Store) Touch(id string) error {
+	s, ok := st.sessions[id]
+	if !ok {
+		return ErrNotFound
+	}
+	now := st.clock.Now()
+	deadline := s.LastSeen.Add(st.idle) // from the old LastSeen, before sliding
+	if !now.Before(deadline) {
+		st.remove(s)
+		return ErrExpired
+	}
+	s.LastSeen = now
+	return nil
+}
+
+// ListDevices returns the live sessions of one user, newest first.
+func (st *Store) ListDevices(userID string) []Session {
+	now := st.clock.Now()
+	var out []Session
+	for id := range st.byUser[userID] {
+		s := st.sessions[id]
+		if now.Before(s.LastSeen.Add(st.idle)) {
+			out = append(out, *s)
+		}
+	}
+	slices.SortFunc(out, func(a, b Session) int { return b.LastSeen.Compare(a.LastSeen) })
+	return out
+}
+
+// LogoutAll ends every session of userID except keepID and returns how
+// many it ended. Deleting from a map while ranging over it is safe in Go.
+func (st *Store) LogoutAll(userID, keepID string) int {
+	n := 0
+	for id := range st.byUser[userID] {
+		if id != keepID {
+			st.remove(st.sessions[id])
+			n++
+		}
+	}
+	return n
+}
+
+// remove deletes a session from both maps.
+func (st *Store) remove(s *Session) {
+	delete(st.sessions, s.ID)
+	delete(st.byUser[s.UserID], s.ID)
+}
