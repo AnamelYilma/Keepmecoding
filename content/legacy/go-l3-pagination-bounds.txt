@@ -1,0 +1,143 @@
+---METADATA---
+track: 6
+level: 3
+type: Build Logic
+topic: CRUD & Querying
+title: Clamp Clinic Booking Pagination in Go
+summary: Clamp page and limit integers for a clinic appointment list so bad requests cannot ask the database for huge slices or negative pages.
+editableLanguage: go
+editableFiles: solution.go
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A clinic desk app pages through today's patient appointments.
+- If a buggy tablet app sends page -2 or limit 5000, the database query fails on a negative offset or loads thousands of rows at once. That stalls the desk app.
+- pagination = splitting a long list of rows into fixed-size pages.
+- offset = how many rows to skip before the current page starts.
+
+GOAL:
+- Write ParsePagination. It clamps page and limit into safe bounds and returns a PaginationParams struct with the right offset.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: ParsePagination ignores its arguments and always returns page 1, limit 20, offset 0.
+- Expected: Non-positive page becomes 1, non-positive limit defaults to 20, limit above 100 clamps to 100, and offset matches the safe page and limit.
+
+LEARN FIRST:
+- Struct JSON tags = tags like `json:"page"` tell Go's JSON encoder what field name to use when sending a struct over HTTP.
+    type Ticket struct {
+        Number int `json:"number"`
+    }
+    b, _ := json.Marshal(Ticket{Number: 7})
+    fmt.Println(string(b)) // prints: {"number":7}
+- Integer bounds check = simple if checks keep an int inside a safe range without needing extra imports.
+    score := 15
+    if score < 0 {
+        score = 0
+    } else if score > 10 {
+        score = 10
+    }
+    fmt.Println(score) // prints: 10
+
+BUSINESS LOGIC:
+- Any page less than 1 becomes 1. A clinic schedule cannot start before the first patient.
+- Any limit of 0 or less defaults to 20. Callers often pass 0 when the user did not pick a page size.
+- Any limit greater than 100 clamps to 100. That protects the database from one request pulling the whole week's records.
+- Offset equals the number of rows on all earlier pages. Page 1 has offset 0.
+- This function assumes (page - 1) * limit fits in a Go int. Huge page numbers that overflow int are out of scope here.
+
+WHERE TO WORK:
+- Edit: solution.go, function ParsePagination.
+- Keep PaginationParams and its JSON tags unchanged.
+
+HOW TO APPROACH THIS:
+1. Copy page into a working variable and enforce the lower bound of 1.
+2. Copy limit into a working variable, apply the default for non-positive values, and cap it at 100.
+3. Calculate offset using the safe page and safe limit.
+4. Return a PaginationParams struct with all three fields set.
+
+EDGE CASES TO WATCH:
+- ParsePagination(2, 25) -> page 2, limit 25, offset 25.
+- ParsePagination(-1, 500) -> page 1, limit 100, offset 0.
+- ParsePagination(0, 0) -> page 1, limit 20, offset 0.
+- ParsePagination(4, 100) -> page 4, limit 100, offset 300.
+- Huge page numbers that overflow int offset are not capped here and are out of scope.
+
+FINISH CHECKLIST:
+- ParsePagination(page, limit) returns PaginationParams with safe Page, Limit, and Offset (tests 1 to 5).
+- Non-positive inputs and oversized limits are handled without changing the struct tags (tests 2 to 5).
+
+HINTS:
+- Hint 1: Check page first: only values below 1 need to change.
+- Hint 2: Check limit in two branches: 0 or below goes to 20, and above 100 goes to 100.
+- Hint 3: Compute offset last from the clamped values, then return the PaginationParams struct.
+
+---FILE: solution.go---
+package main
+
+type PaginationParams struct {
+	Page   int `json:"page"`
+	Limit  int `json:"limit"`
+	Offset int `json:"offset"`
+}
+
+// ParsePagination clamps page and limit to safe boundaries and computes SQL offset.
+func ParsePagination(page, limit int) PaginationParams {
+	// TODO: Clamp page and limit, and compute SQL offset
+	return PaginationParams{Page: 1, Limit: 20, Offset: 0}
+}
+
+---TESTS---
+Input: ParsePagination(2, 25)
+Expected: {"page": 2, "limit": 25, "offset": 25}
+Description: Page 2 with limit 25 produces offset 25
+
+Input: ParsePagination(-1, 500)
+Expected: {"page": 1, "limit": 100, "offset": 0}
+Description: Negative page clamps to 1 and limit over 100 clamps to 100
+
+Input: ParsePagination(0, 0)
+Expected: {"page": 1, "limit": 20, "offset": 0}
+Description: Non-positive inputs fall back to default page 1 and limit 20
+
+Input: ParsePagination(4, 100)
+Expected: {"page": 4, "limit": 100, "offset": 300}
+Description: Exact max limit 100 is allowed and computes offset 300
+
+Input: ParsePagination(3, -10)
+Expected: {"page": 3, "limit": 20, "offset": 40}
+Description: Negative limit falls back to default 20 and computes offset 40
+
+---REFERENCE---
+package main
+
+type PaginationParams struct {
+	Page   int `json:"page"`
+	Limit  int `json:"limit"`
+	Offset int `json:"offset"`
+}
+
+// ParsePagination clamps page and limit to safe boundaries and computes SQL offset.
+func ParsePagination(page, limit int) PaginationParams {
+	safePage := page
+	if safePage < 1 {
+		safePage = 1
+	}
+
+	safeLimit := limit
+	if safeLimit <= 0 {
+		safeLimit = 20
+	} else if safeLimit > 100 {
+		safeLimit = 100
+	}
+
+	offset := (safePage - 1) * safeLimit
+
+	return PaginationParams{
+		Page:   safePage,
+		Limit:  safeLimit,
+		Offset: offset,
+	}
+}
