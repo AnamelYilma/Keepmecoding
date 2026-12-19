@@ -1,0 +1,205 @@
+---METADATA---
+track: 8
+level: 5
+type: Fix Bug
+topic: Real-time
+title: Fix Delivery Event Replay Ring Buffer
+summary: A stock delivery screen asks drivers to reload the whole list even when only one update was missed. Fix the ring buffer wrap-around math in Go so replay works after old events are overwritten.
+editableLanguage: go
+editableFiles: ring.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A warehouse app shows a live stock delivery screen. Drivers and dispatchers see updates like "Loaded", "Left dock", and "Arrived".
+- When a tablet loses Wi-Fi in the loading bay and reconnects, it sends the last event id it saw so the server can replay missed updates.
+- To bound memory, the server keeps only the last N events in a fixed-size ring buffer. Once the buffer wraps around, replay breaks and forces a full reload every time.
+- reconnect = the tablet comes back online after losing Wi-Fi.
+- event id = a whole number (1, 2, 3...) that marks the exact order of each delivery update.
+- ring buffer = a fixed-size slice that wraps back to index 0 and overwrites the oldest event when full.
+- head = the index where the next new event will be written.
+- resync = telling the tablet to reload the full delivery list because replay cannot bridge the gap.
+- ErrResync = the sentinel error returned when replay cannot bridge the gap and the client must reload full state.
+
+GOAL:
+- Fix ReplayAfter on EventRing so it finds the true oldest and newest events and returns missed events in chronological order.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: ReplayAfter treats index 0 as the oldest event and count-1 as the newest. Once the buffer wraps around, valid ids return ErrResync and missed events come back wrong.
+- Expected: ReplayAfter returns every event newer than lastID in order when lastID is in the buffer. It returns an empty slice when lastID is the newest, and ErrResync when lastID is too old, unknown, or the buffer is empty.
+
+LEARN FIRST:
+- Wrap-around index math = in a ring buffer of length size, modulo ("%", the remainder after division) wraps indices back to 0. After wrapping, the oldest item is not at index 0. It sits at "(head - count + size) % size", and the newest item sits at "(head - 1 + size) % size".
+    package main
+
+    import "fmt"
+
+    func main() {
+    	slots := []string{"D", "B", "C"}
+    	size := len(slots)
+    	head := 1
+    	count := 3
+    	start := (head - count + size) % size
+    	for i := 0; i < count; i++ {
+    		fmt.Print(slots[(start+i)%size], " ")
+    	}
+    	fmt.Println()
+    }
+    // prints: B C D
+
+BUSINESS LOGIC:
+- Push assigns increasing integer ids starting at 1 and overwrites the oldest slot when full. That part already works, keeping memory bounded while giving every update a clear order.
+- If lastID is still in the buffer, return every event with ID greater than lastID in oldest-to-newest order so the screen catches up without gaps.
+- If lastID equals the newest event id in the buffer, nothing was missed. Return an empty slice and nil error.
+- If lastID is older than the oldest kept event, return ErrResync. The missed updates are gone, so the screen must reload.
+- If the buffer is empty, or lastID is less than 1 or greater than the newest id, return ErrResync. After a restart or with a bad id, we cannot prove nothing was missed.
+
+WHERE TO WORK:
+- Edit: ring.go, method ReplayAfter on EventRing.
+- Reference: types.go has DeliveryEvent, EventRing, NewEventRing, Push, and ErrResync. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Trace a capacity-3 buffer on paper after pushing 4 events: write where each id sits and what head and count equal.
+2. Compare what index 0 holds after wrap-around with what ReplayAfter currently assumes index 0 holds.
+3. Compute the true oldest index and newest index using head, count, and the slice length.
+4. Walk count steps from the oldest index with modulo wrap-around to collect missed events in order.
+
+EDGE CASES TO WATCH:
+- Empty buffer -> nil, ErrResync.
+- Before wrap-around (count < capacity) -> oldest is at 0 and newest is at count-1.
+- After wrap-around, lastID equals oldest kept id -> returns all newer events in order.
+- After wrap-around, lastID equals newest id -> empty slice, nil error.
+- Overwritten id or future id or id <= 0 -> nil, ErrResync.
+
+FINISH CHECKLIST:
+- ReplayAfter(lastID) returns missed DeliveryEvent items in chronological order after wrap-around (tests 1, 2).
+- ReplayAfter returns an empty slice and nil error when lastID equals the newest id (test 2).
+- ReplayAfter returns ErrResync for overwritten, future, invalid, or empty-buffer cases (tests 3, 4).
+
+HINTS:
+- Hint 1: Trace capacity 3 after pushing ids 1, 2, 3, 4. Which id sits at index 0, and what is head?
+- Hint 2: In Go, "%" on a negative number stays negative. Add the slice length before taking "%" so the wrapped index is never below 0.
+- Hint 3: Find the oldest and newest ids using the wrapped indices first. If lastID is in range and not the newest, walk count steps from the oldest slot with wrap-around.
+
+---FILE: types.go (readonly)---
+package main
+
+import "errors"
+
+// ErrResync means the requested event id is missing or too old to replay.
+var ErrResync = errors.New("resync required")
+
+// DeliveryEvent is one status update for a stock delivery.
+type DeliveryEvent struct {
+	ID      int    `json:"id"`
+	OrderID string `json:"orderId"`
+	Status  string `json:"status"`
+}
+
+// EventRing keeps the last N delivery events in a fixed-size ring buffer.
+type EventRing struct {
+	events []DeliveryEvent
+	head   int
+	count  int
+	nextID int
+}
+
+// NewEventRing creates a ring buffer with at least capacity 1.
+func NewEventRing(capacity int) *EventRing {
+	if capacity < 1 {
+		capacity = 1
+	}
+	return &EventRing{
+		events: make([]DeliveryEvent, capacity),
+		nextID: 1,
+	}
+}
+
+// Push records a new delivery event and overwrites the oldest slot when full.
+func (r *EventRing) Push(orderID, status string) DeliveryEvent {
+	ev := DeliveryEvent{
+		ID:      r.nextID,
+		OrderID: orderID,
+		Status:  status,
+	}
+	r.nextID++
+	r.events[r.head] = ev
+	r.head = (r.head + 1) % len(r.events)
+	if r.count < len(r.events) {
+		r.count++
+	}
+	return ev
+}
+
+---FILE: ring.go---
+package main
+
+// ReplayAfter returns all events after lastID in chronological order, or ErrResync.
+func (r *EventRing) ReplayAfter(lastID int) ([]DeliveryEvent, error) {
+	if len(r.events) == 0 || r.count == 0 || lastID < 1 {
+		return nil, ErrResync
+	}
+	oldestID := r.events[0].ID
+	newestID := r.events[r.count-1].ID
+	if lastID < oldestID || lastID > newestID {
+		return nil, ErrResync
+	}
+	if lastID == newestID {
+		return []DeliveryEvent{}, nil
+	}
+	missed := make([]DeliveryEvent, 0, r.count)
+	for i := 0; i < r.count; i++ {
+		if r.events[i].ID > lastID {
+			missed = append(missed, r.events[i])
+		}
+	}
+	return missed, nil
+}
+
+---TESTS---
+Input: func() any { r := NewEventRing(4); r.Push("d1", "Packed"); r.Push("d1", "Loaded"); r.Push("d1", "Left dock"); out, err := r.ReplayAfter(1); return map[string]any{"events": out, "err": err != nil} }()
+Expected: { "events": [{ "id": 2, "orderId": "d1", "status": "Loaded" }, { "id": 3, "orderId": "d1", "status": "Left dock" }], "err": false }
+Description: Replays missed events in order before the ring buffer wraps around
+
+Input: func() any { r := NewEventRing(3); r.Push("d1", "A"); r.Push("d1", "B"); r.Push("d1", "C"); r.Push("d1", "D"); r.Push("d1", "E"); outOld, errOld := r.ReplayAfter(3); outCur, errCur := r.ReplayAfter(5); return map[string]any{"afterOldest": outOld, "errOld": errOld != nil, "atNewest": outCur, "errCur": errCur != nil} }()
+Expected: { "afterOldest": [{ "id": 4, "orderId": "d1", "status": "D" }, { "id": 5, "orderId": "d1", "status": "E" }], "errOld": false, "atNewest": [], "errCur": false }
+Description: After wrap-around, replaying from oldest kept id returns newer events in order and newest id returns empty slice
+
+Input: func() any { r := NewEventRing(3); r.Push("d1", "A"); r.Push("d1", "B"); r.Push("d1", "C"); r.Push("d1", "D"); _, errOld := r.ReplayAfter(1); outKept, errKept := r.ReplayAfter(2); return map[string]any{"resyncOld": errOld == ErrResync, "kept": outKept, "errKept": errKept != nil} }()
+Expected: { "resyncOld": true, "kept": [{ "id": 3, "orderId": "d1", "status": "C" }, { "id": 4, "orderId": "d1", "status": "D" }], "errKept": false }
+Description: Overwritten id 1 returns ErrResync while oldest kept id 2 replays newer events
+
+Input: func() any { empty := NewEventRing(3); _, errEmpty := empty.ReplayAfter(1); r := NewEventRing(2); r.Push("d1", "A"); r.Push("d1", "B"); r.Push("d1", "C"); outMid, errMid := r.ReplayAfter(2); _, errFuture := r.ReplayAfter(9); _, errZero := r.ReplayAfter(0); _, errNeg := r.ReplayAfter(-1); return map[string]any{"empty": errEmpty == ErrResync, "mid": outMid, "errMid": errMid != nil, "future": errFuture == ErrResync, "zero": errZero == ErrResync, "neg": errNeg == ErrResync} }()
+Expected: { "empty": true, "mid": [{ "id": 3, "orderId": "d1", "status": "C" }], "errMid": false, "future": true, "zero": true, "neg": true }
+Description: Empty buffer, future id, zero, and negative id return ErrResync while wrapped mid id replays in order
+
+---REFERENCE---
+package main
+
+// ReplayAfter returns all events after lastID in chronological order, or ErrResync.
+func (r *EventRing) ReplayAfter(lastID int) ([]DeliveryEvent, error) {
+	size := len(r.events)
+	if size == 0 || r.count == 0 || lastID < 1 {
+		return nil, ErrResync
+	}
+	start := (r.head - r.count + size) % size
+	newestIdx := (r.head - 1 + size) % size
+	oldestID := r.events[start].ID
+	newestID := r.events[newestIdx].ID
+	if lastID < oldestID || lastID > newestID {
+		return nil, ErrResync
+	}
+	if lastID == newestID {
+		return []DeliveryEvent{}, nil
+	}
+	missed := make([]DeliveryEvent, 0, newestID-lastID)
+	for i := 0; i < r.count; i++ {
+		ev := r.events[(start+i)%size]
+		if ev.ID > lastID {
+			missed = append(missed, ev)
+		}
+	}
+	return missed, nil
+}
