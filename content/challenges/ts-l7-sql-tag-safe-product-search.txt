@@ -1,0 +1,266 @@
+---METADATA---
+track: 7
+level: 7
+type: Build Logic
+topic: Security
+title: Safe SQL Tag for Product Search
+summary: What a customer types into a shop's search box must never change the database command. Build a small helper that keeps typed text apart from the command, and use it for a safe product search.
+editableLanguage: typescript
+editableFiles: src/sql.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- An online shop has a product search. Customers pick a category, a sort order like "price, low to high", and how many items to show.
+- An older search page glued the customer's text right into the SQL. Someone typed a quote and some SQL into the category box.
+- The page then showed products from every other shop on the platform.
+- SQL injection = user text gets read as part of the SQL command, so the user can change what the command does.
+- placeholder = a marker like $1 in the SQL text. The database fills it with a value from a separate list, and never reads that value as SQL.
+- allowlist = a fixed list of the only choices we accept. Everything not on the list is refused.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Build sql, join, toQuery, orderBy and searchProducts in src/sql.ts. The question: can any customer text change the meaning of our SQL?
+- Your code does not talk to a database. It returns the SQL text and the values list. The database driver gets both later.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: every function is an empty stub, so the search page sends no query.
+- Expected: every customer value travels in the values list and appears in the text only as $1, $2, $3.
+- Expected: the sort column and direction come only from our allowlist. A bad sort or a bad page size gets a clear error result.
+
+LEARN FIRST:
+- Tagged template = a function called with a template literal right after its name, like shout`...`.
+- JavaScript does not build the string first. It hands your function the fixed text pieces and the ${} values as two separate lists.
+- So your function decides what to do with each value.
+- There is always one more text piece than values.
+    function shout(strings: TemplateStringsArray, ...values: unknown[]): string {
+      console.log(JSON.stringify(strings), JSON.stringify(values));
+      let out = strings[0];
+      values.forEach((v, i) => {
+        out += String(v).toUpperCase() + strings[i + 1];
+      });
+      return out;
+    }
+    const pet = "cat";
+    const food = "fish";
+    console.log(shout`My ${pet} likes ${food}.`);
+    // prints: ["My "," likes ","."] ["cat","fish"]
+    // prints: My CAT likes FISH.
+
+BUSINESS LOGIC:
+- Every ${} value becomes a placeholder, never SQL text. Even "x' OR '1'='1" is then only a strange category name with no products.
+- A fragment can go inside another fragment, like sql`WHERE ${conditions}`. Its text joins the outer text and its values join the outer values.
+- Number the placeholders only once, in toQuery, for the whole query. If each small fragment counts from $1, two conditions both say $1, and the wrong value is used.
+- A placeholder can hold a value, but never a column name or a word like ASC. ORDER BY $3 sorts every row by the same fixed value, so the sort silently does nothing.
+- So the sort column comes from SORT_COLUMNS. The customer sends a key like "price", and we put our own column name "price_cents" in the text.
+- Look up only own keys of SORT_COLUMNS. own key = a key written in the object itself, not one every object gets for free.
+- Every plain object has hidden keys like "constructor" and "toString". They must not count as columns.
+- Direction must be exactly "asc" or "desc". Anything else, even "asc; DROP TABLE products", is refused with code "bad_sort".
+- Missing sort means "newest". Missing direction means "desc". New products first is what most shoppers want.
+- The page size (limit) defaults to 20 and is capped at 100. A huge limit would make one request load the whole catalog.
+- A limit that is not a whole number, or is less than 1, gets code "bad_limit". 2.5 items per page has no meaning.
+- Only add the category condition when category is a non-empty string. Empty means "all categories".
+- shopId comes from our own server, not from the customer's form. It is always the first condition, so a search never shows another shop's products.
+
+TARGET BOUNDARY:
+- Edit: src/sql.ts, the functions sql, join, toQuery, orderBy and searchProducts.
+- Reference: src/types.ts has Part, Sql, Query, SearchInput, SearchResult, SORT_COLUMNS and the isSql helper. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- No customer value ever appears in the text. The text holds only our own words, our own column names, and $n.
+- The values list has exactly one entry for each $n, in the same order. $1 is values[0].
+- Placeholder numbers in one query are 1, 2, 3 with no gap and no repeat.
+- A refused search returns an error result. It never returns a query with a guessed default.
+
+HOW TO APPROACH THIS:
+1. Start with sql and toQuery only. Decide what a fragment keeps: finished text with numbers, or pieces that still wait for numbers?
+2. Test nesting in your head: a fragment with one value placed inside a fragment with two values. Which numbers must each get?
+3. Then orderBy. Ask: which part of ORDER BY can be a placeholder, and which part must be our own trusted text?
+4. Last, searchProducts. Check every input before you build anything, then put the fragments together.
+
+EDGE CASES & CONSTRAINTS:
+- sql`email = ${"ana@shop.com"} AND age > ${18}` -> text "email = $1 AND age > $2", values ["ana@shop.com", 18].
+- Two fragments with one value each, placed in one query -> $1 and $2, never $1 twice.
+- join of an empty list -> text "" and values [].
+- sort "constructor" or "price; DROP TABLE products" -> { ok: false, code: "bad_sort" }.
+- limit 100 -> 100. limit 101 -> 100. limit 0, -5 or 2.5 -> { ok: false, code: "bad_limit" }.
+- category "" -> no category condition.
+
+FINISH CHECKLIST:
+- sql(strings, ...values) returns an Sql fragment, and keeps nested fragments as SQL (tests 1, 2).
+- join(fragments, separator) returns one fragment with the separator between parts (test 3).
+- toQuery(fragment) returns { text, values } with $1, $2, ... in order (tests 1 to 3).
+- orderBy(sort, dir) returns a fragment from SORT_COLUMNS, or null (test 6).
+- searchProducts(shopId, input) returns { ok: true, query } or { ok: false, code } (tests 4 to 7).
+
+HINTS:
+- Hint 1: Look at the Part type in types.ts. A fragment is a list of text parts and value parts. Nothing is numbered yet.
+- Hint 2: When a ${} value is itself a fragment, copy its parts in. Do not wrap it as one value. isSql tells you which case you have.
+- Hint 3: toQuery is the only function that sees the whole query, so only it can number. Keep one values list for the whole query. A number comes from that list, not from the fragment.
+
+---FILE: src/types.ts (readonly)---
+// A fragment is a list of parts. Placeholders get numbers only in toQuery.
+export type Part = { kind: "text"; text: string } | { kind: "value"; value: unknown };
+
+export interface Sql {
+  readonly kind: "sql";
+  readonly parts: readonly Part[];
+}
+
+// Query is what the database driver receives.
+export interface Query {
+  text: string;
+  values: unknown[];
+}
+
+export interface SearchInput {
+  category?: string;
+  sort?: string;
+  dir?: string;
+  limit?: number;
+}
+
+export type SearchResult =
+  | { ok: true; query: Query }
+  | { ok: false; code: "bad_sort" | "bad_limit" };
+
+// Sort keys the customer may send, and the real column for each.
+export const SORT_COLUMNS: Record<string, string> = {
+  newest: "created_at",
+  price: "price_cents",
+  name: "name",
+};
+
+export function isSql(v: unknown): v is Sql {
+  return typeof v === "object" && v !== null && (v as { kind?: unknown }).kind === "sql";
+}
+
+---FILE: src/sql.ts---
+import { SORT_COLUMNS, isSql } from "./types";
+import type { Part, Query, SearchInput, SearchResult, Sql } from "./types";
+
+// sql turns a template literal into a fragment. Values never become text.
+export function sql(strings: TemplateStringsArray, ...values: unknown[]): Sql {
+  // TODO: text pieces become text parts, values become value parts, nested fragments are copied in.
+  return { kind: "sql", parts: [] };
+}
+
+// join puts fragments one after another with separator text between them.
+export function join(fragments: Sql[], separator: string): Sql {
+  // TODO
+  return { kind: "sql", parts: [] };
+}
+
+// toQuery numbers the placeholders $1, $2, ... and collects the values in order.
+export function toQuery(fragment: Sql): Query {
+  // TODO
+  return { text: "", values: [] };
+}
+
+// orderBy builds "ORDER BY <column> ASC|DESC" from the allowlist, or null.
+export function orderBy(sort: string, dir: string): Sql | null {
+  // TODO: only columns from SORT_COLUMNS, only "asc" or "desc".
+  return null;
+}
+
+// searchProducts builds the product search query for one shop.
+export function searchProducts(shopId: string, input: SearchInput): SearchResult {
+  // TODO: check sort and limit, then build the query with sql and join.
+  return { ok: false, code: "bad_sort" };
+}
+
+---TESTS---
+Input: toQuery(sql`SELECT * FROM users WHERE email = ${"ana@shop.com"} AND age > ${18}`)
+Expected: { "text": "SELECT * FROM users WHERE email = $1 AND age > $2", "values": ["ana@shop.com", 18] }
+Description: Each value becomes a numbered placeholder and goes into the values list in order
+
+Input: const a = sql`a = ${1}`; const b = sql`b = ${"x' OR '1'='1"}`; toQuery(sql`SELECT * FROM t WHERE ${a} AND ${b} LIMIT ${5}`)
+Expected: { "text": "SELECT * FROM t WHERE a = $1 AND b = $2 LIMIT $3", "values": [1, "x' OR '1'='1", 5] }
+Description: The trap: nested fragments are numbered once for the whole query, and an injection string stays a value
+
+Input: [toQuery(join([sql`a = ${1}`, sql`b = ${2}`, sql`c = ${3}`], " AND ")), toQuery(join([], " AND ")), toQuery(sql`x = ${""}`)]
+Expected: [{ "text": "a = $1 AND b = $2 AND c = $3", "values": [1, 2, 3] }, { "text": "", "values": [] }, { "text": "x = $1", "values": [""] }]
+Description: join puts the separator only between fragments, an empty join is empty, and an empty string is still a value
+
+Input: searchProducts("shop_7", { category: "shoes", sort: "price", dir: "asc", limit: 10 })
+Expected: { "ok": true, "query": { "text": "SELECT id, name, price_cents FROM products WHERE shop_id = $1 AND category = $2 ORDER BY price_cents ASC LIMIT $3", "values": ["shop_7", "shoes", 10] } }
+Description: Happy path: shop and category are values, the sort column comes from the allowlist
+
+Input: [searchProducts("shop_7", {}), searchProducts("shop_7", { category: "" })]
+Expected: [{ "ok": true, "query": { "text": "SELECT id, name, price_cents FROM products WHERE shop_id = $1 ORDER BY created_at DESC LIMIT $2", "values": ["shop_7", 20] } }, { "ok": true, "query": { "text": "SELECT id, name, price_cents FROM products WHERE shop_id = $1 ORDER BY created_at DESC LIMIT $2", "values": ["shop_7", 20] } }]
+Description: Defaults: newest first, 20 items, and an empty category adds no condition
+
+Input: [{ sort: "price; DROP TABLE products" }, { sort: "constructor" }, { sort: "PRICE" }, { sort: "name", dir: "asc; DELETE FROM products" }, { sort: "name", dir: "desc" }].map((i) => { const r = searchProducts("shop_7", i); return r.ok ? r.query.text.split(" ORDER BY ")[1] : r.code })
+Expected: ["bad_sort", "bad_sort", "bad_sort", "bad_sort", "name DESC LIMIT $2"]
+Description: The trap: only own keys of the allowlist and exactly asc or desc are accepted, nothing else reaches the text
+
+Input: [1, 100, 101, 0, -5, 2.5].map((limit) => { const r = searchProducts("shop_7", { limit }); return r.ok ? r.query.values[1] : r.code })
+Expected: [1, 100, 100, "bad_limit", "bad_limit", "bad_limit"]
+Description: Limit boundaries: 1 and 100 are kept, above 100 is capped, below 1 or not whole is refused
+
+---REFERENCE---
+import { SORT_COLUMNS, isSql } from "./types";
+import type { Part, Query, SearchInput, SearchResult, Sql } from "./types";
+
+// sql turns a template literal into a fragment. Values never become text.
+export function sql(strings: TemplateStringsArray, ...values: unknown[]): Sql {
+  const parts: Part[] = [];
+  strings.forEach((text, i) => {
+    if (text !== "") parts.push({ kind: "text", text });
+    if (i < values.length) {
+      const value = values[i];
+      // A nested fragment is SQL we built ourselves, so its parts join ours.
+      if (isSql(value)) parts.push(...value.parts);
+      else parts.push({ kind: "value", value });
+    }
+  });
+  return { kind: "sql", parts };
+}
+
+// join puts fragments one after another with separator text between them.
+export function join(fragments: Sql[], separator: string): Sql {
+  const parts: Part[] = [];
+  fragments.forEach((fragment, i) => {
+    if (i > 0) parts.push({ kind: "text", text: separator });
+    parts.push(...fragment.parts);
+  });
+  return { kind: "sql", parts };
+}
+
+// toQuery numbers the placeholders $1, $2, ... and collects the values in order.
+export function toQuery(fragment: Sql): Query {
+  let text = "";
+  const values: unknown[] = [];
+  for (const part of fragment.parts) {
+    if (part.kind === "text") {
+      text += part.text;
+    } else {
+      values.push(part.value);
+      text += "$" + values.length;
+    }
+  }
+  return { text, values };
+}
+
+// orderBy builds "ORDER BY <column> ASC|DESC" from the allowlist, or null.
+export function orderBy(sort: string, dir: string): Sql | null {
+  // hasOwn, not "in" or a plain lookup: "constructor" lives on every object.
+  if (!Object.hasOwn(SORT_COLUMNS, sort)) return null;
+  if (dir !== "asc" && dir !== "desc") return null;
+  return { kind: "sql", parts: [{ kind: "text", text: `ORDER BY ${SORT_COLUMNS[sort]} ${dir.toUpperCase()}` }] };
+}
+
+// searchProducts builds the product search query for one shop.
+export function searchProducts(shopId: string, input: SearchInput): SearchResult {
+  const order = orderBy(input.sort ?? "newest", input.dir ?? "desc");
+  if (!order) return { ok: false, code: "bad_sort" };
+  const limit = input.limit ?? 20;
+  if (!Number.isInteger(limit) || limit < 1) return { ok: false, code: "bad_limit" };
+
+  const conditions = [sql`shop_id = ${shopId}`];
+  if (input.category) conditions.push(sql`category = ${input.category}`);
+  const where = join(conditions, " AND ");
+  const query = sql`SELECT id, name, price_cents FROM products WHERE ${where} ${order} LIMIT ${Math.min(limit, 100)}`;
+  return { ok: true, query: toQuery(query) };
+}
