@@ -1,0 +1,275 @@
+---METADATA---
+track: 8
+level: 7
+type: Fix Bug
+topic: Testing
+title: Fix Wallet Withdrawal Race Across Await
+summary: Two mobile wallet withdrawals started together can both read the same balance before await, losing one update or overdrawing the account. Fix the async race across await.
+editableLanguage: typescript
+editableFiles: src/wallet.ts
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A mobile wallet app lets users withdraw cash after a quick fraud check.
+- When a user taps "Withdraw" twice in a row, both requests start at the same time. Both read the old balance before waiting on the fraud check, so one withdrawal overwrites the other or takes more money than the user has.
+- race condition = two tasks touch the same data at the same time, and the result depends on which one finishes last.
+- lost update = task A saves a new balance, then task B overwrites it using the old balance it read earlier.
+- await = a pause inside an async function where JavaScript switches to run other waiting code.
+- interleaving = the order in which steps from two async calls mix together while one is paused at `await`.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix `src/wallet.ts` so `createWalletStore` prevents lost updates and overdrafts across `await`.
+- The question `withdraw` answers: after the fraud check says yes, is there still enough money in the wallet right now?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: `withdraw` reads the balance before `await checkFraud(...)` and writes `balance - amountCents` after `await`, so concurrent withdrawals overwrite each other or drive the balance negative.
+- Expected: concurrent withdrawals re-read the live balance after `await`, so no update is lost and the balance never goes below 0.
+
+LEARN FIRST:
+- `await` pause = JavaScript runs one function at a time, never two in parallel. Yet every `await` pauses that function and lets other code run on the same shared data.
+    let tickets = 1;
+    const pause = () => Promise.resolve();
+
+    async function buyBad(name: string) {
+      const seen = tickets; // read before await
+      await pause();        // other code runs here
+      tickets = seen - 1;   // writes using old value
+      return name + " saw " + seen;
+    }
+
+    Promise.all([buyBad("A"), buyBad("B")]).then((res) => {
+      console.log(res.join(", "), "left:", tickets);
+    });
+    // prints: A saw 1, B saw 1 left: 0
+
+BUSINESS LOGIC:
+- Amounts must be whole positive numbers of cents (`Number.isInteger` and `> 0`). A negative withdrawal would secretly add free money.
+- Check that the account exists and has enough money before calling `checkFraud`, so invalid requests fail fast without calling the fraud service.
+- After `await checkFraud(...)` resolves, re-read the live balance and re-check that it is still at least `amountCents` before subtracting. Another withdrawal may have finished while `checkFraud` was waiting.
+- Keep the re-read, re-check, and map update together with no `await` between them, so no other code can interrupt.
+- If `checkFraud` returns `false`, return `{ ok: false, code: "blocked" }` without changing the balance or history.
+- Return a fresh copy of the event list from `getHistory`, so callers cannot alter past ledger records.
+
+TARGET BOUNDARY:
+- Edit: `src/wallet.ts`, method `withdraw` inside `createWalletStore`. `deposit`, `getBalance`, `getHistory`, and `isPositiveInt` are already complete.
+- Reference: `src/types.ts` defines `FraudCheck`, `WithdrawResult`, `DepositResult`, `WalletEvent`, and `WalletStore`. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- A wallet balance never goes below 0, even when two withdrawals run together via `Promise.all`.
+- Every successful withdrawal reduces the live balance by `amountCents`, with zero lost updates.
+- Invalid amounts or unknown accounts return `{ ok: false, code }` and never throw.
+- Mutating the array returned by `getHistory` never changes the store's history.
+
+HOW TO APPROACH THIS:
+1. Trace `withdraw` when two calls start with `Promise.all` on a 1000-cent wallet. Mark the exact line where the function pauses.
+2. Ask what the `balance` variable holds when the function wakes up after `await checkFraud`.
+3. Re-read and re-check the live balance after `await`, right before computing `next` and updating the map and history.
+
+EDGE CASES & CONSTRAINTS:
+- Balance 1000, `Promise.all` of 300 and 400 -> both succeed, final balance is 300. This is the main trap.
+- Balance 1000, `Promise.all` of 600 and 600 where the first check resolves after the second -> one succeeds (400 left), the other gets `insufficient_funds`.
+- Exact balance withdrawal (1000 from 1000) -> `{ ok: true, balanceCents: 0 }`.
+- `amountCents` of 0, -50, or 12.5 -> `{ ok: false, code: "bad_amount" }`.
+- Unknown `accountId` -> `{ ok: false, code: "not_found" }`, `getBalance` returns `null`.
+- Fraud check returns `false` -> `{ ok: false, code: "blocked" }`, balance unchanged.
+
+FINISH CHECKLIST:
+- `withdraw(accountId, amountCents)` checks input and balance before `checkFraud`, then re-reads and re-checks balance after `await` (tests 1 to 6).
+- `deposit`, `getBalance`, and `getHistory` continue to work with valid state and history copies (tests 1, 4 to 6).
+
+HINTS:
+- Hint 1: Look at `withdraw` after `await checkFraud(accountId, amountCents)`. Which variable is used to compute `next`?
+- Hint 2: JavaScript can run another `withdraw` while yours is paused at `await`. Any balance read before `await` may be stale when you resume.
+- Hint 3: Keep the fast checks before `await`. After `await`, read the live balance again and check it before saving.
+
+---FILE: src/types.ts (readonly)---
+export type FraudCheck = (accountId: string, amountCents: number) => Promise<boolean>;
+
+export type WithdrawResult =
+  | { ok: true; balanceCents: number }
+  | { ok: false; code: "bad_amount" | "not_found" | "insufficient_funds" | "blocked" };
+
+export type DepositResult =
+  | { ok: true; balanceCents: number }
+  | { ok: false; code: "bad_amount" | "not_found" };
+
+export interface WalletEvent {
+  kind: "deposit" | "withdraw";
+  amountCents: number;
+  balanceAfter: number;
+}
+
+export interface WalletStore {
+  getBalance(accountId: string): number | null;
+  withdraw(accountId: string, amountCents: number): Promise<WithdrawResult>;
+  deposit(accountId: string, amountCents: number): DepositResult;
+  getHistory(accountId: string): WalletEvent[];
+}
+
+---FILE: src/wallet.ts---
+import type { DepositResult, FraudCheck, WalletEvent, WalletStore, WithdrawResult } from "./types";
+
+function isPositiveInt(n: number): boolean {
+  return Number.isInteger(n) && n > 0;
+}
+
+export function createWalletStore(
+  initialBalances: Record<string, number>,
+  checkFraud: FraudCheck,
+): WalletStore {
+  const balances = new Map<string, number>(Object.entries(initialBalances));
+  const history = new Map<string, WalletEvent[]>();
+
+  function record(accountId: string, event: WalletEvent): void {
+    const list = history.get(accountId) ?? [];
+    list.push(event);
+    history.set(accountId, list);
+  }
+
+  return {
+    getBalance(accountId: string): number | null {
+      return balances.get(accountId) ?? null;
+    },
+
+    deposit(accountId: string, amountCents: number): DepositResult {
+      if (!isPositiveInt(amountCents)) {
+        return { ok: false, code: "bad_amount" };
+      }
+      const balance = balances.get(accountId);
+      if (balance === undefined) {
+        return { ok: false, code: "not_found" };
+      }
+      const next = balance + amountCents;
+      balances.set(accountId, next);
+      record(accountId, { kind: "deposit", amountCents, balanceAfter: next });
+      return { ok: true, balanceCents: next };
+    },
+
+    async withdraw(accountId: string, amountCents: number): Promise<WithdrawResult> {
+      if (!isPositiveInt(amountCents)) {
+        return { ok: false, code: "bad_amount" };
+      }
+      const balance = balances.get(accountId);
+      if (balance === undefined) {
+        return { ok: false, code: "not_found" };
+      }
+      if (balance < amountCents) {
+        return { ok: false, code: "insufficient_funds" };
+      }
+      const allowed = await checkFraud(accountId, amountCents);
+      if (!allowed) {
+        return { ok: false, code: "blocked" };
+      }
+      const next = balance - amountCents;
+      balances.set(accountId, next);
+      record(accountId, { kind: "withdraw", amountCents, balanceAfter: next });
+      return { ok: true, balanceCents: next };
+    },
+
+    getHistory(accountId: string): WalletEvent[] {
+      return [...(history.get(accountId) ?? [])];
+    },
+  };
+}
+
+---TESTS---
+Input: (async () => { const w = createWalletStore({ u1: 500 }, async () => true); const d = w.deposit("u1", 500); const r = await w.withdraw("u1", 300); return [d, r, w.getBalance("u1"), w.getHistory("u1").length]; })()
+Expected: [{ "ok": true, "balanceCents": 1000 }, { "ok": true, "balanceCents": 700 }, 700, 2]
+Description: Happy path deposits, withdraws, and updates balance and history
+
+Input: (async () => { const w = createWalletStore({ u1: 1000 }, async () => true); const [r1, r2] = await Promise.all([w.withdraw("u1", 300), w.withdraw("u1", 400)]); return [r1.ok, r2.ok, w.getBalance("u1")]; })()
+Expected: [true, true, 300]
+Description: Trap: two concurrent withdrawals both apply without losing an update
+
+Input: (async () => { let n = 0; const w = createWalletStore({ u1: 1000 }, async () => { n++; if (n === 1) await Promise.resolve(); return true; }); const [r1, r2] = await Promise.all([w.withdraw("u1", 600), w.withdraw("u1", 600)]); return [r1.ok ? "ok" : r1.code, r2.ok ? "ok" : r2.code, w.getBalance("u1")]; })()
+Expected: ["insufficient_funds", "ok", 400]
+Description: Trap: when two 600-cent withdrawals race and the second resolves first, only one succeeds and balance stays 400
+
+Input: (async () => { const w = createWalletStore({ u1: 1000 }, async () => false); const r = await w.withdraw("u1", 200); return [r, w.getBalance("u1"), w.getHistory("u1").length]; })()
+Expected: [{ "ok": false, "code": "blocked" }, 1000, 0]
+Description: Blocked fraud check leaves balance and history unchanged
+
+Input: (async () => { const w = createWalletStore({ u1: 1000 }, async () => true); const b1 = await w.withdraw("u1", 0); const b2 = await w.withdraw("u1", -50); const b3 = await w.withdraw("u1", 12.5); const b4 = w.deposit("u1", -10); const b5 = await w.withdraw("missing", 100); return [b1, b2, b3, b4, b5].map((r) => r.ok ? "ok" : r.code); })()
+Expected: ["bad_amount", "bad_amount", "bad_amount", "bad_amount", "not_found"]
+Description: Zero, negative, and decimal amounts give bad_amount, and unknown account gives not_found
+
+Input: (async () => { const w = createWalletStore({ u1: 1000 }, async () => true); const r = await w.withdraw("u1", 1000); const h = w.getHistory("u1"); h.push({ kind: "deposit", amountCents: 999, balanceAfter: 999 }); return [r, w.getBalance("u1"), w.getHistory("u1").length]; })()
+Expected: [{ "ok": true, "balanceCents": 0 }, 0, 1]
+Description: Exact balance withdrawal reaches 0, and mutating getHistory output does not affect the store
+
+---REFERENCE---
+import type { DepositResult, FraudCheck, WalletEvent, WalletStore, WithdrawResult } from "./types";
+
+function isPositiveInt(n: number): boolean {
+  return Number.isInteger(n) && n > 0;
+}
+
+export function createWalletStore(
+  initialBalances: Record<string, number>,
+  checkFraud: FraudCheck,
+): WalletStore {
+  const balances = new Map<string, number>(Object.entries(initialBalances));
+  const history = new Map<string, WalletEvent[]>();
+
+  function record(accountId: string, event: WalletEvent): void {
+    const list = history.get(accountId) ?? [];
+    list.push(event);
+    history.set(accountId, list);
+  }
+
+  return {
+    getBalance(accountId: string): number | null {
+      return balances.get(accountId) ?? null;
+    },
+
+    deposit(accountId: string, amountCents: number): DepositResult {
+      if (!isPositiveInt(amountCents)) {
+        return { ok: false, code: "bad_amount" };
+      }
+      const balance = balances.get(accountId);
+      if (balance === undefined) {
+        return { ok: false, code: "not_found" };
+      }
+      const next = balance + amountCents;
+      balances.set(accountId, next);
+      record(accountId, { kind: "deposit", amountCents, balanceAfter: next });
+      return { ok: true, balanceCents: next };
+    },
+
+    async withdraw(accountId: string, amountCents: number): Promise<WithdrawResult> {
+      if (!isPositiveInt(amountCents)) {
+        return { ok: false, code: "bad_amount" };
+      }
+      const balance = balances.get(accountId);
+      if (balance === undefined) {
+        return { ok: false, code: "not_found" };
+      }
+      if (balance < amountCents) {
+        return { ok: false, code: "insufficient_funds" };
+      }
+      const allowed = await checkFraud(accountId, amountCents);
+      if (!allowed) {
+        return { ok: false, code: "blocked" };
+      }
+      // Re-read after await: another withdrawal may have finished while checkFraud ran.
+      const current = balances.get(accountId);
+      if (current === undefined) {
+        return { ok: false, code: "not_found" };
+      }
+      if (current < amountCents) {
+        return { ok: false, code: "insufficient_funds" };
+      }
+      const next = current - amountCents;
+      balances.set(accountId, next);
+      record(accountId, { kind: "withdraw", amountCents, balanceAfter: next });
+      return { ok: true, balanceCents: next };
+    },
+
+    getHistory(accountId: string): WalletEvent[] {
+      return [...(history.get(accountId) ?? [])];
+    },
+  };
+}
