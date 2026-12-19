@@ -1,0 +1,258 @@
+---METADATA---
+track: 7
+level: 10
+type: Build Logic
+topic: Rate Limiting
+title: Sliding Window Rate Limiter Across Nodes
+summary: Build a shared sliding-window rate limiter with sub-second buckets and per-key limits so several API servers block traffic bursts without punishing separate users.
+editableLanguage: typescript
+editableFiles: src/traffic-gate.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A concert ticket site runs three API gateway servers behind a load balancer. Each server checks a shared rate-limit store before letting a buyer join the checkout queue.
+- With an old fixed-minute counter, bots sent 100 requests at 12:00:59 and 100 more at 12:01:01, hitting the database with 200 requests in two seconds.
+- Now the team uses a sliding window split into sub-windows, keyed per user, so bursts across minute boundaries are blocked and one noisy bot never blocks other buyers.
+- rate limiter = a guard that counts recent requests and blocks callers that go over their allowed limit.
+- sub-window = a smaller time slice inside the full window (for example, ten 1-second buckets inside a 10-second window).
+- shared store = one central counter object that all gateway servers read and update together.
+- key = a caller id (such as a user or IP) so each caller gets its own separate counter.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Build `SubWindowCounter` and `checkTrafficLimit` in `src/traffic-gate.ts`.
+- The question `checkTrafficLimit` answers: across all gateway servers, how many requests has this key made in the current sliding window, and should this request pass?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: `SubWindowCounter` methods are stubs and `checkTrafficLimit` always allows every request with `currentCount: 0`.
+- Expected: hits are recorded in per-key sub-window buckets, expired buckets are pruned, counts are summed from `minKey` to `maxKey`, and requests at or above `maxRequests` are rejected without recording a hit.
+
+LEARN FIRST:
+- Bucket key with `Math.floor` = divide a timestamp by `subWindowMs` and round down so all hits in the same slice share one integer key.
+    function bucketKey(tsMs: number, sliceMs: number): number {
+      return Math.floor(tsMs / sliceMs);
+    }
+    console.log(bucketKey(1999, 1000), bucketKey(2000, 1000)); // prints: 1 2
+
+BUSINESS LOGIC:
+- Each key (`key = "default"` when omitted) has its own map of `bucketKey -> count`. One noisy user hitting the limit must never block other users.
+- If `config.windowMs <= 0`, `config.subWindowMs <= 0`, or `config.maxRequests <= 0`, return `{ allowed: false, currentCount: 0, resetMs: 0 }`. Also return that for non-finite numbers or a blank `key`. Bad config must never cause division by zero.
+- `recordHit(timestampMs, subWindowMs, key)` adds 1 to the bucket `Math.floor(timestampMs / subWindowMs)` for that key.
+- `pruneExpired(nowMs, windowMs, subWindowMs, key)` computes `minKey = Math.floor((nowMs - windowMs) / subWindowMs)` and deletes every bucket with `bucketKey < minKey`. Deleting old slices stops memory from growing forever.
+- `getWindowCount(nowMs, windowMs, subWindowMs, key)` prunes expired buckets first, then sums counts for buckets from `minKey` to `maxKey = Math.floor(nowMs / subWindowMs)` inclusive.
+- `checkTrafficLimit(counter, config, nowMs, key)` prunes and reads `currentCount`. If `currentCount >= config.maxRequests`, it returns `{ allowed: false, currentCount, resetMs: config.windowMs }` without recording a hit. Otherwise it calls `recordHit` and returns `{ allowed: true, currentCount: currentCount + 1, resetMs: config.windowMs }`.
+- Rejected requests must not be counted. Counting blocked retries would lock an honest user out forever.
+
+TARGET BOUNDARY:
+- Edit: `src/traffic-gate.ts`, class `SubWindowCounter` and function `checkTrafficLimit`.
+- Reference: `src/clock.ts` has `GateConfig` and `GateDecision`. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- Total allowed hits in any sliding window never exceed `config.maxRequests`, even across sub-window boundaries or multiple gateway servers sharing one `SubWindowCounter`.
+- Keys are isolated: exhausting `"bot_1"` leaves `"buyer_2"` at 0.
+- Rejected calls never increment `currentCount`.
+- `nowMs` is always injected; never call `Date.now()`.
+
+HOW TO APPROACH THIS:
+1. Store a `Map<string, Map<number, number>>` inside `SubWindowCounter` so each key has its own buckets.
+2. Implement `recordHit`, `pruneExpired`, and `getWindowCount` using `Math.floor(ts / subWindowMs)` and `minKey = Math.floor((nowMs - windowMs) / subWindowMs)`.
+3. In `checkTrafficLimit`, validate `config` and `key` before touching the counter.
+4. Check `currentCount >= config.maxRequests` before calling `recordHit`, so blocked requests are never counted.
+
+EDGE CASES & CONSTRAINTS:
+- First hit for a key -> `{ allowed: true, currentCount: 1, resetMs: 10000 }`.
+- 5 hits allowed, 6th hit in same window -> `{ allowed: false, currentCount: 5, resetMs: 10000 }`, and a 7th hit still sees `currentCount: 5`.
+- Smooth sliding edge: 3 hits at `5000` and 2 at `9000` (window 10000, max 5) -> blocked at `12000`, allowed at `16000` with `currentCount: 3`.
+- Exact boundary: hit at `1000` (bucket 1), `nowMs = 11000` -> `minKey = 1`, bucket 1 is still active. At `nowMs = 12000` -> `minKey = 2`, bucket 1 is pruned.
+- Per-key isolation: `"bot"` hits max 5, `"alice"` still gets `{ allowed: true, currentCount: 1 }`.
+- Invalid config (`subWindowMs: 0` or `maxRequests: 0`) or blank key `"  "` -> `{ allowed: false, currentCount: 0, resetMs: 0 }`.
+
+FINISH CHECKLIST:
+- `SubWindowCounter.recordHit`, `getWindowCount`, and `pruneExpired` track and evict per-key buckets (tests 1 to 8).
+- `checkTrafficLimit` enforces `maxRequests` across shared servers, exact edges, and per-key limits (tests 1 to 8).
+
+HINTS:
+- Hint 1: Keep a helper method like `getBuckets(key)` that normalizes `key = "default"` and returns the inner `Map<number, number>`.
+- Hint 2: In `getWindowCount`, call `pruneExpired` first, then loop `k` from `minKey` to `maxKey` inclusive.
+- Hint 3: In `checkTrafficLimit`, validate `config` and `key`, read `getWindowCount`, return `allowed: false` if the count has reached `config.maxRequests`, and only then call `recordHit`.
+
+---FILE: src/clock.ts (readonly)---
+export interface GateConfig {
+  windowMs: number;
+  subWindowMs: number;
+  maxRequests: number;
+}
+
+export interface GateDecision {
+  allowed: boolean;
+  currentCount: number;
+  resetMs: number;
+}
+
+---FILE: src/traffic-gate.ts---
+import type { GateConfig, GateDecision } from './clock';
+
+export class SubWindowCounter {
+  private keyBuckets = new Map<string, Map<number, number>>();
+
+  recordHit(timestampMs: number, subWindowMs: number, key = 'default'): void {
+    // TODO: increment bucket Math.floor(timestampMs / subWindowMs) for key
+  }
+
+  getWindowCount(nowMs: number, windowMs: number, subWindowMs: number, key = 'default'): number {
+    // TODO: prune expired buckets and sum [minKey, maxKey] for key
+    return 0;
+  }
+
+  pruneExpired(nowMs: number, windowMs: number, subWindowMs: number, key = 'default'): void {
+    // TODO: delete buckets with key < Math.floor((nowMs - windowMs) / subWindowMs)
+  }
+}
+
+export function checkTrafficLimit(
+  counter: SubWindowCounter,
+  config: GateConfig,
+  nowMs: number,
+  key = 'default'
+): GateDecision {
+  // TODO: validate config/key, check window count, reject if >= maxRequests, else recordHit
+  return { allowed: true, currentCount: 0, resetMs: 0 };
+}
+
+---TESTS---
+Input: const c = new SubWindowCounter(); checkTrafficLimit(c, { windowMs: 10000, subWindowMs: 1000, maxRequests: 5 }, 1000)
+Expected: { "allowed": true, "currentCount": 1, "resetMs": 10000 }
+Description: First request within the window is allowed and sets currentCount to 1
+
+Input: const c = new SubWindowCounter(); const cfg = { windowMs: 10000, subWindowMs: 1000, maxRequests: 5 }; Array.from({ length: 5 }, () => checkTrafficLimit(c, cfg, 1000)); [checkTrafficLimit(c, cfg, 1000), checkTrafficLimit(c, cfg, 1000)]
+Expected: [{ "allowed": false, "currentCount": 5, "resetMs": 10000 }, { "allowed": false, "currentCount": 5, "resetMs": 10000 }]
+Description: Requests above maxRequests are rejected without incrementing currentCount
+
+Input: const c = new SubWindowCounter(); const cfg = { windowMs: 10000, subWindowMs: 1000, maxRequests: 5 }; Array.from({ length: 5 }, () => checkTrafficLimit(c, cfg, 1000)); [checkTrafficLimit(c, cfg, 11000).allowed, checkTrafficLimit(c, cfg, 12000)]
+Expected: [false, { "allowed": true, "currentCount": 1, "resetMs": 10000 }]
+Description: Boundary bucket at 1000 is still active at 11000 and expires at 12000
+
+Input: const c = new SubWindowCounter(); const cfg = { windowMs: 10000, subWindowMs: 1000, maxRequests: 5 }; Array.from({ length: 3 }, () => checkTrafficLimit(c, cfg, 5000)); Array.from({ length: 2 }, () => checkTrafficLimit(c, cfg, 9000)); [checkTrafficLimit(c, cfg, 12000), checkTrafficLimit(c, cfg, 16000)]
+Expected: [{ "allowed": false, "currentCount": 5, "resetMs": 10000 }, { "allowed": true, "currentCount": 3, "resetMs": 10000 }]
+Description: Sliding window carries recent sub-windows across boundaries and drops older ones as time moves
+
+Input: const shared = new SubWindowCounter(); const cfg = { windowMs: 10000, subWindowMs: 1000, maxRequests: 3 }; const nodeA = () => checkTrafficLimit(shared, cfg, 2000, "ip_1"); const nodeB = () => checkTrafficLimit(shared, cfg, 2500, "ip_1"); [nodeA().currentCount, nodeB().currentCount, nodeA().currentCount, nodeB()]
+Expected: [1, 2, 3, { "allowed": false, "currentCount": 3, "resetMs": 10000 }]
+Description: Multiple servers sharing one SubWindowCounter enforce the combined limit for a key
+
+Input: const shared = new SubWindowCounter(); const cfg = { windowMs: 10000, subWindowMs: 1000, maxRequests: 2 }; checkTrafficLimit(shared, cfg, 1000, "bot"); checkTrafficLimit(shared, cfg, 1000, "bot"); [checkTrafficLimit(shared, cfg, 1000, "bot").allowed, checkTrafficLimit(shared, cfg, 1000, "alice")]
+Expected: [false, { "allowed": true, "currentCount": 1, "resetMs": 10000 }]
+Description: Exhausting one key does not affect another key in the same shared store
+
+Input: const c = new SubWindowCounter(); c.recordHit(1000, 1000, "u1"); c.recordHit(5000, 1000, "u1"); c.pruneExpired(12000, 10000, 1000, "u1"); c.getWindowCount(12000, 10000, 1000, "u1")
+Expected: 1
+Description: pruneExpired removes buckets older than minKey while keeping active buckets
+
+Input: const c = new SubWindowCounter(); [checkTrafficLimit(c, { windowMs: 10000, subWindowMs: 0, maxRequests: 5 }, 1000), checkTrafficLimit(c, { windowMs: 0, subWindowMs: 1000, maxRequests: 5 }, 1000), checkTrafficLimit(c, { windowMs: 10000, subWindowMs: 1000, maxRequests: 0 }, 1000), checkTrafficLimit(c, { windowMs: 10000, subWindowMs: 1000, maxRequests: 5 }, 1000, "   ")]
+Expected: [{ "allowed": false, "currentCount": 0, "resetMs": 0 }, { "allowed": false, "currentCount": 0, "resetMs": 0 }, { "allowed": false, "currentCount": 0, "resetMs": 0 }, { "allowed": false, "currentCount": 0, "resetMs": 0 }]
+Description: Invalid config values or blank key return allowed false without mutating state
+
+---REFERENCE---
+import type { GateConfig, GateDecision } from './clock';
+
+export class SubWindowCounter {
+  private keyBuckets = new Map<string, Map<number, number>>();
+
+  private getBuckets(key: string): Map<number, number> {
+    let map = this.keyBuckets.get(key);
+    if (!map) {
+      map = new Map<number, number>();
+      this.keyBuckets.set(key, map);
+    }
+    return map;
+  }
+
+  recordHit(timestampMs: number, subWindowMs: number, key = 'default'): void {
+    if (!Number.isFinite(subWindowMs) || subWindowMs <= 0 || !Number.isFinite(timestampMs)) {
+      return;
+    }
+    const buckets = this.getBuckets(key);
+    const bucket = Math.floor(timestampMs / subWindowMs);
+    buckets.set(bucket, (buckets.get(bucket) ?? 0) + 1);
+  }
+
+  getWindowCount(nowMs: number, windowMs: number, subWindowMs: number, key = 'default'): number {
+    this.pruneExpired(nowMs, windowMs, subWindowMs, key);
+    const buckets = this.keyBuckets.get(key);
+    if (
+      !buckets ||
+      !Number.isFinite(nowMs) ||
+      !Number.isFinite(windowMs) ||
+      !Number.isFinite(subWindowMs) ||
+      windowMs <= 0 ||
+      subWindowMs <= 0
+    ) {
+      return 0;
+    }
+    const minKey = Math.floor((nowMs - windowMs) / subWindowMs);
+    const maxKey = Math.floor(nowMs / subWindowMs);
+    let total = 0;
+    for (let k = minKey; k <= maxKey; k++) {
+      total += buckets.get(k) ?? 0;
+    }
+    return total;
+  }
+
+  pruneExpired(nowMs: number, windowMs: number, subWindowMs: number, key = 'default'): void {
+    const buckets = this.keyBuckets.get(key);
+    if (
+      !buckets ||
+      !Number.isFinite(nowMs) ||
+      !Number.isFinite(windowMs) ||
+      !Number.isFinite(subWindowMs) ||
+      windowMs <= 0 ||
+      subWindowMs <= 0
+    ) {
+      return;
+    }
+    const minKey = Math.floor((nowMs - windowMs) / subWindowMs);
+    for (const bucket of buckets.keys()) {
+      if (bucket < minKey) {
+        buckets.delete(bucket);
+      }
+    }
+  }
+}
+
+export function checkTrafficLimit(
+  counter: SubWindowCounter,
+  config: GateConfig,
+  nowMs: number,
+  key = 'default'
+): GateDecision {
+  if (
+    !key.trim() ||
+    !Number.isFinite(nowMs) ||
+    !Number.isFinite(config.windowMs) ||
+    !Number.isFinite(config.subWindowMs) ||
+    !Number.isFinite(config.maxRequests) ||
+    config.windowMs <= 0 ||
+    config.subWindowMs <= 0 ||
+    config.maxRequests <= 0
+  ) {
+    return { allowed: false, currentCount: 0, resetMs: 0 };
+  }
+
+  const currentCount = counter.getWindowCount(nowMs, config.windowMs, config.subWindowMs, key);
+  if (currentCount >= config.maxRequests) {
+    return {
+      allowed: false,
+      currentCount,
+      resetMs: config.windowMs,
+    };
+  }
+
+  counter.recordHit(nowMs, config.subWindowMs, key);
+  return {
+    allowed: true,
+    currentCount: currentCount + 1,
+    resetMs: config.windowMs,
+  };
+}
