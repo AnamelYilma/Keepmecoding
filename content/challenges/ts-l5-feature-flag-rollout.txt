@@ -1,0 +1,188 @@
+---METADATA---
+track: 5
+level: 5
+type: Build Logic
+topic: Admin
+title: Roll Out Lesson Player by Percent
+summary: A school app rolls out a new lesson player to a percentage of students without flickering between old and new. Build the stable hash and rollout evaluator in TypeScript.
+editableLanguage: typescript
+editableFiles: src/flags.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A school learning app is launching a new video lesson player. The team wants to turn it on for 20% of students first, then raise it to 50%, then 100%.
+- If the app picked students at random on each page load, a student would see the new player in the morning and the old player after lunch.
+- If every flag used the same bucket without the flag name, the same 20% of students would test every unfinished feature.
+- feature flag = a switch that turns a new feature on for some users without a new code release.
+- rollout = turning a new feature on for a growing slice of users over time.
+- hash = a math function that turns text into a number. A stable hash always gives the same number for the same text.
+- bucket = a number from 0 to 99 assigned to one user for one flag.
+- monotonic = raising the rollout percent keeps every user who was already in, without kicking anyone out.
+
+GOAL:
+- Write fnv1a32, getBucket, and evaluateFlag in src/flags.ts.
+- Together they answer one question: should this student see the feature, and why?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: all three functions are empty stubs that return 0 or false.
+- Expected: fnv1a32 computes the 32-bit FNV-1a hash, getBucket maps flagKey + ":" + userId to 0..99, and evaluateFlag applies all rollout rules.
+
+LEARN FIRST:
+- FNV-1a = a fast, standard hash formula that starts at 2166136261 and mixes each byte with prime 16777619.
+- unsigned = zero or positive only, never negative.
+- modulo (%) = the remainder after dividing two numbers. Hash % 100 shrinks a big hash into 0 to 99.
+- JavaScript numbers are floats, so 32-bit multiply needs Math.imul(h, 16777619) >>> 0 to wrap at 32 bits and stay unsigned (same numbers as Go hash/fnv New32a for ASCII text).
+    function toyHash(text: string): number {
+      let h = 2166136261;
+      for (let i = 0; i < text.length; i++) {
+        h ^= text.charCodeAt(i);
+        h = Math.imul(h, 16777619) >>> 0;
+      }
+      return h >>> 0;
+    }
+    console.log(toyHash("cat")); // prints: 108289031
+- Never use Math.random() for a rollout. Random values are not repeatable across requests.
+
+BUSINESS LOGIC:
+- Hash the flag key and user ID together as `${flagKey}:${userId}`. Including the flag key gives each feature its own independent 0..99 buckets.
+- A student is in the percentage rollout only when bucket < flag.percent. Using <= would let bucket 0 in when percent is 0.
+- Raising percent from 10 to 20 is monotonic because the student's bucket never changes.
+- A disabled flag (enabled is false) returns enabled: false with reason "disabled", even if the student is on the allow list. That is the emergency kill switch.
+- An empty userId returns enabled: false with reason "invalid_user" so missing IDs do not share one bucket.
+- Explicit deny and allow lists beat the percentage. Deny beats allow, so a blocked student cannot sneak in through a beta list, returning reason "denied" or "allowed" with bucket: null.
+- Percent 0 or less means nobody gets in by percentage ("percent_off"). Percent 100 or more means everyone not denied gets in ("percent_on").
+
+WHERE TO WORK:
+- Edit: src/flags.ts, functions fnv1a32, getBucket, and evaluateFlag.
+- Reference: src/types.ts has FeatureFlag, RolloutReason, and RolloutDecision. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Build fnv1a32 first and check that "cat" gives 108289031, matching Go's hash/fnv.
+2. Build getBucket(flagKey, userId) using the colon separator and % 100.
+3. In evaluateFlag, check overrides in strict order: disabled, empty userId, deny list, allow list.
+4. Compute the bucket once, handle percent <= 0 and >= 100, then compare bucket < flag.percent.
+
+EDGE CASES TO WATCH:
+- Same flag and student called twice -> identical decision and bucket every time.
+- Different flags ("lesson_player" vs "quiz_timer") for student "u21" -> different buckets (15 vs 62).
+- Raising percent from 10 to 20 -> students already in at 10% (buckets 0 to 9) stay in at 20%.
+- Percent 0 or -5 with bucket 0 ("u51" on "lesson_player") -> enabled: false, reason: "percent_off", bucket: 0.
+- Percent 100 or 150 with bucket 99 ("u83" on "lesson_player") -> enabled: true, reason: "percent_on", bucket: 99.
+- Enabled false with student in allow -> enabled: false, reason: "disabled", bucket: null.
+- Student in both allow and deny -> enabled: false, reason: "denied", bucket: null.
+
+FINISH CHECKLIST:
+- fnv1a32(text) returns an unsigned 32-bit FNV-1a hash matching Go (test 1).
+- getBucket(flagKey, userId) returns 0..99 from flagKey + ":" + userId (test 2).
+- evaluateFlag(flag, userId) enforces all override and percentage rules (tests 1, 3, 4).
+
+HINTS:
+- Hint 1: Start with fnv1a32 and verify it on "cat" first. Mix each character code into the running 32-bit unsigned total.
+- Hint 2: In evaluateFlag, check the kill switch, empty userId, deny list, and allow list before computing any bucket.
+- Hint 3: After the override checks, compute the bucket once, handle percent at or below 0 and at or above 100, then compare the bucket to percent.
+
+---FILE: src/types.ts (readonly)---
+export interface FeatureFlag {
+  key: string;
+  enabled: boolean;
+  percent: number; // 0 to 100
+  allow: string[];
+  deny: string[];
+}
+
+export type RolloutReason =
+  | "disabled"
+  | "invalid_user"
+  | "denied"
+  | "allowed"
+  | "percent_on"
+  | "percent_off";
+
+export interface RolloutDecision {
+  enabled: boolean;
+  reason: RolloutReason;
+  bucket: number | null;
+}
+
+---FILE: src/flags.ts---
+import type { FeatureFlag, RolloutDecision } from "./types";
+
+// fnv1a32 computes the 32-bit FNV-1a hash of an ASCII string.
+export function fnv1a32(text: string): number {
+  // TODO: implement 32-bit FNV-1a hash using Math.imul and >>> 0
+  return 0;
+}
+
+// getBucket maps a flag key and user ID to a stable number from 0 to 99.
+export function getBucket(flagKey: string, userId: string): number {
+  // TODO: hash flagKey + ":" + userId and take modulo 100
+  return 0;
+}
+
+// evaluateFlag decides whether userId sees the feature and returns why.
+export function evaluateFlag(flag: FeatureFlag, userId: string): RolloutDecision {
+  // TODO: check enabled, userId, deny, allow, then percentage rollout
+  return { enabled: false, reason: "disabled", bucket: null };
+}
+
+---TESTS---
+Input: const f10 = { key: "lesson_player", enabled: true, percent: 10, allow: [], deny: [] }; const f20 = { ...f10, percent: 20 }; [fnv1a32("cat"), evaluateFlag(f10, "u15").enabled, evaluateFlag(f10, "u18").enabled, evaluateFlag(f10, "u45").enabled, evaluateFlag(f20, "u15").enabled, evaluateFlag(f20, "u18").enabled, evaluateFlag(f20, "u45").enabled, evaluateFlag(f10, "u21"), evaluateFlag(f20, "u21"), evaluateFlag(f20, "u21")]
+Expected: [108289031, true, true, true, true, true, true, { "enabled": false, "reason": "percent_off", "bucket": 15 }, { "enabled": true, "reason": "percent_on", "bucket": 15 }, { "enabled": true, "reason": "percent_on", "bucket": 15 }]
+Description: FNV-1a matches Go for "cat", students in at 10% (u15, u18, u45) stay in at 20%, u21 (bucket 15) turns on at 20%, and repeat calls stay stable
+
+Input: const fA = { key: "lesson_player", enabled: true, percent: 20, allow: [], deny: [] }; const fB = { key: "quiz_timer", enabled: true, percent: 20, allow: [], deny: [] }; [getBucket("lesson_player", "u21"), getBucket("quiz_timer", "u21"), evaluateFlag(fA, "u21").enabled, evaluateFlag(fB, "u21").enabled]
+Expected: [15, 62, true, false]
+Description: Different flag keys place the same student into different buckets and pick different students at 20%
+
+Input: const f0 = { key: "lesson_player", enabled: true, percent: 0, allow: [], deny: [] }; const fNeg = { ...f0, percent: -5 }; const f100 = { ...f0, percent: 100 }; const fOver = { ...f0, percent: 150 }; [evaluateFlag(f0, "u51"), evaluateFlag(fNeg, "u51"), evaluateFlag(f100, "u83"), evaluateFlag(fOver, "u83")]
+Expected: [{ "enabled": false, "reason": "percent_off", "bucket": 0 }, { "enabled": false, "reason": "percent_off", "bucket": 0 }, { "enabled": true, "reason": "percent_on", "bucket": 99 }, { "enabled": true, "reason": "percent_on", "bucket": 99 }]
+Description: Percent 0 and below 0 block bucket 0 (u51), while 100 and above 100 include bucket 99 (u83)
+
+Input: const disabled = { key: "lesson_player", enabled: false, percent: 100, allow: ["u1"], deny: [] }; const both = { key: "lesson_player", enabled: true, percent: 100, allow: ["u1"], deny: ["u1"] }; const allowOnly = { key: "lesson_player", enabled: true, percent: 0, allow: ["u1"], deny: [] }; const emptyUser = { key: "lesson_player", enabled: true, percent: 50, allow: [], deny: [] }; [evaluateFlag(disabled, "u1"), evaluateFlag(both, "u1"), evaluateFlag(allowOnly, "u1"), evaluateFlag(emptyUser, "")]
+Expected: [{ "enabled": false, "reason": "disabled", "bucket": null }, { "enabled": false, "reason": "denied", "bucket": null }, { "enabled": true, "reason": "allowed", "bucket": null }, { "enabled": false, "reason": "invalid_user", "bucket": null }]
+Description: Disabled wins over allow, deny wins over allow and 100%, allow wins over 0%, and empty userId is rejected
+
+---REFERENCE---
+import type { FeatureFlag, RolloutDecision } from "./types";
+
+// fnv1a32 computes the 32-bit FNV-1a hash of an ASCII string.
+export function fnv1a32(text: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h >>> 0;
+}
+
+// getBucket maps a flag key and user ID to a stable number from 0 to 99.
+export function getBucket(flagKey: string, userId: string): number {
+  return fnv1a32(`${flagKey}:${userId}`) % 100;
+}
+
+// evaluateFlag decides whether userId sees the feature and returns why.
+export function evaluateFlag(flag: FeatureFlag, userId: string): RolloutDecision {
+  if (!flag.enabled) {
+    return { enabled: false, reason: "disabled", bucket: null };
+  }
+  if (!userId) {
+    return { enabled: false, reason: "invalid_user", bucket: null };
+  }
+  if (flag.deny.includes(userId)) {
+    return { enabled: false, reason: "denied", bucket: null };
+  }
+  if (flag.allow.includes(userId)) {
+    return { enabled: true, reason: "allowed", bucket: null };
+  }
+
+  const bucket = getBucket(flag.key, userId);
+  const on = flag.percent > 0 && (flag.percent >= 100 || bucket < flag.percent);
+  return {
+    enabled: on,
+    reason: on ? "percent_on" : "percent_off",
+    bucket,
+  };
+}
