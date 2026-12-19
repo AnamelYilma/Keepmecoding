@@ -1,6 +1,6 @@
 'use client';
 
-import { FileCode, Lock, FileText, RotateCcw } from 'lucide-react';
+import { FileCode, FolderOpen, Lock, FileText, RotateCcw } from 'lucide-react';
 import { ChallengeFile } from '@/lib/types/challenge';
 
 interface FileListProps {
@@ -94,31 +94,37 @@ export function FileList({
   };
 
   return (
-    <nav className="space-y-2" aria-label="Challenge files">
-      <div className="px-2 py-1 text-[11px] font-mono font-semibold uppercase tracking-wider text-zinc-400">
-        Workspace Files ({files.length})
+    <nav className="flex flex-col min-h-0" aria-label="Challenge files">
+      <div className="shrink-0 bg-[#090A0F] border-b border-white/10 px-3 py-2 flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold uppercase tracking-wider text-zinc-200 truncate">
+          <FolderOpen className="w-3.5 h-3.5 text-[#88BDA4] shrink-0" aria-hidden="true" />
+          <span className="truncate">Files</span>
+        </span>
+        <span className="font-mono text-[10px] text-zinc-400 tabular-nums shrink-0">{files.length}</span>
       </div>
 
-      {showGroups ? (
-        <div className="space-y-2.5">
-          <div className="space-y-1">
-            <div className="px-2 text-[10px] font-mono uppercase tracking-wider text-[#88BDA4]">
-              Editable ({editableFiles.length})
+      <div className="p-2 overflow-y-auto min-h-0 space-y-2">
+        {showGroups ? (
+          <div className="space-y-2.5">
+            <div className="space-y-1">
+              <div className="px-2 text-[10px] font-mono uppercase tracking-wider text-[#88BDA4]">
+                Editable ({editableFiles.length})
+              </div>
+              {editableFiles.map(renderFileItem)}
             </div>
-            {editableFiles.map(renderFileItem)}
-          </div>
-          <div className="space-y-1">
-            <div className="px-2 text-[10px] font-mono uppercase tracking-wider text-zinc-400">
-              Read-only Reference ({readOnlyFiles.length})
+            <div className="space-y-1">
+              <div className="px-2 text-[10px] font-mono uppercase tracking-wider text-zinc-400">
+                Read-only Reference ({readOnlyFiles.length})
+              </div>
+              {readOnlyFiles.map(renderFileItem)}
             </div>
-            {readOnlyFiles.map(renderFileItem)}
           </div>
-        </div>
-      ) : (
-        <div className="space-y-1">
-          {files.map(renderFileItem)}
-        </div>
-      )}
+        ) : (
+          <div className="space-y-1">
+            {files.map(renderFileItem)}
+          </div>
+        )}
+      </div>
     </nav>
   );
 }
