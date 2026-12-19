@@ -12,8 +12,16 @@ import { CodeEditor, EditorLineJump } from './CodeEditor';
 import { ConsolePanel } from './ConsolePanel';
 import { TaskGuidePane, RightPaneTab } from './TaskGuidePane';
 import { TASK_PANEL_MIN, TASK_PANEL_STORAGE_KEY, clampTaskPanelWidth, maxTaskPanelWidth } from './taskPanelWidth';
+import {
+  PLAN_PANEL_DEFAULT,
+  PLAN_PANEL_MIN,
+  PLAN_PANEL_STORAGE_KEY,
+  clampPlanPanelHeight,
+  maxPlanPanelHeight,
+} from './planPanelHeight';
 
 const KEY_STEP = 24;
+const OUTLINE_OPEN_STORAGE_KEY = 'keepcoding.outlineOpen';
 
 // The judge tries up to 3 models with a 25s timeout each, so the stage follows elapsed time.
 function judgeStage(seconds: number) {
@@ -126,7 +134,15 @@ export function WorkspaceLayout({
   const [maxWidth, setMaxWidth] = useState(TASK_PANEL_MIN);
   const [defaultWidth, setDefaultWidth] = useState(TASK_PANEL_MIN);
   const [isResizing, setIsResizing] = useState(false);
+  const [outlineOpen, setOutlineOpen] = useState(true);
+  const [planHeight, setPlanHeight] = useState<number | null>(null);
+  const [maxPlanHeight, setMaxPlanHeight] = useState(PLAN_PANEL_MIN);
+  const [isPlanResizing, setIsPlanResizing] = useState(false);
   const [viewport, setViewport] = useState<{ height: number; top: number } | null>(null);
+  const sidebarRef = useRef<HTMLElement>(null);
+  const planWrapperRef = useRef<HTMLDivElement>(null);
+  const planHandleRef = useRef<HTMLDivElement>(null);
+  const planDragRef = useRef<{ startY: number; startHeight: number } | null>(null);
   const rowRef = useRef<HTMLDivElement>(null);
   const taskRef = useRef<HTMLElement>(null);
   const handleRef = useRef<HTMLDivElement>(null);
@@ -136,6 +152,12 @@ export function WorkspaceLayout({
 
   const handleWidth = () => handleRef.current?.offsetWidth ?? 0;
   const clampWidth = (w: number) => clampTaskPanelWidth(w, rowRef.current?.clientWidth ?? 0, handleWidth());
+  const planHandleHeight = () => planHandleRef.current?.offsetHeight ?? 0;
+  const clampPlanHeight = (h: number) => {
+    const asideHeight = sidebarRef.current?.clientHeight ?? 0;
+    if (asideHeight <= 0) return Math.max(PLAN_PANEL_MIN, Math.round(h));
+    return clampPlanPanelHeight(h, asideHeight, planHandleHeight());
+  };
 
   const applyWidth = (w: number | null) => {
     const next = w === null ? null : clampWidth(w);
@@ -148,30 +170,96 @@ export function WorkspaceLayout({
     }
   };
 
-  // Read the saved width after mount so server and client markup match.
+  const applyPlanHeight = (h: number | null) => {
+    const next = h === null ? null : clampPlanHeight(h);
+    setPlanHeight(next);
+    try {
+      if (next === null) localStorage.removeItem(PLAN_PANEL_STORAGE_KEY);
+      else localStorage.setItem(PLAN_PANEL_STORAGE_KEY, String(next));
+    } catch {
+      // storage unavailable (private mode); height still applies for this session
+    }
+  };
+
+  const toggleOutline = () => {
+    setOutlineOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(OUTLINE_OPEN_STORAGE_KEY, String(next));
+      } catch {
+        // storage unavailable
+      }
+      return next;
+    });
+  };
+
+  // Read saved panel preferences after mount so server and client markup match.
   useEffect(() => {
+    let cancelled = false;
     let stored: number | null = null;
+    let storedPlan: number | null = null;
+    let storedOutline: boolean | null = null;
     try {
       const raw = localStorage.getItem(TASK_PANEL_STORAGE_KEY);
       if (raw !== null && Number.isFinite(Number(raw))) stored = Number(raw);
+      const rawPlan = localStorage.getItem(PLAN_PANEL_STORAGE_KEY);
+      if (rawPlan !== null && Number.isFinite(Number(rawPlan))) storedPlan = Number(rawPlan);
+      const rawOutline = localStorage.getItem(OUTLINE_OPEN_STORAGE_KEY);
+      if (rawOutline === 'false') storedOutline = false;
     } catch {
       stored = null;
+      storedPlan = null;
+    }
+    if (storedOutline === false) {
+      queueMicrotask(() => {
+        if (!cancelled) setOutlineOpen(false);
+      });
     }
     const sync = () => {
       const row = rowRef.current;
-      if (!row) return;
-      const handle = handleRef.current?.offsetWidth ?? 0;
-      setMaxWidth(maxTaskPanelWidth(row.clientWidth, handle));
-      setDefaultWidth(Math.round(row.clientWidth * (window.innerWidth >= 1024 ? 0.3 : 1 / 3)));
-      setTaskWidth((w) => (w === null ? w : clampTaskPanelWidth(w, row.clientWidth, handle)));
+      if (row && row.clientWidth > 0) {
+        const handle = handleRef.current?.offsetWidth ?? 0;
+        setMaxWidth(maxTaskPanelWidth(row.clientWidth, handle));
+        setDefaultWidth(Math.round(row.clientWidth * (window.innerWidth >= 1024 ? 0.3 : 1 / 3)));
+        setTaskWidth((w) => (w === null ? w : clampTaskPanelWidth(w, row.clientWidth, handle)));
+      }
+      const aside = sidebarRef.current;
+      if (aside && aside.clientHeight > 0) {
+        const pHandle = planHandleRef.current?.offsetHeight ?? 0;
+        setMaxPlanHeight(maxPlanPanelHeight(aside.clientHeight, pHandle));
+        setPlanHeight((h) => (h === null ? h : clampPlanPanelHeight(h, aside.clientHeight, pHandle)));
+      }
     };
-    if (stored !== null && rowRef.current) {
+    if (stored !== null && rowRef.current && rowRef.current.clientWidth > 0) {
       setTaskWidth(clampTaskPanelWidth(stored, rowRef.current.clientWidth, handleRef.current?.offsetWidth ?? 0));
+    }
+    if (storedPlan !== null) {
+      const asideHeight = sidebarRef.current?.clientHeight ?? 0;
+      setPlanHeight(
+        asideHeight > 0
+          ? clampPlanPanelHeight(storedPlan, asideHeight, planHandleRef.current?.offsetHeight ?? 0)
+          : Math.max(PLAN_PANEL_MIN, Math.round(storedPlan))
+      );
     }
     sync();
     window.addEventListener('resize', sync);
-    return () => window.removeEventListener('resize', sync);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('resize', sync);
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+    };
   }, []);
+
+  // Re-sync plan height bounds when the mobile Files & Plan tab becomes visible.
+  useEffect(() => {
+    if (mobileTab !== 'files') return;
+    const aside = sidebarRef.current;
+    if (!aside || aside.clientHeight <= 0) return;
+    const pHandle = planHandleRef.current?.offsetHeight ?? 0;
+    setMaxPlanHeight(maxPlanPanelHeight(aside.clientHeight, pHandle));
+    setPlanHeight((h) => (h === null ? h : clampPlanPanelHeight(h, aside.clientHeight, pHandle)));
+  }, [mobileTab]);
 
   // Follow the visual viewport so the workspace ends above the on-screen keyboard; dvh alone does not shrink for it.
   useEffect(() => {
@@ -223,6 +311,44 @@ export function WorkspaceLayout({
     if (e.key in steps) applyWidth(currentTaskWidth() + steps[e.key]);
     else if (e.key === 'Home') applyWidth(TASK_PANEL_MIN);
     else if (e.key === 'End') applyWidth(Number.MAX_SAFE_INTEGER);
+    else return;
+    e.preventDefault();
+  };
+
+  const currentPlanHeight = () =>
+    planHeight ?? planWrapperRef.current?.getBoundingClientRect().height ?? PLAN_PANEL_DEFAULT;
+
+  const onPlanHandlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    planDragRef.current = { startY: e.clientY, startHeight: currentPlanHeight() };
+    setIsPlanResizing(true);
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'row-resize';
+  };
+
+  const onPlanHandlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = planDragRef.current;
+    if (!drag) return;
+    setPlanHeight(clampPlanHeight(drag.startHeight - (e.clientY - drag.startY)));
+  };
+
+  const endPlanDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!planDragRef.current) return;
+    planDragRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    setIsPlanResizing(false);
+    document.body.style.userSelect = '';
+    document.body.style.cursor = '';
+    applyPlanHeight(currentPlanHeight());
+  };
+
+  const onPlanHandleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const steps: Record<string, number> = { ArrowUp: KEY_STEP, ArrowDown: -KEY_STEP };
+    if (e.key in steps) applyPlanHeight(currentPlanHeight() + steps[e.key]);
+    else if (e.key === 'Home') applyPlanHeight(PLAN_PANEL_MIN);
+    else if (e.key === 'End') applyPlanHeight(Number.MAX_SAFE_INTEGER);
     else return;
     e.preventDefault();
   };
@@ -312,14 +438,19 @@ export function WorkspaceLayout({
 
       {/* 3-Column Body Landmark */}
       <main aria-label="Hands-on coding workspace" className="flex-1 flex flex-col md:grid md:grid-cols-12 gap-2 sm:gap-3 p-2 sm:p-3 overflow-hidden min-h-0">
-        {/* Left Column: Explorer, Outline & Always-Open Plan Pad */}
+        {/* Left Column: 3 distinct cards (Files, Outline, Plan & Notes) */}
         <aside
+          ref={sidebarRef}
           aria-label="Files, symbols, and plan pad"
           className={`${
             mobileTab === 'files' ? 'flex flex-1' : 'hidden'
-          } md:flex md:col-span-3 lg:col-span-2 flex-col h-full bg-[#12151e] border border-white/12 rounded-xl p-3 overflow-hidden shadow-lg min-h-0`}
+          } md:flex md:col-span-3 lg:col-span-2 flex-col h-full overflow-hidden min-h-0`}
         >
-          <div className="shrink-0 max-h-[38%] overflow-y-auto">
+          <div
+            className={`${
+              outlineOpen ? 'shrink max-h-[38%]' : 'flex-1'
+            } flex flex-col min-h-0 bg-[#12151e] border border-white/12 rounded-xl overflow-hidden shadow-lg mb-2`}
+          >
             <FileList
               files={files}
               activeFilePath={activeFilePath}
@@ -332,22 +463,52 @@ export function WorkspaceLayout({
             />
           </div>
           <SymbolOutline
-            files={files}
-            activeFilePath={activeFilePath}
             content={activeFile.content}
             filePath={activeFile.path}
-            onSelectFile={(path) => {
-              onSelectFile(path);
-              setMobileTab('editor');
-            }}
+            isAnswerFile={activeFile.isAnswerFile}
+            isOpen={outlineOpen}
+            onToggleOpen={toggleOutline}
             onSelectSymbol={handleJumpToLine}
           />
-          <PlanNotesPane
-            value={planNotes}
-            onChange={onChangePlanNotes}
-            onInsertAsComments={onInsertPlanAsComments}
-            canInsertComments={activeFile.isEditable}
-          />
+          <div
+            ref={planHandleRef}
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="Resize plan and notes panel"
+            aria-valuenow={planHeight ?? PLAN_PANEL_DEFAULT}
+            aria-valuemin={PLAN_PANEL_MIN}
+            aria-valuemax={maxPlanHeight}
+            tabIndex={0}
+            onPointerDown={onPlanHandlePointerDown}
+            onPointerMove={onPlanHandlePointerMove}
+            onPointerUp={endPlanDrag}
+            onPointerCancel={endPlanDrag}
+            onKeyDown={onPlanHandleKeyDown}
+            onDoubleClick={() => applyPlanHeight(null)}
+            title="Drag to resize plan panel. Double-click to reset."
+            className="shrink-0 h-2.5 sm:h-3 cursor-row-resize touch-none flex items-center justify-center group rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+          >
+            <span
+              aria-hidden="true"
+              className={`w-10 h-0.5 rounded-full transition-colors ${
+                isPlanResizing ? 'bg-[#88BDA4]' : 'bg-white/15 group-hover:bg-white/35'
+              }`}
+            />
+          </div>
+          <div
+            ref={planWrapperRef}
+            style={planHeight === null ? undefined : { height: planHeight }}
+            className={`${
+              planHeight === null ? 'h-44 sm:h-48' : ''
+            } flex flex-col shrink-0 min-h-0 ${isPlanResizing ? 'pointer-events-none' : ''}`}
+          >
+            <PlanNotesPane
+              value={planNotes}
+              onChange={onChangePlanNotes}
+              onInsertAsComments={onInsertPlanAsComments}
+              canInsertComments={activeFile.isEditable}
+            />
+          </div>
         </aside>
 
         {/* Center + Right Columns */}
@@ -359,9 +520,6 @@ export function WorkspaceLayout({
           >
             <CodeEditor
               file={activeFile}
-              files={files}
-              onSelectFile={onSelectFile}
-              isFileDirty={isFileDirty}
               companionFiles={files}
               onChange={(val) => onUpdateFileContent(activeFile.path, val)}
               isDirty={isFileDirty(activeFile.path)}
