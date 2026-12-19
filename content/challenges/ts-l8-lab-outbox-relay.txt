@@ -1,0 +1,448 @@
+---METADATA---
+track: 8
+level: 8
+type: Build Logic
+topic: Scaling
+title: Lab Result Outbox and Relay
+summary: A hospital lab saves blood test results and sends "lab result ready" notices. Build the transactional outbox, async relay, and consumer deduplication in TypeScript.
+editableLanguage: typescript
+editableFiles: src/relay.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A hospital lab finalizes a patient's blood test result and saves it in the lab database. It must also publish a "lab result ready" event so the doctor portal and patient SMS service hear about it.
+- Saving to the database and publishing to a message broker happen in two different systems. If the server crashes in between, either the doctor never gets the notice or an SMS is sent for a test that was never saved.
+- transaction = a group of database writes that either all succeed together or all undo together.
+- outbox = a table in the same database that holds notices waiting to be sent.
+- event = a short message saying something happened, like a lab result is ready.
+- message broker = a separate service that delivers messages from one app to another.
+- transactional outbox = saving the lab result and an outbox row in the same database transaction, so both commit together or both roll back.
+- relay = an async worker that reads pending outbox rows, publishes them one by one, and marks each row sent only after publish succeeds.
+- at-least-once = if the relay crashes after publishing but before marking the row sent, the next run publishes the same event id again.
+- dedupe = spot and ignore a repeat copy of the same event so the consumer acts on it once.
+- idempotent = safe to run more than once without causing extra side effects.
+- dead-letter = a parked state for rows that fail too many times, so one broken notice does not block the whole lab queue.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Build src/relay.ts: finalizeLabResult, runRelayOnce and createResultConsumer.
+- The question this code answers: how do we save a lab result and deliver its notice at least once in order, without acting on duplicates?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: all three functions are empty stubs. No lab results are saved, no notices are relayed, and duplicates are not filtered.
+- Expected: finalizeLabResult saves the result and outbox row atomically inside withTransaction.
+- Expected: runRelayOnce sorts pending rows oldest first, awaits publish in order up to batchSize, marks sent only after publish resolves, stops on error, and dead-letters rows at maxAttempts.
+- Expected: createResultConsumer tracks seen eventIds and returns true only on the first delivery.
+
+LEARN FIRST:
+- sequential await = using await inside a for...of loop runs one async call at a time and lets you stop on the first error.
+- Promise.all starts every call at once, so a failure on item 1 cannot stop item 2 from running.
+    async function sendInOrder(items: string[], failOn: string): Promise<string[]> {
+      const sent: string[] = [];
+      for (const item of items) {
+        if (item === failOn) break;
+        await Promise.resolve();
+        sent.push(item);
+      }
+      return sent;
+    }
+    sendInOrder(["a", "b", "c"], "b").then((out) => console.log(out.join(","))); // prints: a
+
+BUSINESS LOGIC:
+- finalizeLabResult must reject empty id, patientId or testName with { ok: false, code: "bad_input" }. Bad rows must never enter the outbox.
+- finalizeLabResult must write both the LabResult and the OutboxRow inside db.withTransaction. Publishing directly cannot roll back if the database fails. If the outbox write throws, neither row is saved and it returns { ok: false, code: "db_error" }.
+- runRelayOnce must sort pending rows by seq ascending (oldest first) and take at most batchSize rows. Earlier lab results must notify doctors before later ones.
+- runRelayOnce must await publisher.publish before calling db.markSent. Marking before publish loses the notice if the broker call rejects.
+- Every publish must send row.eventId without changing it between retries. A stable id lets downstream services dedupe repeats.
+- On a publish error, record the failure against options.maxAttempts and set stoppedByError to true. Stop the batch right away so later rows, like an updated result, do not arrive before earlier ones.
+- If db.markSent throws (a simulated crash after publish), set stoppedByError to true and stop without counting that row as marked.
+- createResultConsumer returns an object with handle(event) and processedIds(). handle returns true the first time it sees an eventId and false on any repeat.
+
+TARGET BOUNDARY:
+- Edit: src/relay.ts, functions finalizeLabResult, runRelayOnce and createResultConsumer.
+- Reference: src/types.ts has LabResult, OutboxRow, LabEvent, Publisher, RelayOptions, RelayReport and PlaceResultOutcome. Do not change it.
+- Reference: src/fakes.ts has FakeLabDatabase and FakePublisher for tests. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- A LabResult never exists in FakeLabDatabase without a matching OutboxRow.
+- No row is marked sent unless publisher.publish resolved for that row.
+- Re-running runRelayOnce after a markSent crash sends the exact same eventId, and createResultConsumer handles it once.
+- A row with deadLetter true is never returned by listPendingOutbox or published again.
+
+HOW TO APPROACH THIS:
+1. Start with finalizeLabResult. Validate the text fields first, then wrap both writes in db.withTransaction inside a try/catch.
+2. In runRelayOnce, ask: in what order does listPendingOutbox return rows, and how do I guarantee oldest-first?
+3. Loop over the batch with for...of. Keep separate try/catch handling for publisher.publish and db.markSent so a publish error records a failure while a markSent crash just stops.
+4. Build createResultConsumer with a Set to remember seen eventIds.
+
+EDGE CASES & CONSTRAINTS:
+- Empty id, patientId or testName -> { ok: false, code: "bad_input" }.
+- Simulated error on outbox insert -> { ok: false, code: "db_error" }, result not saved, outbox count 0.
+- Empty outbox -> { published: 0, deadLettered: 0, stoppedByError: false }.
+- Batch size larger than pending rows -> publishes all pending rows.
+- 4 pending rows, batchSize 2 -> publishes seq 1 and 2, leaves 3 and 4 pending.
+- Publish fails on row 2 of 3 -> published 1, stoppedByError true, row 2 attempts 1, row 3 attempts 0.
+- Crash on markSent after publish -> stoppedByError true, next runRelayOnce re-publishes same eventId, consumer returns true then false.
+- Row fails maxAttempts (e.g. 3) times -> deadLettered 1 on the 3rd failure, next runRelayOnce delivers the next row.
+- Consumer receives the same eventId twice -> returns true on the first delivery and false on the second.
+
+FINISH CHECKLIST:
+- finalizeLabResult(db, input, nowMs) saves result and outbox atomically (tests 1, 2).
+- runRelayOnce(db, publisher, options) processes oldest first up to batchSize, marks sent after publish, stops on error, and dead-letters at maxAttempts (tests 3 to 6).
+- createResultConsumer().handle(event) dedupes by eventId (test 5).
+
+HINTS:
+- Hint 1: listPendingOutbox intentionally returns rows out of order. Sort a copy by seq ascending before taking batchSize.
+- Hint 2: Publish each row one by one, and keep publish errors separate from mark-sent errors so only publish failures increment attempts.
+- Hint 3: Inside the loop: await publish with row.eventId, record a failure and stop on publish error, then mark sent and stop if marking fails.
+
+---FILE: src/types.ts (readonly)---
+export interface LabResult {
+  id: string;
+  patientId: string;
+  testName: string;
+  summary: string;
+  createdAtMs: number;
+}
+
+export interface OutboxRow {
+  seq: number;
+  eventId: string;
+  resultId: string;
+  patientId: string;
+  testName: string;
+  summary: string;
+  attempts: number;
+  sent: boolean;
+  deadLetter: boolean;
+  createdAtMs: number;
+}
+
+export interface LabEvent {
+  eventId: string;
+  resultId: string;
+  patientId: string;
+  testName: string;
+  summary: string;
+}
+
+export interface Publisher {
+  publish(event: LabEvent): Promise<void>;
+}
+
+export interface RelayOptions {
+  batchSize: number;
+  maxAttempts: number;
+}
+
+export interface RelayReport {
+  published: number;
+  deadLettered: number;
+  stoppedByError: boolean;
+}
+
+export type PlaceResultOutcome =
+  | { ok: true; result: LabResult; eventId: string }
+  | { ok: false; code: "bad_input" | "db_error" };
+
+export interface LabTx {
+  saveResult(result: LabResult): void;
+  insertOutbox(row: Omit<OutboxRow, "seq">): void;
+}
+
+export interface LabDatabase {
+  withTransaction<T>(fn: (tx: LabTx) => T): T;
+  listPendingOutbox(): OutboxRow[];
+  markSent(seq: number): void;
+  recordFailure(seq: number, maxAttempts: number): boolean;
+}
+
+---FILE: src/fakes.ts (readonly)---
+import type { LabDatabase, LabEvent, LabResult, LabTx, OutboxRow, Publisher } from "./types";
+
+export class FakeLabDatabase implements LabDatabase {
+  private results = new Map<string, LabResult>();
+  private outbox = new Map<number, OutboxRow>();
+  private nextSeq = 0;
+  public failNextOutboxWrite = false;
+  public failNextMarkSent = false;
+
+  withTransaction<T>(fn: (tx: LabTx) => T): T {
+    const stagedResults: LabResult[] = [];
+    const stagedOutbox: Omit<OutboxRow, "seq">[] = [];
+    const tx: LabTx = {
+      saveResult: (result) => {
+        stagedResults.push(result);
+      },
+      insertOutbox: (row) => {
+        if (this.failNextOutboxWrite) {
+          this.failNextOutboxWrite = false;
+          throw new Error("outbox write failed");
+        }
+        stagedOutbox.push(row);
+      },
+    };
+    const out = fn(tx);
+    for (const r of stagedResults) {
+      this.results.set(r.id, r);
+    }
+    for (const row of stagedOutbox) {
+      this.nextSeq += 1;
+      const seq = this.nextSeq;
+      this.outbox.set(seq, { ...row, seq });
+    }
+    return out;
+  }
+
+  // Returns pending rows in reverse seq order so the relay must sort by seq.
+  listPendingOutbox(): OutboxRow[] {
+    const pending: OutboxRow[] = [];
+    for (const row of this.outbox.values()) {
+      if (!row.sent && !row.deadLetter) {
+        pending.push({ ...row });
+      }
+    }
+    return pending.reverse();
+  }
+
+  markSent(seq: number): void {
+    if (this.failNextMarkSent) {
+      this.failNextMarkSent = false;
+      throw new Error("db crash before markSent");
+    }
+    const row = this.outbox.get(seq);
+    if (row) {
+      row.sent = true;
+    }
+  }
+
+  recordFailure(seq: number, maxAttempts: number): boolean {
+    const row = this.outbox.get(seq);
+    if (!row) return false;
+    row.attempts += 1;
+    if (row.attempts >= maxAttempts) {
+      row.deadLetter = true;
+      return true;
+    }
+    return false;
+  }
+
+  hasResult(id: string): boolean {
+    return this.results.has(id);
+  }
+
+  outboxCount(): number {
+    return this.outbox.size;
+  }
+
+  getRow(seq: number): OutboxRow | undefined {
+    const row = this.outbox.get(seq);
+    return row ? { ...row } : undefined;
+  }
+}
+
+export class FakePublisher implements Publisher {
+  public published: LabEvent[] = [];
+  public failOnCalls = new Set<number>();
+  private callCount = 0;
+
+  async publish(event: LabEvent): Promise<void> {
+    await Promise.resolve();
+    this.callCount += 1;
+    if (this.failOnCalls.has(this.callCount)) {
+      throw new Error("broker unavailable");
+    }
+    this.published.push({ ...event });
+  }
+}
+
+---FILE: src/relay.ts---
+import type {
+  LabDatabase,
+  LabEvent,
+  PlaceResultOutcome,
+  Publisher,
+  RelayOptions,
+  RelayReport,
+} from "./types";
+
+export interface LabInput {
+  id: string;
+  patientId: string;
+  testName: string;
+  summary: string;
+}
+
+export interface ResultConsumer {
+  handle(event: LabEvent): boolean;
+  processedIds(): string[];
+}
+
+export function finalizeLabResult(
+  db: LabDatabase,
+  input: LabInput,
+  nowMs: number,
+): PlaceResultOutcome {
+  // TODO: validate input and write result + outbox row atomically.
+  return { ok: false, code: "bad_input" };
+}
+
+export async function runRelayOnce(
+  db: LabDatabase,
+  publisher: Publisher,
+  options: RelayOptions,
+): Promise<RelayReport> {
+  // TODO: sort pending rows oldest first, publish up to batchSize, mark sent after publish.
+  return { published: 0, deadLettered: 0, stoppedByError: false };
+}
+
+export function createResultConsumer(): ResultConsumer {
+  // TODO: dedupe incoming LabEvent by eventId.
+  return {
+    handle: () => false,
+    processedIds: () => [],
+  };
+}
+
+---TESTS---
+Input: const db = new FakeLabDatabase(); db.failNextOutboxWrite = true; const out = finalizeLabResult(db, { id: "r1", patientId: "p1", testName: "CBC", summary: "Normal" }, 1000); [out, db.hasResult("r1"), db.outboxCount()]
+Expected: [{ "ok": false, "code": "db_error" }, false, 0]
+Description: When outbox insert fails inside the transaction, neither the lab result nor the outbox row is saved
+
+Input: const db = new FakeLabDatabase(); const out = finalizeLabResult(db, { id: "", patientId: "p1", testName: "CBC", summary: "Normal" }, 1000); [out, db.outboxCount()]
+Expected: [{ "ok": false, "code": "bad_input" }, 0]
+Description: Empty result id returns bad_input and saves nothing
+
+Input: (async () => { const db = new FakeLabDatabase(); for (const id of ["r1", "r2", "r3", "r4"]) finalizeLabResult(db, { id, patientId: "p1", testName: "CBC", summary: "Normal" }, 1000); const pub = new FakePublisher(); const rep = await runRelayOnce(db, pub, { batchSize: 2, maxAttempts: 3 }); return [rep, pub.published.map((e) => e.resultId), db.listPendingOutbox().length]; })()
+Expected: [{ "published": 2, "deadLettered": 0, "stoppedByError": false }, ["r1", "r2"], 2]
+Description: runRelayOnce sorts pending rows oldest first and publishes up to batchSize
+
+Input: (async () => { const db = new FakeLabDatabase(); for (const id of ["r1", "r2", "r3"]) finalizeLabResult(db, { id, patientId: "p1", testName: "CBC", summary: "Normal" }, 1000); const pub = new FakePublisher(); pub.failOnCalls.add(2); const rep = await runRelayOnce(db, pub, { batchSize: 3, maxAttempts: 3 }); const r2 = db.getRow(2); const r3 = db.getRow(3); return [rep, pub.published.length, r2?.sent, r2?.attempts, r3?.attempts]; })()
+Expected: [{ "published": 1, "deadLettered": 0, "stoppedByError": true }, 1, false, 1, 0]
+Description: Publish failure leaves row 2 unsent, increments attempts, and stops the batch before row 3
+
+Input: (async () => { const db = new FakeLabDatabase(); finalizeLabResult(db, { id: "r1", patientId: "p1", testName: "CBC", summary: "Normal" }, 1000); db.failNextMarkSent = true; const pub = new FakePublisher(); const rep1 = await runRelayOnce(db, pub, { batchSize: 2, maxAttempts: 3 }); const rep2 = await runRelayOnce(db, pub, { batchSize: 2, maxAttempts: 3 }); const consumer = createResultConsumer(); const handled = pub.published.map((e) => consumer.handle(e)); return [rep1, rep2, pub.published.length, pub.published[0].eventId === pub.published[1].eventId, handled, consumer.processedIds().length]; })()
+Expected: [{ "published": 0, "deadLettered": 0, "stoppedByError": true }, { "published": 1, "deadLettered": 0, "stoppedByError": false }, 2, true, [true, false], 1]
+Description: Crash after publish before markSent re-publishes the same eventId and consumer dedupes it
+
+Input: (async () => { const db = new FakeLabDatabase(); finalizeLabResult(db, { id: "r1", patientId: "p1", testName: "CBC", summary: "Normal" }, 1000); finalizeLabResult(db, { id: "r2", patientId: "p1", testName: "A1C", summary: "5.4" }, 2000); const pub = new FakePublisher(); pub.failOnCalls.add(1); pub.failOnCalls.add(2); pub.failOnCalls.add(3); const r1 = await runRelayOnce(db, pub, { batchSize: 2, maxAttempts: 3 }); const r2 = await runRelayOnce(db, pub, { batchSize: 2, maxAttempts: 3 }); const r3 = await runRelayOnce(db, pub, { batchSize: 2, maxAttempts: 3 }); const row1 = db.getRow(1); const r4 = await runRelayOnce(db, pub, { batchSize: 2, maxAttempts: 3 }); return [r3.deadLettered, row1?.deadLetter, row1?.attempts, r4, pub.published.map((e) => e.resultId)]; })()
+Expected: [1, true, 3, { "published": 1, "deadLettered": 0, "stoppedByError": false }, ["r2"]]
+Description: Row reaching maxAttempts moves to dead-letter so the next runRelayOnce delivers r2
+
+---REFERENCE---
+import type {
+  LabDatabase,
+  LabEvent,
+  PlaceResultOutcome,
+  Publisher,
+  RelayOptions,
+  RelayReport,
+} from "./types";
+
+export interface LabInput {
+  id: string;
+  patientId: string;
+  testName: string;
+  summary: string;
+}
+
+export interface ResultConsumer {
+  handle(event: LabEvent): boolean;
+  processedIds(): string[];
+}
+
+export function finalizeLabResult(
+  db: LabDatabase,
+  input: LabInput,
+  nowMs: number,
+): PlaceResultOutcome {
+  if (!input.id.trim() || !input.patientId.trim() || !input.testName.trim()) {
+    return { ok: false, code: "bad_input" };
+  }
+  const result = {
+    id: input.id,
+    patientId: input.patientId,
+    testName: input.testName,
+    summary: input.summary,
+    createdAtMs: nowMs,
+  };
+  const eventId = `evt-${input.id}`;
+  try {
+    db.withTransaction((tx) => {
+      tx.saveResult(result);
+      tx.insertOutbox({
+        eventId,
+        resultId: input.id,
+        patientId: input.patientId,
+        testName: input.testName,
+        summary: input.summary,
+        attempts: 0,
+        sent: false,
+        deadLetter: false,
+        createdAtMs: nowMs,
+      });
+    });
+    return { ok: true, result, eventId };
+  } catch {
+    return { ok: false, code: "db_error" };
+  }
+}
+
+export async function runRelayOnce(
+  db: LabDatabase,
+  publisher: Publisher,
+  options: RelayOptions,
+): Promise<RelayReport> {
+  if (options.batchSize < 1 || options.maxAttempts < 1) {
+    return { published: 0, deadLettered: 0, stoppedByError: false };
+  }
+  const pending = [...db.listPendingOutbox()].sort((a, b) => a.seq - b.seq);
+  const batch = pending.slice(0, options.batchSize);
+  let published = 0;
+  let deadLettered = 0;
+  let stoppedByError = false;
+
+  for (const row of batch) {
+    const event: LabEvent = {
+      eventId: row.eventId,
+      resultId: row.resultId,
+      patientId: row.patientId,
+      testName: row.testName,
+      summary: row.summary,
+    };
+    try {
+      await publisher.publish(event);
+    } catch {
+      if (db.recordFailure(row.seq, options.maxAttempts)) {
+        deadLettered += 1;
+      }
+      stoppedByError = true;
+      break;
+    }
+    try {
+      db.markSent(row.seq);
+      published += 1;
+    } catch {
+      stoppedByError = true;
+      break;
+    }
+  }
+
+  return { published, deadLettered, stoppedByError };
+}
+
+export function createResultConsumer(): ResultConsumer {
+  const seen = new Set<string>();
+  return {
+    handle(event: LabEvent): boolean {
+      if (seen.has(event.eventId)) return false;
+      seen.add(event.eventId);
+      return true;
+    },
+    processedIds(): string[] {
+      return [...seen];
+    },
+  };
+}
