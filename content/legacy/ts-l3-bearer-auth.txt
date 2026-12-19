@@ -1,0 +1,137 @@
+---METADATA---
+track: 1
+level: 3
+type: Build Logic
+topic: Auth & Access
+title: Parse Bearer Auth Header
+summary: Read the Authorization header from an HTTP request, check the Bearer prefix, and return either the clean token or a clear error code.
+editableLanguage: typescript
+editableFiles: src/solution.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A food delivery app sends a login ticket in every API request so the server knows which customer is ordering.
+- If the server accepts a broken header or reads the wrong part, either honest customers get locked out or bad requests slip past.
+- Authorization header = the HTTP request field that carries who is calling, usually written as "Bearer <token>".
+- Bearer = a standard word meaning "whoever holds this token is allowed in".
+- scheme = the word at the start of the header that names the login method, such as "Bearer" or "Basic".
+
+GOAL:
+- Write parseBearerToken.
+- It answers one question: does this header hold a valid Bearer token, or which exact error happened?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: parseBearerToken always returns { valid: false, error: "missing_header" }, even for valid tokens.
+- Expected: a valid "Bearer <token>" header returns { valid: true, token }. Missing headers, wrong schemes, and empty tokens each return their own error code.
+
+LEARN FIRST:
+- Discriminated union = one type with a few shapes. Checking the shared boolean field tells TypeScript which other fields exist.
+    type Check = { ok: true; value: string } | { ok: false; reason: string };
+    function show(c: Check): string {
+      if (c.ok) return "got:" + c.value;
+      return "err:" + c.reason;
+    }
+    console.log(show({ ok: true, value: "abc" })); // prints: got:abc
+- Case-insensitive prefix check = turn the text lowercase with toLowerCase() before checking startsWith(), so "bearer" and "Bearer" both match.
+    const raw = "  TAG:urgent  ".trim();
+    console.log(raw.toLowerCase().startsWith("tag:"), raw.slice(4)); // prints: true urgent
+
+BUSINESS LOGIC:
+- Missing, null, undefined, or blank headers return "missing_header". The client never sent a login ticket, so the app should prompt the user to sign in.
+- The scheme must be "Bearer" (any letter case, like "bearer" or "BEARER") followed by a space or end of text. Other schemes like "Basic" return "invalid_scheme" because this endpoint only takes Bearer tokens.
+- A header like "Bearer" or "Bearer   " has the right scheme but no token after it. Return "missing_token" so logs show an empty ticket rather than a wrong scheme.
+- Trim extra spaces around the token before returning it. Copy-pasted tokens often carry trailing spaces that would fail signature checks.
+
+WHERE TO WORK:
+- Edit: src/solution.ts, function parseBearerToken.
+- Reference: src/types.ts defines AuthHeaderResult. Do not change it.
+
+HOW TO APPROACH THIS:
+1. First ask: did any text arrive at all? Handle null, undefined, and all-whitespace strings before checking the scheme.
+2. Next check the scheme name at the start, ignoring upper or lower case.
+3. Watch out for "Bearer" with only spaces after it. Trimming the whole header removes those spaces, so handle bare "Bearer" as a missing token, not a wrong scheme.
+4. Slice off the scheme prefix, trim the rest, and return the token if anything remains.
+
+EDGE CASES TO WATCH:
+- null, undefined, "", or "   " -> { valid: false, error: "missing_header" }.
+- "Basic dXNlcjpwYXNz", "BearerToken", or "token123" -> { valid: false, error: "invalid_scheme" }.
+- "Bearer    " or "Bearer" -> { valid: false, error: "missing_token" }.
+- "  bearer   tok_abc123  " -> { valid: true, token: "tok_abc123" }.
+
+FINISH CHECKLIST:
+- parseBearerToken returns { valid: true, token } for valid Bearer headers with trimmed token (tests 1 and 2).
+- parseBearerToken returns "missing_header" for empty or missing values (test 4).
+- parseBearerToken returns "invalid_scheme" for non-Bearer headers (test 3).
+- parseBearerToken returns "missing_token" when the scheme is Bearer with no token (test 5).
+
+HINTS:
+- Hint 1: Start by checking whether headerValue is a non-empty string after trim().
+- Hint 2: After trimming, "Bearer    " becomes "Bearer" with no trailing space. Check for that exact case before checking for "bearer ".
+- Hint 3: The shape is: guard missing header, check bare "bearer" for missing_token, check "bearer " prefix for invalid_scheme, slice and trim the token, then return.
+
+---FILE: src/types.ts (readonly)---
+export type AuthHeaderResult =
+  | { valid: true; token: string }
+  | { valid: false; error: 'missing_header' | 'invalid_scheme' | 'missing_token' };
+
+---FILE: src/solution.ts---
+import { AuthHeaderResult } from './types';
+
+export function parseBearerToken(headerValue: string | null | undefined): AuthHeaderResult {
+  // TODO: Parse and validate Bearer scheme
+  return { valid: false, error: 'missing_header' };
+}
+
+---TESTS---
+Input: parseBearerToken("Bearer eyJhbGciOiJIUzI1NiJ9")
+Expected: { "valid": true, "token": "eyJhbGciOiJIUzI1NiJ9" }
+Description: Valid Bearer header returns the parsed token
+
+Input: parseBearerToken("  bearer   tok_test_99  ")
+Expected: { "valid": true, "token": "tok_test_99" }
+Description: Case-insensitive scheme and extra spaces around the token are accepted and trimmed
+
+Input: [parseBearerToken("Basic dXNlcjpwYXNz"), parseBearerToken("BearerToken"), parseBearerToken("tok_only")]
+Expected: [{ "valid": false, "error": "invalid_scheme" }, { "valid": false, "error": "invalid_scheme" }, { "valid": false, "error": "invalid_scheme" }]
+Description: Non-Bearer scheme, missing space after Bearer, or missing scheme returns invalid_scheme
+
+Input: [parseBearerToken(""), parseBearerToken("   "), parseBearerToken(null), parseBearerToken(undefined)]
+Expected: [{ "valid": false, "error": "missing_header" }, { "valid": false, "error": "missing_header" }, { "valid": false, "error": "missing_header" }, { "valid": false, "error": "missing_header" }]
+Description: Empty, blank, null, or undefined header returns missing_header
+
+Input: [parseBearerToken("Bearer    "), parseBearerToken("Bearer")]
+Expected: [{ "valid": false, "error": "missing_token" }, { "valid": false, "error": "missing_token" }]
+Description: Bearer header with no token after the scheme returns missing_token
+
+---REFERENCE---
+import { AuthHeaderResult } from './types';
+
+export function parseBearerToken(headerValue: string | null | undefined): AuthHeaderResult {
+  if (!headerValue || typeof headerValue !== 'string') {
+    return { valid: false, error: 'missing_header' };
+  }
+
+  const trimmed = headerValue.trim();
+  if (!trimmed) {
+    return { valid: false, error: 'missing_header' };
+  }
+
+  const lower = trimmed.toLowerCase();
+  if (lower === 'bearer') {
+    return { valid: false, error: 'missing_token' };
+  }
+
+  if (!lower.startsWith('bearer ')) {
+    return { valid: false, error: 'invalid_scheme' };
+  }
+
+  const token = trimmed.slice(7).trim();
+  if (!token) {
+    return { valid: false, error: 'missing_token' };
+  }
+
+  return { valid: true, token };
+}
