@@ -1,0 +1,191 @@
+---METADATA---
+track: 9
+level: 3
+type: Build Logic
+topic: Deployment
+title: Build Safe Env Config Loader
+summary: A school results portal needs a startup config loader that checks every environment variable at once, applies defaults, and never prints secret values in errors.
+editableLanguage: typescript
+editableFiles: src/config.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A school results portal lets teachers upload term grades and students view report cards.
+- Last term the server started with a blank PORT and crashed right when parents logged in to check grades.
+- When an admin misconfigured the database address, the error message printed the password into a shared support ticket.
+- environment variable = a named setting the server reads at start, like PORT=3000 or DATABASE_URL=..., set outside the code so the same code runs on a laptop and in production.
+- config = all the startup settings collected into one clean object for the app.
+- fail fast = check all settings at start and return every problem at once, instead of crashing later when a student loads a page.
+- secret = a private value like a password or API key that must never appear in logs or errors.
+- default = a safe fallback value used when an optional setting is missing or blank.
+- discriminated union = a TypeScript return type with a shared tag field like ok so callers must check success before reading config.
+
+GOAL:
+- Write loadPortalConfig in src/config.ts.
+- It answers one question: is this environment valid for starting the school portal, and if not, what is every problem without leaking secrets?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: loadPortalConfig always returns an empty error list and never reads the environment record.
+- Expected: loadPortalConfig trims every value, checks all required settings, applies the default term, and returns either { ok: true, config } or { ok: false, errors } with secret values hidden.
+
+LEARN FIRST:
+- Discriminated union = return { ok: true, config } on success or { ok: false, errors } on failure. Checking result.ok tells TypeScript which fields exist.
+    type ParseResult = { ok: true; port: number } | { ok: false; error: string };
+    function readPort(raw: string): ParseResult {
+      const n = Number(raw);
+      if (!Number.isInteger(n)) return { ok: false, error: "bad port" };
+      return { ok: true, port: n };
+    }
+    const res = readPort("8080");
+    console.log(res.ok ? res.port : res.error); // prints: 8080
+- Number and Number.isInteger = Number("80abc") gives NaN, and Number.isInteger(80.5) is false. Unlike parseInt, this rejects partial numbers like "80abc".
+    console.log(Number("80abc"), Number.isInteger(Number("80.5")), Number.isInteger(Number("80"))); // prints: NaN false true
+
+BUSINESS LOGIC:
+- Check every setting and collect all errors in one array. The person deploying should fix every bad setting in one try instead of restarting four times.
+- PORT is required and must be a whole number from 1 to 65535 (after trimming spaces). Port 0 or 70000 cannot bind a real web port.
+- DATABASE_URL is required, cannot be empty after trimming spaces, and must start with "postgres://". A wrong scheme fails later when the database connects.
+- GRADING_API_KEY is required, cannot be empty after trimming spaces, and must start with "sk_". Missing or wrong keys break grade uploads.
+- DEFAULT_TERM is optional. If missing or empty after trimming spaces, use "2026-spring".
+- Never include the value of a secret key in any error message. A key is secret if its exact uppercase name is DATABASE_URL or ends with _KEY, _SECRET, _TOKEN, or _PASSWORD (lowercase names like api_key do not match). Startup errors end up in logs and chat screenshots.
+
+WHERE TO WORK:
+- Edit: src/config.ts, function loadPortalConfig.
+- Reference: src/types.ts has PortalConfig and ConfigResult. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Create an errors array to collect every problem before returning.
+2. Read and trim each environment value safely (missing keys are undefined).
+3. Validate PORT, DATABASE_URL, and GRADING_API_KEY in order, pushing a clear message for each problem without ever printing secret values.
+4. Resolve DEFAULT_TERM with its fallback, then return { ok: false, errors } if any error exists, or { ok: true, config }.
+
+EDGE CASES TO WATCH:
+- Valid input with spaces like PORT: " 443 " and DEFAULT_TERM omitted -> { ok: true, config } with port 443 and defaultTerm "2026-spring".
+- PORT: "80abc", "80.5", "0", or "65536" -> error naming PORT. PORT: "1", "08080", or "65535" -> valid.
+- DATABASE_URL: "mysql://user:fakepass@localhost/school" -> error naming DATABASE_URL, and "fakepass" is not in the error string.
+- GRADING_API_KEY: "bad_fake_key_999" -> error naming GRADING_API_KEY, and "bad_fake_key_999" is not in the error string.
+- Whitespace-only GRADING_API_KEY: "   " -> error naming GRADING_API_KEY.
+- Whitespace-only DEFAULT_TERM: "   " -> valid, uses "2026-spring".
+
+FINISH CHECKLIST:
+- loadPortalConfig(env) returns { ok: true, config } with typed port number and trimmed strings (tests 1 and 5).
+- Multiple problems are returned together in errors without leaking any secret value (test 2).
+- Port boundaries and whitespace rules work for required and optional keys (tests 3 to 5).
+
+HINTS:
+- Hint 1: Start by reading each key safely into a trimmed string, treating missing values as empty text.
+- Hint 2: For PORT, check for empty text first, then convert with Number and check Number.isInteger plus the 1 to 65535 range.
+- Hint 3: Use a small helper to detect secret key names, and pass every failure through one formatting helper so secret values never enter the errors array.
+
+---FILE: src/types.ts (readonly)---
+export interface PortalConfig {
+  port: number;
+  databaseUrl: string;
+  gradingApiKey: string;
+  defaultTerm: string;
+}
+
+export type ConfigResult =
+  | { ok: true; config: PortalConfig }
+  | { ok: false; errors: string[] };
+
+---FILE: src/config.ts---
+import type { ConfigResult } from "./types";
+
+export function loadPortalConfig(
+  _env: Record<string, string | undefined>
+): ConfigResult {
+  // TODO: validate all settings, apply defaults, and never leak secret values.
+  return { ok: false, errors: [] };
+}
+
+---TESTS---
+Input: loadPortalConfig({ PORT: " 3000 ", DATABASE_URL: " postgres://user:fakepass@localhost/school ", GRADING_API_KEY: " sk_test_fake_123 " })
+Expected: { "ok": true, "config": { "port": 3000, "databaseUrl": "postgres://user:fakepass@localhost/school", "gradingApiKey": "sk_test_fake_123", "defaultTerm": "2026-spring" } }
+Description: Valid settings are trimmed, PORT becomes a number, and omitted DEFAULT_TERM gets its default
+
+Input: const res = loadPortalConfig({ PORT: "80abc", DATABASE_URL: "mysql://user:fakepass@localhost/school", GRADING_API_KEY: "bad_fake_key_999" }); [res.ok, !res.ok && res.errors.length, !res.ok && res.errors.some((e) => e.includes("PORT")), !res.ok && res.errors.some((e) => e.includes("DATABASE_URL")), !res.ok && res.errors.some((e) => e.includes("GRADING_API_KEY")), !res.ok && res.errors.every((e) => !e.includes("fakepass") && !e.includes("bad_fake_key_999"))]
+Expected: [false, 3, true, true, true, true]
+Description: All three bad values are reported together and neither fake secret appears in any error
+
+Input: [loadPortalConfig({ PORT: "1", DATABASE_URL: "postgres://user:fakepass@localhost/school", GRADING_API_KEY: "sk_test_fake_123" }).ok, loadPortalConfig({ PORT: "65535", DATABASE_URL: "postgres://user:fakepass@localhost/school", GRADING_API_KEY: "sk_test_fake_123" }).ok, loadPortalConfig({ PORT: "08080", DATABASE_URL: "postgres://user:fakepass@localhost/school", GRADING_API_KEY: "sk_test_fake_123" }).ok, loadPortalConfig({ PORT: "0", DATABASE_URL: "postgres://user:fakepass@localhost/school", GRADING_API_KEY: "sk_test_fake_123" }).ok, loadPortalConfig({ PORT: "65536", DATABASE_URL: "postgres://user:fakepass@localhost/school", GRADING_API_KEY: "sk_test_fake_123" }).ok, loadPortalConfig({ PORT: "80.5", DATABASE_URL: "postgres://user:fakepass@localhost/school", GRADING_API_KEY: "sk_test_fake_123" }).ok]
+Expected: [true, true, true, false, false, false]
+Description: Port boundaries 1, 65535, and 08080 pass while 0, 65536, and decimal 80.5 fail
+
+Input: [loadPortalConfig({ PORT: "3000", DATABASE_URL: "postgres://user:fakepass@localhost/school", GRADING_API_KEY: "   " }).ok, loadPortalConfig({ PORT: "3000", DATABASE_URL: "postgres://user:fakepass@localhost/school", GRADING_API_KEY: "sk_test_fake_123", DEFAULT_TERM: "   " })]
+Expected: [false, { "ok": true, "config": { "port": 3000, "databaseUrl": "postgres://user:fakepass@localhost/school", "gradingApiKey": "sk_test_fake_123", "defaultTerm": "2026-spring" } }]
+Description: Whitespace-only required key fails while whitespace-only optional DEFAULT_TERM falls back to default
+
+Input: const missing = loadPortalConfig({ PORT: "443" }); [loadPortalConfig({ PORT: " 443 ", DATABASE_URL: "postgres://user:fakepass@localhost/school", GRADING_API_KEY: "sk_test_fake_123", DEFAULT_TERM: " 2026-fall " }), !missing.ok && missing.errors.length, !missing.ok && missing.errors.some((e) => e.includes("DATABASE_URL")) && missing.errors.some((e) => e.includes("GRADING_API_KEY"))]
+Expected: [{ "ok": true, "config": { "port": 443, "databaseUrl": "postgres://user:fakepass@localhost/school", "gradingApiKey": "sk_test_fake_123", "defaultTerm": "2026-fall" } }, 2, true]
+Description: Explicit DEFAULT_TERM is trimmed and kept, and multiple missing required keys are reported together
+
+---REFERENCE---
+import type { ConfigResult } from "./types";
+
+const SECRET_SUFFIXES = ["_KEY", "_SECRET", "_TOKEN", "_PASSWORD"];
+
+function isSecretKey(key: string): boolean {
+  if (key === "DATABASE_URL") return true;
+  return SECRET_SUFFIXES.some((suffix) => key.endsWith(suffix));
+}
+
+function formatError(key: string, rawValue: string, reason: string): string {
+  if (isSecretKey(key)) {
+    return `${key}: [redacted] ${reason}`;
+  }
+  return `${key}: "${rawValue}" ${reason}`;
+}
+
+export function loadPortalConfig(
+  env: Record<string, string | undefined>
+): ConfigResult {
+  const errors: string[] = [];
+
+  const portRaw = (env.PORT ?? "").trim();
+  let port = 0;
+  if (!portRaw) {
+    errors.push("PORT: is required");
+  } else {
+    const parsed = Number(portRaw);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+      errors.push(formatError("PORT", portRaw, "must be a whole number from 1 to 65535"));
+    } else {
+      port = parsed;
+    }
+  }
+
+  const databaseUrl = (env.DATABASE_URL ?? "").trim();
+  if (!databaseUrl) {
+    errors.push("DATABASE_URL: is required");
+  } else if (!databaseUrl.startsWith("postgres://")) {
+    errors.push(formatError("DATABASE_URL", databaseUrl, "must start with postgres://"));
+  }
+
+  const gradingApiKey = (env.GRADING_API_KEY ?? "").trim();
+  if (!gradingApiKey) {
+    errors.push("GRADING_API_KEY: is required");
+  } else if (!gradingApiKey.startsWith("sk_")) {
+    errors.push(formatError("GRADING_API_KEY", gradingApiKey, "must start with sk_"));
+  }
+
+  const termRaw = (env.DEFAULT_TERM ?? "").trim();
+  const defaultTerm = termRaw || "2026-spring";
+
+  if (errors.length > 0) {
+    return { ok: false, errors };
+  }
+
+  return {
+    ok: true,
+    config: {
+      port,
+      databaseUrl,
+      gradingApiKey,
+      defaultTerm,
+    },
+  };
+}
