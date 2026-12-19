@@ -1,0 +1,172 @@
+---METADATA---
+track: 7
+level: 4
+type: Build Logic
+topic: Operations
+title: Token Bucket Rate Limiter for SMS
+summary: Build a token bucket rate limiter for a clinic SMS service that allows short bursts up to a cap and refills tokens steadily over elapsed time.
+editableLanguage: typescript
+editableFiles: src/solution.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A dental clinic app sends SMS appointment reminders to patients. The SMS provider allows short bursts of messages, then blocks the clinic if too many go out at once.
+- Without a rate limiter, a morning batch of 500 reminders hits the provider in one second and fails for every patient.
+- token bucket = a counter of available send permits that refills at a steady rate up to a maximum cap.
+- burst = many requests arriving at the same moment.
+- refill rate = how many new tokens are added each second.
+
+GOAL:
+- Write TokenBucket.consume. It answers one question: does the clinic have enough tokens right now to send this batch of messages?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: consume always returns allowed: true and never refills or deducts tokens, so bursts are never blocked.
+- Expected: consume adds tokens for the elapsed seconds up to maxCapacity, deducts tokensRequested when enough tokens exist, and returns whether the request is allowed plus the floored remaining tokens.
+
+LEARN FIRST:
+- Clamping with Math.min = keeping a growing number at or below a ceiling so a counter never overflows.
+    const cap = 10;
+    const current = 7;
+    const added = 6;
+    const next = Math.min(cap, current + added);
+    console.log(next); // prints: 10
+- Fractional state vs floored display = keep exact decimals internally when refilling, and only round down with Math.floor when reporting whole tokens.
+    let stamps = 1.5;
+    stamps += 0.5;
+    console.log(Math.floor(1.5), Math.floor(stamps)); // prints: 1 2
+
+BUSINESS LOGIC:
+- Start with the bucket full at maxCapacity so a quiet clinic can send an immediate morning burst.
+- On each consume call, check how many seconds passed since lastRefillSec and add tokens at refillRatePerSec per second.
+- Never let tokens exceed maxCapacity. Idle time overnight must not build up an unlimited burst.
+- Keep fractional tokens internally, and round down to whole tokens in remainingTokens. Slow refill rates like 0.5 tokens per second would otherwise lose progress between calls.
+- If nowSec is less than or equal to lastRefillSec, do not refill and do not move lastRefillSec backward. Clock skew (two servers disagreeing on the time) must not subtract tokens.
+- If tokensRequested is 0 or negative, reject it and return allowed: false without changing tokens.
+- Only deduct tokens when tokens >= tokensRequested. Rejected requests must not drain the bucket.
+
+WHERE TO WORK:
+- Edit: src/solution.ts, method consume on class TokenBucket (and any private helper you add).
+- Reference: src/types.ts defines RateLimitResult. Do not change it.
+
+HOW TO APPROACH THIS:
+1. First handle time: only refill when nowSec moves forward past lastRefillSec.
+2. Add the earned tokens and clamp the total to maxCapacity, then update lastRefillSec.
+3. Guard against non-positive tokensRequested before checking capacity.
+4. Check if enough tokens are available; deduct only when allowed, and floor remainingTokens in the result.
+
+EDGE CASES TO WATCH:
+- Burst within capacity -> allowed: true, remainingTokens decreases.
+- Request larger than remaining tokens -> allowed: false, remainingTokens unchanged.
+- Elapsed time refills tokens -> 0 left, 2 seconds at 2/sec -> 4 tokens available.
+- Long idle time -> tokens cap at maxCapacity, never higher.
+- Time moving backward (nowSec < lastRefillSec) -> no refill, no negative tokens.
+
+FINISH CHECKLIST:
+- TokenBucket.consume(tokensRequested, nowSec) refills, caps, and deducts tokens accurately (tests 1 to 5).
+- Clock skew and non-positive requests are handled safely (test 5).
+
+HINTS:
+- Hint 1: Keep a private refill helper so consume stays short and easy to read.
+- Hint 2: Check whether time actually moved forward before adding tokens or updating lastRefillSec, so an out-of-order timestamp cannot rewind the clock.
+- Hint 3: The order in consume is: refill for nowSec, reject non-positive requests, then compare tokens against the request and return the floored count.
+
+---FILE: src/types.ts (readonly)---
+export interface RateLimitResult {
+  allowed: boolean;
+  remainingTokens: number;
+}
+
+---FILE: src/solution.ts---
+import { RateLimitResult } from './types';
+
+export class TokenBucket {
+  private tokens: number;
+  private lastRefillSec: number;
+
+  constructor(
+    public readonly maxCapacity: number,
+    public readonly refillRatePerSec: number,
+    initialTimeSec: number
+  ) {
+    this.tokens = maxCapacity;
+    this.lastRefillSec = initialTimeSec;
+  }
+
+  consume(tokensRequested: number, nowSec: number): RateLimitResult {
+    // TODO: Refill based on elapsed time, check capacity, and deduct tokens
+    return { allowed: true, remainingTokens: this.tokens };
+  }
+}
+
+---TESTS---
+Input: const b = new TokenBucket(10, 2, 0); b.consume(5, 0)
+Expected: { "allowed": true, "remainingTokens": 5 }
+Description: Consuming tokens within capacity succeeds and decrements count
+
+Input: const b = new TokenBucket(10, 2, 0); b.consume(8, 0); b.consume(5, 0)
+Expected: { "allowed": false, "remainingTokens": 2 }
+Description: Consuming more tokens than remaining capacity is rejected without draining tokens
+
+Input: const b = new TokenBucket(10, 2, 0); b.consume(10, 0); b.consume(3, 2)
+Expected: { "allowed": true, "remainingTokens": 1 }
+Description: Tokens refill over elapsed time (4 refilled after 2 seconds)
+
+Input: const b = new TokenBucket(10, 2, 0); b.consume(10, 0); b.consume(1, 100)
+Expected: { "allowed": true, "remainingTokens": 9 }
+Description: Idle refill is capped at maxCapacity rather than growing without bound
+
+Input: const b = new TokenBucket(10, 0.5, 10); [b.consume(10, 10), b.consume(1, 11), b.consume(1, 12), b.consume(1, 5), b.consume(0, 12)]
+Expected: [{ "allowed": true, "remainingTokens": 0 }, { "allowed": false, "remainingTokens": 0 }, { "allowed": true, "remainingTokens": 0 }, { "allowed": false, "remainingTokens": 0 }, { "allowed": false, "remainingTokens": 0 }]
+Description: Fractional refill progress is kept across calls, backward timestamps do not refill or drain, and zero requests are rejected
+
+---REFERENCE---
+import { RateLimitResult } from './types';
+
+export class TokenBucket {
+  private tokens: number;
+  private lastRefillSec: number;
+
+  constructor(
+    public readonly maxCapacity: number,
+    public readonly refillRatePerSec: number,
+    initialTimeSec: number
+  ) {
+    this.tokens = maxCapacity;
+    this.lastRefillSec = initialTimeSec;
+  }
+
+  private refill(nowSec: number): void {
+    if (nowSec <= this.lastRefillSec) return;
+    const elapsed = nowSec - this.lastRefillSec;
+    const added = elapsed * this.refillRatePerSec;
+    this.tokens = Math.min(this.maxCapacity, this.tokens + added);
+    this.lastRefillSec = nowSec;
+  }
+
+  consume(tokensRequested: number, nowSec: number): RateLimitResult {
+    this.refill(nowSec);
+
+    if (tokensRequested <= 0) {
+      return {
+        allowed: false,
+        remainingTokens: Math.floor(this.tokens),
+      };
+    }
+
+    if (this.tokens >= tokensRequested) {
+      this.tokens -= tokensRequested;
+      return {
+        allowed: true,
+        remainingTokens: Math.floor(this.tokens),
+      };
+    }
+
+    return {
+      allowed: false,
+      remainingTokens: Math.floor(this.tokens),
+    };
+  }
+}
