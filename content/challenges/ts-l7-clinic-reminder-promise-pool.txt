@@ -1,0 +1,253 @@
+---METADATA---
+track: 8
+level: 7
+type: Build Logic
+topic: Background Jobs
+title: Send Clinic Reminders with a Promise Pool
+summary: A clinic sends SMS reminders for tomorrow's appointments, but the SMS company allows only a few messages at the same time. Build a pool that never goes over that limit, keeps results in order, and lets one bad phone number fail alone.
+editableLanguage: typescript
+editableFiles: src/pool.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- Every evening a clinic booking app sends an SMS reminder for each appointment tomorrow. On a busy day that is 300 messages.
+- The SMS company accepts at most 5 messages at the same time. If we send more, it answers "too many requests" and can block the clinic's account for an hour.
+- Today the job starts all 300 sends at once. Most are rejected, and one bad phone number stops the whole job. Patients miss their visits, and the clinic loses the time slot.
+- concurrency limit = the most tasks that may be running at the same moment.
+- task = a function that starts one piece of async work when you call it, and returns its promise.
+- promise pool = a helper that runs a list of tasks. It keeps at most "limit" of them running at a time.
+- outcome = the result of one task: { ok: true, value } or { ok: false, error }.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Build safeLimit, runOne, runPool and sendReminders in src/pool.ts.
+- The question they answer: how do we send every reminder fast, without breaking the SMS company's limit?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: runPool starts every task at once, and one failed task rejects the whole batch. sendReminders sends nothing.
+- Expected: never more than limit tasks run at the same time. When one ends, the next one starts right away.
+- Expected: outcomes come back in the same order as the tasks. A failed task gives { ok: false } for that one item, and the others still run.
+
+LEARN FIRST:
+- A promise starts its work the moment you create it, not when you await it. To start work later, keep a function that creates the promise.
+    const log: string[] = [];
+    function bake(name: string): Promise<string> {
+      log.push("start " + name);
+      return Promise.resolve(name + " done");
+    }
+    const started = [bake("bread"), bake("cake")];
+    console.log(log.join(", ")); // prints: start bread, start cake
+    const later = [() => bake("pie"), () => bake("tart")];
+    console.log(log.length); // prints: 2
+    later[0]();
+    console.log(log.join(", ")); // prints: start bread, start cake, start pie
+
+BUSINESS LOGIC:
+- Never run more than limit tasks at the same time. The SMS company counts open requests, and going over gets the clinic blocked.
+- When a task ends, start the next waiting task at once. Waiting for a whole group of 5 to finish lets one slow message hold up 4 free places.
+- Outcome number i belongs to task number i, even if task i ends last. The report must say which patient got which result.
+- A task can fail by rejecting or by throwing before it returns a promise. Both become { ok: false, error } with the error message. One wrong number must not stop 299 good reminders.
+- A failed task frees its place like a good one does. Otherwise a few bad numbers would shrink the pool until nothing runs.
+- A limit like 0, -2, 2.5, NaN or Infinity is a config mistake. Use 1 instead. Slow sending is safe, too many at once is not.
+- sendReminders lists sent appointment ids and failed ones with their error. The front desk calls the failed patients by hand.
+
+TARGET BOUNDARY:
+- Edit: src/pool.ts, functions safeLimit, runOne, runPool and sendReminders.
+- Reference: src/types.ts has Task, Outcome, Appointment, SendReport and errorText. It also has FakeSms, a fake SMS company that counts running sends, and appointments, which builds test data. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- The number of running tasks is never above the limit, at any moment.
+- runPool always resolves. It never rejects, and it never waits forever.
+- The outcomes list has exactly one entry per task, in task order.
+- Each task is started exactly once.
+
+HOW TO APPROACH THIS:
+1. Start with runOne. Make it a safe wrapper: whatever the task does, you get an outcome back.
+2. Picture a bank with 2 open counters and a line of customers. When one counter is free, who walks up next?
+3. Ask: how many counters do you need, and how do you know the whole line is done?
+4. Last, write sendReminders. Check that no send starts before the pool asks for it.
+
+EDGE CASES & CONSTRAINTS:
+- 5 appointments, limit 2 -> all sent, at most 2 sends running at once.
+- a1 is very slow, limit 2 -> a2, a3 and a4 finish first. The outcomes are still in order a1, a2, a3, a4.
+- a1 and a2 have bad numbers, limit 2 -> a3, a4 and a5 are still sent.
+- A task that throws right away -> { ok: false, error: "no phone" }, and the next task still runs.
+- limit 1 -> one at a time. limit 3 with 3 tasks -> 3 at once.
+- safeLimit of 0, -2, 2.5, NaN or Infinity -> 1. runPool([], 3) -> [].
+
+FINISH CHECKLIST:
+- safeLimit(limit) returns the limit, or 1 if the limit is not a whole number of 1 or more (test 6).
+- runOne(task) returns an outcome and never rejects (tests 3 and 4).
+- runPool(tasks, limit) returns outcomes in task order, with at most limit tasks running (tests 1 to 6).
+- sendReminders(list, send, limit) returns { sent, failed }. No send starts before the pool asks for it (tests 1 and 3).
+
+HINTS:
+- Hint 1: Look at what sendReminders hands to runPool. If it holds promises, every SMS has already started.
+- Hint 2: Make a few async loops. They share one "next task number" counter, which is safe because JavaScript runs one piece of code at a time. Each loop writes its outcome at that task number.
+- Hint 3: The shape is: clean the limit first. Start one loop per allowed place, but never more loops than tasks. Wait for all loops with Promise.all. Then return the outcomes.
+
+---FILE: src/types.ts (readonly)---
+export type Task<T> = () => Promise<T>;
+
+export type Outcome<T> = { ok: true; value: T } | { ok: false; error: string };
+
+export interface Appointment {
+  id: string;
+  phone: string;
+}
+
+export interface SendReport {
+  sent: string[];
+  failed: { id: string; error: string }[];
+}
+
+// errorText turns anything that was thrown into a readable message.
+export function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+// Test helpers.
+
+// FakeSms pretends to be the SMS company. It counts how many sends run at the same time.
+// slow: id -> how many turns the send takes (default 1). broken: id -> error message.
+export class FakeSms {
+  running = 0;
+  maxRunning = 0;
+  started: string[] = [];
+  ended: string[] = [];
+
+  constructor(
+    private readonly slow: Record<string, number> = {},
+    private readonly broken: Record<string, string> = {},
+  ) {}
+
+  async send(a: Appointment): Promise<string> {
+    this.running++;
+    this.maxRunning = Math.max(this.maxRunning, this.running);
+    this.started.push(a.id);
+    try {
+      const turns = this.slow[a.id] ?? 1;
+      for (let i = 0; i < turns; i++) await Promise.resolve(); // fake network time, no timers
+      const problem = this.broken[a.id];
+      if (problem) throw new Error(problem);
+      return "msg_" + a.id;
+    } finally {
+      this.running--;
+      this.ended.push(a.id);
+    }
+  }
+}
+
+// appointments("a1", "a2") -> [{ id: "a1", phone: "+10000000001" }, { id: "a2", phone: "+10000000002" }]
+export function appointments(...ids: string[]): Appointment[] {
+  return ids.map((id, i) => ({ id, phone: "+1000000000" + (i + 1) }));
+}
+
+---FILE: src/pool.ts---
+import { errorText } from "./types";
+import type { Appointment, Outcome, SendReport, Task } from "./types";
+
+// safeLimit turns a limit from the config into one we can use.
+export function safeLimit(limit: number): number {
+  // TODO: a limit that is not a whole number of 1 or more is a config mistake.
+  return limit;
+}
+
+// runOne runs one task and turns any failure into an outcome.
+export async function runOne<T>(task: Task<T>): Promise<Outcome<T>> {
+  // TODO: a task can reject or throw. Both must become { ok: false, error }.
+  return { ok: true, value: await task() };
+}
+
+// runPool runs every task, with at most limit tasks running at the same time.
+export async function runPool<T>(tasks: Task<T>[], limit: number): Promise<Outcome<T>[]> {
+  // TODO: respect the limit. Start the next task as soon as one ends.
+  return Promise.all(tasks.map((task) => runOne(task)));
+}
+
+// sendReminders sends one SMS per appointment through the pool and reports the results.
+export async function sendReminders(
+  list: Appointment[],
+  send: (a: Appointment) => Promise<string>,
+  limit: number,
+): Promise<SendReport> {
+  // TODO: send through runPool, then sort the outcomes into sent and failed.
+  return { sent: [], failed: [] };
+}
+
+---TESTS---
+Input: (async () => { const sms = new FakeSms(); const report = await sendReminders(appointments("a1", "a2", "a3", "a4", "a5"), (a) => sms.send(a), 2); return [report, sms.maxRunning, sms.started] })()
+Expected: [{ "sent": ["a1", "a2", "a3", "a4", "a5"], "failed": [] }, 2, ["a1", "a2", "a3", "a4", "a5"]]
+Description: Five reminders are all sent, with never more than 2 sends running at once
+
+Input: (async () => { const sms = new FakeSms({ a1: 50 }); const out = await runPool(appointments("a1", "a2", "a3", "a4").map((a) => () => sms.send(a)), 2); return [out, sms.maxRunning, sms.ended] })()
+Expected: [[{ "ok": true, "value": "msg_a1" }, { "ok": true, "value": "msg_a2" }, { "ok": true, "value": "msg_a3" }, { "ok": true, "value": "msg_a4" }], 2, ["a2", "a3", "a4", "a1"]]
+Description: A slow first task finishes last, the free place is reused at once, and outcomes keep task order
+
+Input: (async () => { const sms = new FakeSms({}, { a1: "invalid phone", a2: "number blocked" }); const report = await sendReminders(appointments("a1", "a2", "a3", "a4", "a5"), (a) => sms.send(a), 2); return [report, sms.maxRunning] })()
+Expected: [{ "sent": ["a3", "a4", "a5"], "failed": [{ "id": "a1", "error": "invalid phone" }, { "id": "a2", "error": "number blocked" }] }, 2]
+Description: The trap: failed sends free their place, so the good reminders after them still go out
+
+Input: runPool([() => { throw new Error("no phone") }, () => Promise.resolve("ok")], 1)
+Expected: [{ "ok": false, "error": "no phone" }, { "ok": true, "value": "ok" }]
+Description: A task that throws before it returns a promise becomes a failed outcome and the next task still runs
+
+Input: (async () => { const one = new FakeSms(); await runPool(appointments("a1", "a2", "a3").map((a) => () => one.send(a)), 1); const three = new FakeSms(); await runPool(appointments("a1", "a2", "a3").map((a) => () => three.send(a)), 3); return [one.maxRunning, one.ended, three.maxRunning] })()
+Expected: [1, ["a1", "a2", "a3"], 3]
+Description: Limit 1 runs one task at a time in order, and a limit equal to the task count runs them all at once
+
+Input: (async () => [[0, -2, 2.5, NaN, Infinity].map((n) => safeLimit(n)), safeLimit(4), await runPool([], 3)])()
+Expected: [[1, 1, 1, 1, 1], 4, []]
+Description: Broken limits fall back to 1, a good limit is kept, and an empty task list gives an empty result
+
+---REFERENCE---
+import { errorText } from "./types";
+import type { Appointment, Outcome, SendReport, Task } from "./types";
+
+// safeLimit turns a limit from the config into one we can use.
+export function safeLimit(limit: number): number {
+  return Number.isInteger(limit) && limit >= 1 ? limit : 1;
+}
+
+// runOne runs one task and turns any failure into an outcome.
+export async function runOne<T>(task: Task<T>): Promise<Outcome<T>> {
+  try {
+    // task() is called inside try, so a task that throws at once is caught too.
+    return { ok: true, value: await task() };
+  } catch (err) {
+    return { ok: false, error: errorText(err) };
+  }
+}
+
+// runPool runs every task, with at most limit tasks running at the same time.
+export async function runPool<T>(tasks: Task<T>[], limit: number): Promise<Outcome<T>[]> {
+  const outcomes = new Array<Outcome<T>>(tasks.length);
+  let next = 0;
+  // Each loop takes the next task number as soon as its last task ends.
+  async function loop(): Promise<void> {
+    while (next < tasks.length) {
+      const i = next++;
+      outcomes[i] = await runOne(tasks[i]);
+    }
+  }
+  const loops = Math.min(safeLimit(limit), tasks.length);
+  await Promise.all(Array.from({ length: loops }, () => loop()));
+  return outcomes;
+}
+
+// sendReminders sends one SMS per appointment through the pool and reports the results.
+export async function sendReminders(
+  list: Appointment[],
+  send: (a: Appointment) => Promise<string>,
+  limit: number,
+): Promise<SendReport> {
+  const outcomes = await runPool(list.map((a) => () => send(a)), limit);
+  const report: SendReport = { sent: [], failed: [] };
+  outcomes.forEach((o, i) => {
+    if (o.ok) report.sent.push(list[i].id);
+    else report.failed.push({ id: list[i].id, error: o.error });
+  });
+  return report;
+}
