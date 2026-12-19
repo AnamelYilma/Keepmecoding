@@ -1,0 +1,367 @@
+---METADATA---
+track: 8
+level: 7
+type: Fix Bug
+topic: Testing
+title: Fix Bus Seat Double Booking Race
+summary: Two riders can book the same bus seat at once and overwrite each other's ticket. Fix the Go seat store with a mutex, a post-payment re-check, and an owner check on cancel.
+editableLanguage: go
+editableFiles: booking.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A bus ticket app lets riders pick a seat and pay with their card.
+- When two riders tap seat 1A at the same moment, both see it as free and both get charged. The second write overwrites the first, so two people show up at the bus with a ticket for 1A.
+- race condition = two tasks touch the same data at the same time, and the winner depends on who finishes last.
+- interleaving = the order in which steps from two tasks mix together while running at the same time.
+- check-then-act = reading a value ("is 1A free?"), doing slow work like a card charge, and writing ("1A is mine") without checking again.
+- mutex = a lock (`sync.Mutex`) that lets only one goroutine read or write the shared map at a time.
+- deadlock = two tasks each waiting for the other to let go, so both freeze forever.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix `booking.go` so `SeatStore` prevents double bookings during `Reserve` and only lets the seat holder cancel.
+- The question `Reserve` answers: after payment succeeds, is this seat still free so this rider can claim it?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: `Reserve` checks the seat, runs `charge`, and writes the seat without locking `s.mu` or checking again after `charge`. Two concurrent riders both get `nil`, and `Booked` counts 2 for 1 seat.
+- Current: `Cancel` only checks if the seat is non-empty, so another rider can cancel someone else's seat.
+- Expected: only one rider can hold a seat. If another rider takes the seat while `charge` is running, `Reserve` returns `ErrSeatTaken` and increments `Rejected`.
+- Expected: `Reserve` unlocks `s.mu` before calling `charge` so concurrent requests never deadlock, and `Cancel` returns `ErrNotOwner` when a different rider tries to cancel.
+
+LEARN FIRST:
+- Lock, unlock, re-check = release a mutex before slow external work, then lock again and re-check the shared state before writing.
+    package main
+
+    import (
+    	"fmt"
+    	"sync"
+    )
+
+    type Locker struct {
+    	mu    sync.Mutex
+    	owner string
+    }
+
+    func (l *Locker) Claim(name string, slowCheck func()) bool {
+    	l.mu.Lock()
+    	if l.owner != "" {
+    		l.mu.Unlock()
+    		return false
+    	}
+    	l.mu.Unlock()
+
+    	if slowCheck != nil {
+    		slowCheck()
+    	}
+
+    	l.mu.Lock()
+    	defer l.mu.Unlock()
+    	if l.owner != "" {
+    		return false
+    	}
+    	l.owner = name
+    	return true
+    }
+
+    func main() {
+    	l := &Locker{}
+    	var second bool
+    	first := l.Claim("A", func() {
+    		second = l.Claim("B", nil)
+    	})
+    	fmt.Println(first, second, l.owner)
+    }
+    // prints: false true B
+
+BUSINESS LOGIC:
+- Reject empty `passengerID` or `seatID` with `ErrInvalidInput` before counting an attempt or calling `charge`. Bad input should never charge a card.
+- If `seatID` is not on the bus, return `ErrSeatNotFound`. Riders must not invent seat numbers.
+- Lock `s.mu` to check if the seat is free before calling `charge`, so an already taken seat fails fast without charging the rider.
+- Unlock `s.mu` before calling `charge`. Holding a lock across a slow call or test hook stalls other riders or causes a deadlock.
+- After `charge` succeeds, lock `s.mu` again and re-check that the seat is still empty before writing. Another rider may have bought it while `charge` ran.
+- Only the passenger holding a seat may cancel it. Otherwise `Cancel` returns `ErrNotOwner` so one rider cannot delete another rider's ticket.
+- Counters (`Attempts`, `Booked`, `Rejected`) already use `atomic.Int64` (`atomic` = an unbreakable update that cannot be split by another goroutine) so `Stats` reads them safely.
+
+TARGET BOUNDARY:
+- Edit: `booking.go`, methods `Reserve` and `Cancel` on `SeatStore`. `Holder` and `Stats` are already thread-safe.
+- Reference: `types.go` defines `ChargeFunc`, `BookingStats`, and sentinel errors (`ErrInvalidInput`, `ErrSeatNotFound`, `ErrSeatTaken`, `ErrNotOwner`). Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- A seat is held by at most one passenger at any time. Two `Reserve` calls for the same seat can never both return `nil`.
+- `Booked` always equals the number of occupied seats on the bus.
+- `Reserve` never holds `s.mu` while `charge` runs, so a `charge` call that triggers another `Reserve` never deadlocks.
+- Map reads and writes in `Reserve`, `Cancel`, and `Holder` always happen under `s.mu`.
+
+HOW TO APPROACH THIS:
+1. Trace `Reserve` when two callers both enter `charge` for seat 1A. Notice why a check before `charge` is not enough.
+2. Decide where `s.mu.Lock()` and `s.mu.Unlock()` belong so the map is protected while `charge` runs outside the lock.
+3. Add the post-`charge` check under the lock before writing `s.seats[seatID]`.
+4. Check `Cancel` to see why another passenger can cancel a booked seat, and tighten that condition.
+
+EDGE CASES & CONSTRAINTS:
+- Empty `passengerID` or `seatID` -> `ErrInvalidInput`, `Attempts` stays 0.
+- Unknown seat ID -> `ErrSeatNotFound`.
+- Seat free before `charge`, taken by another rider during `charge` -> `ErrSeatTaken`, `Rejected` increases by 1, faster rider keeps the seat. This is the main trap.
+- `charge` returns an error -> return that error, seat stays free, `Rejected` increases by 1.
+- `Cancel` by a different passenger -> `ErrNotOwner`, seat stays booked.
+- Concurrent `Reserve` via goroutine inside `charge` -> no deadlock, exactly one succeeds.
+
+FINISH CHECKLIST:
+- `Reserve(passengerID, seatID)` locks for the initial check, unlocks for `charge`, then locks to re-check and write (tests 1 to 4, 6).
+- `Cancel(passengerID, seatID)` checks that `passengerID` owns the seat before clearing it and decrementing `Booked` (tests 1, 5).
+- `Holder(seatID)` and `Stats()` report accurate state after concurrent bookings and cancellations (tests 1 to 6).
+
+HINTS:
+- Hint 1: Look at `Reserve` between reading the seat map and writing the passenger ID, and look at the ownership check inside `Cancel`.
+- Hint 2: You cannot hold `s.mu` across `s.charge` without risking a deadlock. Release the lock before `s.charge`, then lock again and re-check the map after `s.charge` returns.
+- Hint 3: In `Reserve`: validate input, lock to check seat existence and availability, unlock, run `charge`, then lock again to re-check and claim the seat. In `Cancel`: compare the current holder with the caller before clearing the seat.
+
+---FILE: types.go (readonly)---
+package main
+
+import "errors"
+
+var (
+	ErrInvalidInput = errors.New("passenger and seat are required")
+	ErrSeatNotFound = errors.New("seat not found")
+	ErrSeatTaken    = errors.New("seat already taken")
+	ErrNotOwner     = errors.New("seat held by another passenger")
+)
+
+// ChargeFunc simulates charging a rider before finalizing a seat reservation.
+type ChargeFunc func(passengerID, seatID string) error
+
+// BookingStats holds lock-free counters for booking activity.
+type BookingStats struct {
+	Attempts int64 `json:"attempts"`
+	Booked   int64 `json:"booked"`
+	Rejected int64 `json:"rejected"`
+}
+
+func errIs(err, target error) bool {
+	return errors.Is(err, target)
+}
+
+---FILE: booking.go---
+package main
+
+import (
+	"sync"
+	"sync/atomic"
+)
+
+// SeatStore manages bus seat reservations.
+type SeatStore struct {
+	mu       sync.Mutex
+	seats    map[string]string
+	charge   ChargeFunc
+	attempts atomic.Int64
+	booked   atomic.Int64
+	rejected atomic.Int64
+}
+
+// NewSeatStore creates a store with the given valid seat IDs.
+func NewSeatStore(seatIDs []string, charge ChargeFunc) *SeatStore {
+	seats := make(map[string]string, len(seatIDs))
+	for _, id := range seatIDs {
+		seats[id] = ""
+	}
+	return &SeatStore{
+		seats:  seats,
+		charge: charge,
+	}
+}
+
+// Reserve attempts to charge passengerID and assign them seatID.
+func (s *SeatStore) Reserve(passengerID, seatID string) error {
+	if passengerID == "" || seatID == "" {
+		return ErrInvalidInput
+	}
+	holder, ok := s.seats[seatID]
+	if !ok {
+		return ErrSeatNotFound
+	}
+	s.attempts.Add(1)
+	if holder != "" {
+		s.rejected.Add(1)
+		return ErrSeatTaken
+	}
+	if s.charge != nil {
+		if err := s.charge(passengerID, seatID); err != nil {
+			s.rejected.Add(1)
+			return err
+		}
+	}
+	s.seats[seatID] = passengerID
+	s.booked.Add(1)
+	return nil
+}
+
+// Cancel releases seatID if passengerID currently holds it.
+func (s *SeatStore) Cancel(passengerID, seatID string) error {
+	if passengerID == "" || seatID == "" {
+		return ErrInvalidInput
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	holder, ok := s.seats[seatID]
+	if !ok {
+		return ErrSeatNotFound
+	}
+	if holder == "" {
+		return ErrNotOwner
+	}
+	s.seats[seatID] = ""
+	s.booked.Add(-1)
+	return nil
+}
+
+// Holder returns the passenger ID holding seatID, or false if free or missing.
+func (s *SeatStore) Holder(seatID string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	holder := s.seats[seatID]
+	return holder, holder != ""
+}
+
+// Stats returns a snapshot of booking counters.
+func (s *SeatStore) Stats() BookingStats {
+	return BookingStats{
+		Attempts: s.attempts.Load(),
+		Booked:   s.booked.Load(),
+		Rejected: s.rejected.Load(),
+	}
+}
+
+---TESTS---
+Input: func() any { s := NewSeatStore([]string{"1A", "1B"}, nil); e1 := s.Reserve("alice", "1A"); h1, ok1 := s.Holder("1A"); e2 := s.Cancel("alice", "1A"); h2, ok2 := s.Holder("1A"); return []any{e1 == nil, h1, ok1, e2 == nil, h2, ok2, s.Stats()} }()
+Expected: [true, "alice", true, true, "", false, {"attempts": 1, "booked": 0, "rejected": 0}]
+Description: Happy path reserves a seat, reports the holder, cancels it, and updates counters
+
+Input: func() any { var s *SeatStore; var bobErr error; s = NewSeatStore([]string{"1A"}, func(p, seat string) error { if p == "alice" { bobErr = s.Reserve("bob", seat) }; return nil }); aliceErr := s.Reserve("alice", "1A"); holder, _ := s.Holder("1A"); return []any{bobErr == nil, errIs(aliceErr, ErrSeatTaken), holder, s.Stats()} }()
+Expected: [true, true, "bob", {"attempts": 2, "booked": 1, "rejected": 1}]
+Description: Trap: a concurrent booking during charge wins the seat and the slower caller gets ErrSeatTaken
+
+Input: func() any { var s *SeatStore; var bobErr error; s = NewSeatStore([]string{"2B"}, func(p, seat string) error { if p == "alice" { done := make(chan struct{}); go func() { bobErr = s.Reserve("bob", seat); close(done) }(); <-done }; return nil }); aliceErr := s.Reserve("alice", "2B"); holder, _ := s.Holder("2B"); return []any{bobErr == nil, errIs(aliceErr, ErrSeatTaken), holder, s.Stats().Booked} }()
+Expected: [true, true, "bob", 1]
+Description: Goroutine inside charge does not deadlock and only one passenger books the seat
+
+Input: func() any { s := NewSeatStore([]string{"1A"}, func(p, seat string) error { return ErrSeatTaken }); err := s.Reserve("alice", "1A"); _, ok := s.Holder("1A"); return []any{err != nil, ok, s.Stats()} }()
+Expected: [true, false, {"attempts": 1, "booked": 0, "rejected": 1}]
+Description: Failed payment leaves the seat free and increments rejected
+
+Input: func() any { s := NewSeatStore([]string{"1A"}, nil); _ = s.Reserve("alice", "1A"); eBob := s.Cancel("bob", "1A"); eMissing := s.Cancel("alice", "9Z"); h, _ := s.Holder("1A"); return []any{errIs(eBob, ErrNotOwner), errIs(eMissing, ErrSeatNotFound), h, s.Stats().Booked} }()
+Expected: [true, true, "alice", 1]
+Description: Another passenger cannot cancel Alice's seat and unknown seat returns ErrSeatNotFound
+
+Input: func() any { s := NewSeatStore([]string{"1A"}, nil); eEmpty := s.Reserve("", "1A"); eMissing := s.Reserve("alice", "9Z"); _ = s.Reserve("alice", "1A"); eTaken := s.Reserve("bob", "1A"); return []any{errIs(eEmpty, ErrInvalidInput), errIs(eMissing, ErrSeatNotFound), errIs(eTaken, ErrSeatTaken), s.Stats()} }()
+Expected: [true, true, true, {"attempts": 2, "booked": 1, "rejected": 1}]
+Description: Empty input and unknown seat fail without counting attempts, and a taken seat returns ErrSeatTaken
+
+---REFERENCE---
+package main
+
+import (
+	"sync"
+	"sync/atomic"
+)
+
+// SeatStore manages bus seat reservations.
+type SeatStore struct {
+	mu       sync.Mutex
+	seats    map[string]string
+	charge   ChargeFunc
+	attempts atomic.Int64
+	booked   atomic.Int64
+	rejected atomic.Int64
+}
+
+// NewSeatStore creates a store with the given valid seat IDs.
+func NewSeatStore(seatIDs []string, charge ChargeFunc) *SeatStore {
+	seats := make(map[string]string, len(seatIDs))
+	for _, id := range seatIDs {
+		seats[id] = ""
+	}
+	return &SeatStore{
+		seats:  seats,
+		charge: charge,
+	}
+}
+
+// Reserve attempts to charge passengerID and assign them seatID.
+func (s *SeatStore) Reserve(passengerID, seatID string) error {
+	if passengerID == "" || seatID == "" {
+		return ErrInvalidInput
+	}
+
+	s.mu.Lock()
+	holder, ok := s.seats[seatID]
+	if !ok {
+		s.mu.Unlock()
+		return ErrSeatNotFound
+	}
+	s.attempts.Add(1)
+	if holder != "" {
+		s.mu.Unlock()
+		s.rejected.Add(1)
+		return ErrSeatTaken
+	}
+	s.mu.Unlock()
+
+	if s.charge != nil {
+		if err := s.charge(passengerID, seatID); err != nil {
+			s.rejected.Add(1)
+			return err
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seats[seatID] != "" {
+		s.rejected.Add(1)
+		return ErrSeatTaken
+	}
+	s.seats[seatID] = passengerID
+	s.booked.Add(1)
+	return nil
+}
+
+// Cancel releases seatID if passengerID currently holds it.
+func (s *SeatStore) Cancel(passengerID, seatID string) error {
+	if passengerID == "" || seatID == "" {
+		return ErrInvalidInput
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	holder, ok := s.seats[seatID]
+	if !ok {
+		return ErrSeatNotFound
+	}
+	if holder != passengerID {
+		return ErrNotOwner
+	}
+	s.seats[seatID] = ""
+	s.booked.Add(-1)
+	return nil
+}
+
+// Holder returns the passenger ID holding seatID, or false if free or missing.
+func (s *SeatStore) Holder(seatID string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	holder := s.seats[seatID]
+	return holder, holder != ""
+}
+
+// Stats returns a snapshot of booking counters.
+func (s *SeatStore) Stats() BookingStats {
+	return BookingStats{
+		Attempts: s.attempts.Load(),
+		Booked:   s.booked.Load(),
+		Rejected: s.rejected.Load(),
+	}
+}
