@@ -1,0 +1,343 @@
+---METADATA---
+track: 6
+level: 6
+type: Fix Bug
+topic: Database
+title: Fix Transfer Rollback with an Undo Log
+summary: Some failed money transfers in a bank app leave balances wrong. Fix the code so a failed transfer, even one that crashes halfway, puts every balance back exactly.
+editableLanguage: go
+editableFiles: tx.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A bank app lets people send money to friends. The server takes money from the sender first, then adds it to the receiver.
+- If the second step fails, the first step must be undone. Right now some failed transfers still remove money. Customers see money vanish and call support.
+- transaction = a group of writes that all happen together, or not at all.
+- rollback = putting every value back the way it was before the transaction started.
+- undo log = a list the transaction keeps. For each write, it notes what was there before.
+- commit = the transaction finished well, so every write is kept.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix Tx and WithTx. The question: when the work fails in any way, is every balance exactly as before?
+- WithTx starts a transaction and runs a function. It commits on success and rolls back on any failure.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: a simple failure rolls back fine. But an account written twice comes back with the wrong balance.
+- Current: a new key stays after rollback. A panic skips the rollback. A finished transaction still accepts writes.
+- Expected: after WithTx returns, the store has all the writes (success) or none of them (error or panic). A finished transaction refuses new work with ErrTxDone.
+
+LEARN FIRST:
+- defer = "run this call when the function ends". It runs after a normal return and also during a panic.
+- panic = a crash that stops the function. Deferred calls still run while it climbs up to the callers.
+- Several defers run in reverse order. The last one added runs first. recover() inside a defer stops the panic.
+    package main
+
+    import "fmt"
+
+    func cook() {
+        defer fmt.Println("oven off")
+        fmt.Println("cooking")
+        panic("pan on fire")
+    }
+
+    func main() {
+        defer func() {
+            recover()
+            fmt.Println("kitchen safe")
+        }()
+        for i := 1; i <= 2; i++ {
+            defer fmt.Println("clean plate", i)
+        }
+        cook()
+    }
+    // prints: cooking
+    // prints: oven off
+    // prints: clean plate 2
+    // prints: clean plate 1
+    // prints: kitchen safe
+
+BUSINESS LOGIC:
+- Rollback must bring back the value from before the transaction, not a value from the middle. If ana was written twice, only the first saved value is the true old balance.
+- A key that did not exist before the transaction must not exist after a rollback. A leftover "fees" key with 0 looks like a real account to the nightly report.
+- A panic inside the work must also roll back. A bug in new fee code must never leave money half moved.
+- After Commit or Rollback, the transaction is finished. Set and Commit must return ErrTxDone.
+- Why: other code may keep the old tx by mistake. It must not change balances later.
+- Rollback after a successful Commit must change nothing. Then WithTx can always plan a rollback, with no risk of undoing good work.
+- Transfer in store.go already checks amounts and accounts. It takes money first and gives it second, so it depends on your rollback.
+
+TARGET BOUNDARY:
+- Edit: tx.go, the change and Tx structs, the methods Set, Commit and Rollback, and the function WithTx.
+- Reference: store.go has Store, Transfer, the error values like ErrTxDone, and small test helpers. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- When WithTx returns, the store holds all writes of the work, or none of them.
+- Money is never created or lost. The sum of all balances after a failed transfer equals the sum before it.
+- A finished transaction never touches the store again.
+- Rollback uses only the undo log. It never guesses an old value.
+
+HOW TO APPROACH THIS:
+1. Play test 3 on paper: write ana twice, then fail. Walk the undo log in the order the starter uses. Which old value is written last?
+2. Ask what the undo log must remember for a key that did not exist yet. A zero value and "no key" are not the same thing.
+3. List every way WithTx can end: an error, success, a panic. Which of them reach the rollback today?
+4. Add one piece of state that means "finished", and check it in every method that changes something.
+
+EDGE CASES & CONSTRAINTS:
+- Transfer 300 from ana (1000) to ben (0) -> ana 700, ben 300.
+- Transfer to "zed", an account that does not exist -> ErrAccountNotFound, ana still 1000.
+- Transfer amount 0 -> ErrBadAmount, nothing changes.
+- Set ana to 900, then to 800, then return an error -> ana is 1000 again. This is the main trap.
+- Set a new key "fees", then return an error -> "fees" does not exist.
+- panic inside the work -> balances unchanged, and the panic still reaches the caller.
+- Transfer exactly 1000 from ana -> ok, ana 0. Then 1001 back from ben -> ErrInsufficientFunds, nothing changes.
+- Set or Commit on a tx that already committed -> ErrTxDone, store unchanged.
+
+FINISH CHECKLIST:
+- Set(key, value) returns ErrTxDone when the tx is finished, and records the old value and whether the key existed (tests 3, 4, 6).
+- Commit() marks the tx finished and returns ErrTxDone if it was already finished (test 6).
+- Rollback() undoes the writes from newest to oldest, deletes keys that were new, and marks the tx finished (tests 2 to 5).
+- WithTx(s, fn) commits on success and rolls back on an error or a panic (tests 1 to 7).
+
+HINTS:
+- Hint 1: Start with Rollback. Write the undo log of test 3 on paper and follow the loop by hand.
+- Hint 2: defer runs even during a panic, and a "finished" flag makes a late Rollback harmless. Those two ideas together fix WithTx.
+- Hint 3: The order in WithTx is: begin, plan the rollback right away, run the work, then commit only if the work gave no error.
+
+---FILE: store.go (readonly)---
+package main
+
+import (
+	"errors"
+	"maps"
+)
+
+var (
+	ErrTxDone            = errors.New("transaction already finished")
+	ErrInsufficientFunds = errors.New("insufficient funds")
+	ErrAccountNotFound   = errors.New("account not found")
+	ErrBadAmount         = errors.New("amount must be more than 0")
+)
+
+// Store is the in-memory "database": account id -> balance in cents.
+type Store struct {
+	balances map[string]int64
+}
+
+// NewStore copies the start balances so the caller's map stays separate.
+func NewStore(start map[string]int64) *Store {
+	return &Store{balances: maps.Clone(start)}
+}
+
+// Balance returns the saved balance and whether the account exists.
+func (s *Store) Balance(id string) (int64, bool) {
+	cents, ok := s.balances[id]
+	return cents, ok
+}
+
+// Transfer moves cents from one account to another inside tx.
+// It takes the money first and gives it second, so a failure in the
+// middle leaves half the work done. Only a rollback can repair that.
+func Transfer(tx *Tx, from, to string, cents int64) error {
+	if cents <= 0 {
+		return ErrBadAmount
+	}
+	fromBal, ok := tx.Get(from)
+	if !ok {
+		return ErrAccountNotFound
+	}
+	if fromBal < cents {
+		return ErrInsufficientFunds
+	}
+	if err := tx.Set(from, fromBal-cents); err != nil {
+		return err
+	}
+	toBal, ok := tx.Get(to)
+	if !ok {
+		return ErrAccountNotFound
+	}
+	return tx.Set(to, toBal+cents)
+}
+
+// Test helpers.
+
+func newBank() *Store {
+	return NewStore(map[string]int64{"ana": 1000, "ben": 0})
+}
+
+func balances(s *Store) map[string]int64 {
+	return maps.Clone(s.balances)
+}
+
+func errIs(err, target error) bool {
+	return errors.Is(err, target)
+}
+
+---FILE: tx.go---
+package main
+
+// change is one entry in the undo log: what a key held before tx wrote it.
+type change struct {
+	key string
+	old int64
+}
+
+// Tx is one unit of work. It writes straight into the store and keeps an
+// undo log, so it can put every old value back if the work fails.
+type Tx struct {
+	store *Store
+	undo  []change
+}
+
+// Begin starts a new transaction on s.
+func (s *Store) Begin() *Tx {
+	return &Tx{store: s}
+}
+
+// Get reads the current value, including writes made earlier in this tx.
+func (tx *Tx) Get(key string) (int64, bool) {
+	return tx.store.Balance(key)
+}
+
+// Set writes value and remembers the old one in the undo log.
+func (tx *Tx) Set(key string, value int64) error {
+	old := tx.store.balances[key]
+	tx.undo = append(tx.undo, change{key: key, old: old})
+	tx.store.balances[key] = value
+	return nil
+}
+
+// Commit keeps every write.
+func (tx *Tx) Commit() error {
+	tx.undo = nil
+	return nil
+}
+
+// Rollback puts every old value back.
+func (tx *Tx) Rollback() error {
+	for _, c := range tx.undo {
+		tx.store.balances[c.key] = c.old
+	}
+	tx.undo = nil
+	return nil
+}
+
+// WithTx runs fn inside a transaction. It commits if fn succeeds and
+// rolls back if fn fails.
+func WithTx(s *Store, fn func(tx *Tx) error) error {
+	tx := s.Begin()
+	if err := fn(tx); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+---TESTS---
+Input: func() any { s := newBank(); err := WithTx(s, func(tx *Tx) error { return Transfer(tx, "ana", "ben", 300) }); return []any{balances(s), err == nil} }()
+Expected: [{"ana": 700, "ben": 300}, true]
+Description: A good transfer commits both writes
+
+Input: func() any { s := newBank(); e1 := WithTx(s, func(tx *Tx) error { return Transfer(tx, "ana", "zed", 300) }); e2 := WithTx(s, func(tx *Tx) error { return Transfer(tx, "ana", "ben", 0) }); return []any{errIs(e1, ErrAccountNotFound), errIs(e2, ErrBadAmount), balances(s)} }()
+Expected: [true, true, {"ana": 1000, "ben": 0}]
+Description: A transfer to a missing account gives back the money already taken, and amount 0 is rejected
+
+Input: func() any { s := newBank(); err := WithTx(s, func(tx *Tx) error { _ = tx.Set("ana", 900); _ = tx.Set("ana", 800); return ErrInsufficientFunds }); return []any{errIs(err, ErrInsufficientFunds), balances(s)} }()
+Expected: [true, {"ana": 1000, "ben": 0}]
+Description: The trap: a key written twice rolls back to its value from before the transaction
+
+Input: func() any { s := newBank(); _ = WithTx(s, func(tx *Tx) error { _ = tx.Set("fees", 25); return ErrInsufficientFunds }); return balances(s) }()
+Expected: {"ana": 1000, "ben": 0}
+Description: A key that did not exist before the transaction is removed by the rollback
+
+Input: func() any { s := newBank(); caught := false; func() { defer func() { caught = recover() != nil }(); _ = WithTx(s, func(tx *Tx) error { _ = tx.Set("ana", 0); panic("bug in fee code") }) }(); return []any{caught, balances(s)} }()
+Expected: [true, {"ana": 1000, "ben": 0}]
+Description: A panic inside the work still rolls back, and the panic still reaches the caller
+
+Input: func() any { s := newBank(); var leaked *Tx; err := WithTx(s, func(tx *Tx) error { leaked = tx; return tx.Set("ben", 50) }); return []any{err == nil, errIs(leaked.Set("ben", 999), ErrTxDone), errIs(leaked.Commit(), ErrTxDone), balances(s)} }()
+Expected: [true, true, true, {"ana": 1000, "ben": 50}]
+Description: A committed transaction refuses later writes and a second commit
+
+Input: func() any { s := newBank(); e1 := WithTx(s, func(tx *Tx) error { return Transfer(tx, "ana", "ben", 1000) }); e2 := WithTx(s, func(tx *Tx) error { return Transfer(tx, "ben", "ana", 1001) }); return []any{e1 == nil, errIs(e2, ErrInsufficientFunds), balances(s)} }()
+Expected: [true, true, {"ana": 0, "ben": 1000}]
+Description: Exact boundary: the full balance can move, one cent more is refused and nothing changes
+
+---REFERENCE---
+package main
+
+// change is one entry in the undo log: what a key held before tx wrote it.
+type change struct {
+	key     string
+	old     int64
+	existed bool
+}
+
+// Tx is one unit of work. It writes straight into the store and keeps an
+// undo log, so it can put every old value back if the work fails.
+type Tx struct {
+	store *Store
+	undo  []change
+	done  bool
+}
+
+// Begin starts a new transaction on s.
+func (s *Store) Begin() *Tx {
+	return &Tx{store: s}
+}
+
+// Get reads the current value, including writes made earlier in this tx.
+func (tx *Tx) Get(key string) (int64, bool) {
+	return tx.store.Balance(key)
+}
+
+// Set writes value and remembers the old one in the undo log.
+func (tx *Tx) Set(key string, value int64) error {
+	if tx.done {
+		return ErrTxDone
+	}
+	old, existed := tx.store.balances[key]
+	tx.undo = append(tx.undo, change{key: key, old: old, existed: existed})
+	tx.store.balances[key] = value
+	return nil
+}
+
+// Commit keeps every write.
+func (tx *Tx) Commit() error {
+	if tx.done {
+		return ErrTxDone
+	}
+	tx.done = true
+	tx.undo = nil
+	return nil
+}
+
+// Rollback puts every old value back, newest write first, so a key
+// written twice ends with its value from before the transaction.
+func (tx *Tx) Rollback() error {
+	if tx.done {
+		return ErrTxDone
+	}
+	tx.done = true
+	for i := len(tx.undo) - 1; i >= 0; i-- {
+		c := tx.undo[i]
+		if c.existed {
+			tx.store.balances[c.key] = c.old
+		} else {
+			delete(tx.store.balances, c.key)
+		}
+	}
+	tx.undo = nil
+	return nil
+}
+
+// WithTx runs fn inside a transaction. It commits if fn succeeds and
+// rolls back if fn fails or panics.
+func WithTx(s *Store, fn func(tx *Tx) error) error {
+	tx := s.Begin()
+	defer tx.Rollback() // does nothing after a successful Commit
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
