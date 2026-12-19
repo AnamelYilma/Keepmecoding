@@ -1,0 +1,268 @@
+---METADATA---
+track: 5
+level: 4
+type: Refactor
+topic: Testing
+title: Refactor Appointment Reminders for Testing
+summary: A clinic reminder function calls a real SMS gateway and the live clock directly, so tests cannot run without sending real texts. Inject a small interface and a clock function so tests can use a fake.
+editableLanguage: go
+editableFiles: reminder.go
+
+---TASK---
+ACTION:
+REFACTOR
+
+REAL-LIFE STORY:
+- A clinic app sends an SMS reminder to each patient before their visit.
+- Today the reminder code calls the real SMS company and the server clock directly. Every time someone runs tests, the code tries to send a real text and fails because the test network is off.
+- The clinic also has a quiet-hours rule so patients are not woken up at night. You cannot test that rule if the code always reads the real clock.
+- refactor = change how the code is wired without changing what it does. Same rules, same results, easier to test.
+- dependency injection = pass outside tools (like an SMS sender or a clock) into your function or struct instead of hard-coding them inside.
+- clock = a function that returns the current time, so tests can pretend it is night or day.
+- fake = a tiny test struct that acts like the real SMS gateway, but just saves messages in a slice instead of sending them.
+
+GOAL:
+- Refactor ReminderService in reminder.go so NewReminderService(sender Sender, now func() time.Time) stores the injected Sender and clock function, and SendReminder uses them instead of realSMSClient and realClock.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: NewReminderService ignores the sender and clock passed to it. SendReminder calls realSMSClient and realClock directly, so tests fail with "network disabled in tests".
+- Expected: NewReminderService stores the injected sender and clock (falling back to realSMSClient and realClock if either is nil). SendReminder uses those fields, keeps the exact same rules, and can be tested with a fake.
+
+LEARN FIRST:
+- interface = a list of method signatures that a type must have, so any real or fake type with those methods can be passed in.
+- Accept interfaces, return structs = a Go rule of thumb. A constructor takes a small interface so callers can pass a real client or a fake, and returns a concrete struct pointer.
+- Small interface = an interface with just 1 or 2 methods, defined in the file that uses it rather than in the external library.
+    package main
+
+    import "fmt"
+
+    type Notifier interface {
+    	Notify(msg string)
+    }
+
+    type AlertBox struct {
+    	notifier Notifier
+    }
+
+    func NewAlertBox(n Notifier) *AlertBox {
+    	return &AlertBox{notifier: n}
+    }
+
+    type PrintNotifier struct{}
+
+    func (PrintNotifier) Notify(msg string) {
+    	fmt.Println("sent:", msg)
+    }
+
+    func main() {
+    	box := NewAlertBox(PrintNotifier{})
+    	box.notifier.Notify("door open")
+    }
+    // prints: sent: door open
+
+BUSINESS LOGIC:
+- If the patient has no phone number, do not send an SMS. Return Sent: false with Reason "missing_phone".
+- Never send an SMS during quiet hours, from 22:00 through 06:59 UTC. Patients should not be woken up at night. Return Sent: false with Reason "quiet_hours".
+- If the appointment time is not after the current time, do not send an SMS. Sending a reminder after the visit has started confuses the patient. Return Sent: false with Reason "already_started".
+- Otherwise, send "Reminder for <PatientName>: appointment at <HH:MM>" in UTC, and return Sent: true with Reason "sent".
+- If the sender returns an error, return a zero ReminderResult and that error so the caller knows delivery failed.
+
+WHERE TO WORK:
+- Edit: reminder.go, struct ReminderService, function NewReminderService, and method SendReminder.
+- Reference: types.go has Appointment, ReminderResult, realSMSClient, realClock, and the test helpers. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Check what ReminderService needs to remember between NewReminderService and SendReminder.
+2. Add fields for the SMS sender interface and the clock function to ReminderService.
+3. In NewReminderService, save the passed-in values, and fall back to the real defaults when a caller passes nil.
+4. In SendReminder, swap every direct call to the real client or real clock for the fields on the service, keeping every rule identical.
+
+EDGE CASES TO WATCH:
+- Empty Phone -> Sent false, Reason "missing_phone", 0 messages recorded by the fake.
+- Current time at 22:00 UTC -> quiet hours, Sent false, Reason "quiet_hours", 0 messages recorded.
+- Current time at 07:00 UTC -> daytime, SMS is sent if appointment is later.
+- Appointment StartsAt equal to current time -> not after, Sent false, Reason "already_started".
+- Sender returns an error -> SendReminder returns that error and Sent false.
+
+FINISH CHECKLIST:
+- NewReminderService(sender, now) stores sender and now, with nil fallbacks to realSMSClient and realClock.
+- SendReminder(appt) uses s.sender and s.now and passes all 4 tests (happy path, quiet hours, missing/past guards, and error return).
+
+HINTS:
+- Hint 1: Look at ReminderService in reminder.go. Right now it is an empty struct, so NewReminderService has nowhere to save sender and now.
+- Hint 2: Give ReminderService two unexported fields to hold the Sender and the clock function. Handle nil inputs in NewReminderService.
+- Hint 3: First add the fields to ReminderService. Next fill them in NewReminderService with nil checks. Finally update the two lines in SendReminder that call realClock and realSMSClient.
+
+---FILE: types.go (readonly)---
+package main
+
+import (
+	"errors"
+	"time"
+)
+
+// Appointment is one scheduled clinic visit.
+type Appointment struct {
+	ID          string
+	PatientName string
+	Phone       string
+	StartsAt    time.Time
+}
+
+// ReminderResult tells the caller whether an SMS was sent and why.
+type ReminderResult struct {
+	Sent   bool   `json:"sent"`
+	Reason string `json:"reason"`
+}
+
+// liveSMS stands in for the real outside SMS provider.
+type liveSMS struct{}
+
+func (liveSMS) Send(to, text string) error {
+	return errors.New("network disabled in tests")
+}
+
+var realSMSClient = liveSMS{}
+
+// realClock stands in for the live server clock.
+func realClock() time.Time {
+	return time.Date(2026, 4, 10, 12, 0, 0, 0, time.UTC)
+}
+
+// Test helpers.
+
+// SentSMS records one SMS handed to fakeSMS.
+type SentSMS struct {
+	To   string `json:"to"`
+	Text string `json:"text"`
+}
+
+// fakeSMS is a test double that records every Send call instead of using the network.
+type fakeSMS struct {
+	Sent []SentSMS
+	Err  error
+}
+
+var errGatewayDown = errors.New("sms gateway down")
+
+func (f *fakeSMS) Send(to, text string) error {
+	f.Sent = append(f.Sent, SentSMS{To: to, Text: text})
+	return f.Err
+}
+
+// atTime builds a fixed UTC time on 2026-04-10 at hour:min.
+func atTime(hour, min int) time.Time {
+	return time.Date(2026, 4, 10, hour, min, 0, 0, time.UTC)
+}
+
+// fixedClock returns a clock function that always reports hour:min UTC.
+func fixedClock(hour, min int) func() time.Time {
+	t := atTime(hour, min)
+	return func() time.Time { return t }
+}
+
+---FILE: reminder.go---
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+// Sender sends one SMS message to a phone number.
+type Sender interface {
+	Send(to, text string) error
+}
+
+// ReminderService sends clinic appointment reminders.
+type ReminderService struct{}
+
+// NewReminderService builds a ReminderService.
+func NewReminderService(sender Sender, now func() time.Time) *ReminderService {
+	return &ReminderService{}
+}
+
+// SendReminder checks the clinic rules and sends an SMS reminder if allowed.
+func (s *ReminderService) SendReminder(appt Appointment) (ReminderResult, error) {
+	if appt.Phone == "" {
+		return ReminderResult{Sent: false, Reason: "missing_phone"}, nil
+	}
+	current := realClock()
+	hour := current.UTC().Hour()
+	if hour >= 22 || hour < 7 {
+		return ReminderResult{Sent: false, Reason: "quiet_hours"}, nil
+	}
+	if !appt.StartsAt.After(current) {
+		return ReminderResult{Sent: false, Reason: "already_started"}, nil
+	}
+	text := fmt.Sprintf("Reminder for %s: appointment at %s", appt.PatientName, appt.StartsAt.UTC().Format("15:04"))
+	if err := realSMSClient.Send(appt.Phone, text); err != nil {
+		return ReminderResult{}, err
+	}
+	return ReminderResult{Sent: true, Reason: "sent"}, nil
+}
+
+---TESTS---
+Input: func() any { f := &fakeSMS{}; svc := NewReminderService(f, fixedClock(10, 0)); res, err := svc.SendReminder(Appointment{ID: "a1", PatientName: "Sara", Phone: "+15550101", StartsAt: atTime(14, 30)}); return []any{res, err == nil, f.Sent} }()
+Expected: [{"sent": true, "reason": "sent"}, true, [{"to": "+15550101", "text": "Reminder for Sara: appointment at 14:30"}]]
+Description: Daytime reminder sends one SMS with the formatted time and returns sent
+
+Input: func() any { f := &fakeSMS{}; s22, _ := NewReminderService(f, fixedClock(22, 0)).SendReminder(Appointment{ID: "a1", PatientName: "Ali", Phone: "+15550102", StartsAt: atTime(23, 30)}); s06, _ := NewReminderService(f, fixedClock(6, 59)).SendReminder(Appointment{ID: "a2", PatientName: "Ali", Phone: "+15550102", StartsAt: atTime(9, 0)}); s07, _ := NewReminderService(f, fixedClock(7, 0)).SendReminder(Appointment{ID: "a3", PatientName: "Ali", Phone: "+15550102", StartsAt: atTime(9, 0)}); return []any{s22.Reason, s06.Reason, s07.Reason, len(f.Sent)} }()
+Expected: ["quiet_hours", "quiet_hours", "sent", 1]
+Description: Quiet hours block 22:00 and 06:59 without calling the sender, while 07:00 sends once
+Input: func() any { f := &fakeSMS{}; svc := NewReminderService(f, fixedClock(10, 0)); r1, _ := svc.SendReminder(Appointment{ID: "a1", PatientName: "Bo", Phone: "", StartsAt: atTime(11, 0)}); r2, _ := svc.SendReminder(Appointment{ID: "a2", PatientName: "Bo", Phone: "+15550103", StartsAt: atTime(10, 0)}); return []any{r1.Reason, r2.Reason, len(f.Sent)} }()
+Expected: ["missing_phone", "already_started", 0]
+Description: Missing phone or an appointment at or before now sends nothing
+Input: func() any { f := &fakeSMS{Err: errGatewayDown}; svc := NewReminderService(f, fixedClock(10, 0)); res, err := svc.SendReminder(Appointment{ID: "a1", PatientName: "Nia", Phone: "+15550104", StartsAt: atTime(12, 0)}); return []any{res.Sent, err != nil, len(f.Sent)} }()
+Expected: [false, true, 1]
+Description: When the injected sender returns an error, SendReminder returns it
+
+---REFERENCE---
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+// Sender sends one SMS message to a phone number.
+type Sender interface {
+	Send(to, text string) error
+}
+
+// ReminderService sends clinic appointment reminders.
+type ReminderService struct {
+	sender Sender
+	now    func() time.Time
+}
+
+// NewReminderService builds a ReminderService with defaults if nil is passed.
+func NewReminderService(sender Sender, now func() time.Time) *ReminderService {
+	if sender == nil {
+		sender = realSMSClient
+	}
+	if now == nil {
+		now = realClock
+	}
+	return &ReminderService{sender: sender, now: now}
+}
+
+// SendReminder checks the clinic rules and sends an SMS reminder if allowed.
+func (s *ReminderService) SendReminder(appt Appointment) (ReminderResult, error) {
+	if appt.Phone == "" {
+		return ReminderResult{Sent: false, Reason: "missing_phone"}, nil
+	}
+	current := s.now()
+	hour := current.UTC().Hour()
+	if hour >= 22 || hour < 7 {
+		return ReminderResult{Sent: false, Reason: "quiet_hours"}, nil
+	}
+	if !appt.StartsAt.After(current) {
+		return ReminderResult{Sent: false, Reason: "already_started"}, nil
+	}
+	text := fmt.Sprintf("Reminder for %s: appointment at %s", appt.PatientName, appt.StartsAt.UTC().Format("15:04"))
+	if err := s.sender.Send(appt.Phone, text); err != nil {
+		return ReminderResult{}, err
+	}
+	return ReminderResult{Sent: true, Reason: "sent"}, nil
+}
