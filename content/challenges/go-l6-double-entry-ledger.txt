@@ -1,0 +1,348 @@
+---METADATA---
+track: 5
+level: 6
+type: Fix Bug
+topic: Payments
+title: Fix Community Wallet Payout Ledger
+summary: A shared savings wallet leaves half-written entries when a payout fails and drops a cent when splitting admin fees. Fix the Go ledger so every transfer is all-or-nothing and every cent stays accounted for.
+editableLanguage: go
+editableFiles: ledger.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A community savings group uses a shared wallet app to collect weekly contributions and pay out members.
+- Each payout takes a small admin fee in basis points, and the group's funding account has an allowed overdraft limit.
+- Lately, declined payouts leave broken balances behind, and total cash in the ledger drifts down by 1 cent on odd payout amounts.
+- minor unit = the smallest coin of a currency, such as cents, stored as int64 so no decimal drift occurs.
+- basis point (bps) = 1/100 of 1 percent (so 1500 bps = 15%, and 10000 bps = 100%).
+- ledger = an append-only list of money moves. Each account's balance is the sum of its lines.
+- debit = a negative line showing money leaving an account.
+- credit = a positive line showing money entering an account.
+- double-entry = every money move writes two lines, a debit on one account and a credit on another, so all lines sum to 0.
+- overdraft limit = how many cents below zero a funding account is allowed to go.
+- invariant = a rule that must stay true after every operation, no matter what input arrives.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix ledger.go: Transfer and SplitFee. NewLedger, Balance, TotalSum, Entries and TransferWithFee are already wired.
+- The question the ledger answers: can this payout run without breaking the zero-sum rule or losing a cent?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: a failed Transfer still leaves a debit line in the ledger, so the ledger sum is no longer 0.
+- Current: SplitFee drops 1 cent whenever integer division leaves a remainder.
+- Expected: a failed Transfer writes zero lines and returns ErrInsufficientFunds.
+- Expected: SplitFee keeps net + fee equal to amount, giving any remainder cent to net.
+
+LEARN FIRST:
+- Integer division = dividing two integers in Go drops the fraction toward zero. If you divide both parts of a whole separately, the two remainders disappear and the parts no longer add up to the total.
+    package main
+
+    import "fmt"
+
+    func main() {
+        total := int64(10)
+        partA := (total * 15) / 100
+        partB := (total * 85) / 100
+        fmt.Println(partA, partB, partA+partB)
+
+        keptB := total - partA
+        fmt.Println(partA, keptB, partA+keptB)
+    }
+    // prints: 1 8 9
+    // prints: 1 9 10
+
+BUSINESS LOGIC:
+- Every amount must be a positive int64. Zero or negative amounts give ErrInvalidAmount.
+- Sender and receiver must be non-empty and different accounts. Otherwise return ErrSameAccount.
+- Account balances are computed by summing all Entry lines for that account. There is no separate balance field that can drift.
+- Before appending any Entry to the ledger, verify that the sender's new balance is at least -overdraft[from] (0 for normal accounts). A failed transfer must write zero lines so a half-written debit never breaks the zero-sum balance.
+- For fee splits, feeBps must be between 0 and 10000. Compute the fee with integer division, then set net to amount - fee so the remainder cent goes to the member and no cent is lost.
+- TransferWithFee must validate the full amount up front so either both the net pair and the fee pair are written, or neither is. Only non-zero pairs are appended.
+
+TARGET BOUNDARY:
+- Edit: ledger.go, functions Transfer and SplitFee.
+- Reference: types.go has Entry, sentinel errors, and test helpers like errIs. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- TotalSum() across all entries in the ledger is always 0.
+- When Transfer or TransferWithFee returns an error, len(Entries()) does not change.
+- SplitFee(amount, feeBps) always satisfies net + fee == amount.
+- Normal accounts never drop below 0 unless an overdraft limit was set in NewLedger.
+
+HOW TO APPROACH THIS:
+1. Read Transfer line by line and trace what happens when the sender lacks funds. Look at when l.entries is modified.
+2. Move all checks before any write to l.entries so a failure leaves the slice untouched.
+3. Read SplitFee with amount = 10 and feeBps = 1500. Compute both lines by hand to see where the missing cent goes.
+4. Derive one share from the other using subtraction instead of dividing twice.
+
+EDGE CASES & CONSTRAINTS:
+- Transfer 500 from "pot" (balance 500) to "member1" -> succeeds, "pot" is 0, "member1" is 500.
+- Transfer 501 from "pot" (balance 500, overdraft 0) -> ErrInsufficientFunds, 0 new entries, TotalSum() still 0.
+- Transfer 200 from "bank" (balance 0, overdraft 1000) to "pot" -> succeeds, "bank" is -200.
+- Transfer 0 or -5 -> ErrInvalidAmount. Same account -> ErrSameAccount.
+- SplitFee(10, 1500) -> net 9, fee 1 (remainder cent goes to net).
+- SplitFee(1, 1500) -> net 1, fee 0 (1 cent cannot be split, so member keeps it).
+- TransferWithFee with feeBps -1 or 10001 -> ErrInvalidFee.
+- TransferWithFee with feeBps 0 -> writes only the 2-line net pair and 0 fee lines.
+
+FINISH CHECKLIST:
+- Transfer validates inputs and balance before modifying l.entries (tests 1, 2, 3, 6).
+- SplitFee(amount, feeBps) returns (net, fee) with net + fee == amount (test 4).
+- TransferWithFee keeps TotalSum() at 0 and writes no lines on failure (tests 5, 6).
+
+HINTS:
+- Hint 1: Look at the order of operations in Transfer. What happens to l.entries right before the balance check?
+- Hint 2: In SplitFee, dividing twice discards both remainders. Once you know the integer fee, you already know how much is left for net.
+- Hint 3: In Transfer, validate amount and accounts first, check whether the sender's balance after the transfer stays within its overdraft limit, and only then append both entries together.
+
+---FILE: types.go (readonly)---
+package main
+
+import "errors"
+
+var (
+	ErrInvalidAmount     = errors.New("amount must be positive")
+	ErrSameAccount       = errors.New("accounts must differ")
+	ErrInsufficientFunds = errors.New("insufficient funds")
+	ErrInvalidFee        = errors.New("fee bps must be between 0 and 10000")
+)
+
+// Entry is one line of a double-entry transaction, in integer cents.
+type Entry struct {
+	TxID    string `json:"txId"`
+	Account string `json:"account"`
+	Amount  int64  `json:"amount"`
+}
+
+func errIs(err, target error) bool {
+	return errors.Is(err, target)
+}
+
+---FILE: ledger.go---
+package main
+
+// Ledger stores balanced double-entry lines and per-account overdraft limits.
+type Ledger struct {
+	entries   []Entry
+	overdraft map[string]int64
+}
+
+// NewLedger creates a ledger with optional allowed negative balances per account.
+func NewLedger(overdraft map[string]int64) *Ledger {
+	limits := make(map[string]int64, len(overdraft))
+	for k, v := range overdraft {
+		limits[k] = v
+	}
+	return &Ledger{overdraft: limits}
+}
+
+// Balance returns the current integer-cent balance for account.
+func (l *Ledger) Balance(account string) int64 {
+	var total int64
+	for _, e := range l.entries {
+		if e.Account == account {
+			total += e.Amount
+		}
+	}
+	return total
+}
+
+// TotalSum returns the sum of all ledger lines. It must always be 0.
+func (l *Ledger) TotalSum() int64 {
+	var total int64
+	for _, e := range l.entries {
+		total += e.Amount
+	}
+	return total
+}
+
+// Entries returns a copy of all recorded ledger lines.
+func (l *Ledger) Entries() []Entry {
+	out := make([]Entry, len(l.entries))
+	copy(out, l.entries)
+	return out
+}
+
+// SplitFee splits amount into (net, fee) using feeBps (0..10000).
+func SplitFee(amount, feeBps int64) (int64, int64) {
+	fee := (amount * feeBps) / 10000
+	net := (amount * (10000 - feeBps)) / 10000
+	return net, fee
+}
+
+// Transfer moves amount cents from one account to another.
+func (l *Ledger) Transfer(txID, from, to string, amount int64) error {
+	if amount <= 0 {
+		return ErrInvalidAmount
+	}
+	if from == "" || to == "" || from == to {
+		return ErrSameAccount
+	}
+	l.entries = append(l.entries, Entry{TxID: txID, Account: from, Amount: -amount})
+	if l.Balance(from) < -l.overdraft[from] {
+		return ErrInsufficientFunds
+	}
+	l.entries = append(l.entries, Entry{TxID: txID, Account: to, Amount: amount})
+	return nil
+}
+
+// TransferWithFee moves net to receiver and fee to feeAccount in one all-or-nothing step.
+func (l *Ledger) TransferWithFee(txID, from, to, feeAccount string, amount, feeBps int64) error {
+	if amount <= 0 {
+		return ErrInvalidAmount
+	}
+	if from == "" || to == "" || feeAccount == "" || from == to || from == feeAccount {
+		return ErrSameAccount
+	}
+	if feeBps < 0 || feeBps > 10000 {
+		return ErrInvalidFee
+	}
+	if l.Balance(from)-amount < -l.overdraft[from] {
+		return ErrInsufficientFunds
+	}
+	net, fee := SplitFee(amount, feeBps)
+	if net > 0 {
+		l.entries = append(l.entries,
+			Entry{TxID: txID, Account: from, Amount: -net},
+			Entry{TxID: txID, Account: to, Amount: net},
+		)
+	}
+	if fee > 0 {
+		l.entries = append(l.entries,
+			Entry{TxID: txID, Account: from, Amount: -fee},
+			Entry{TxID: txID, Account: feeAccount, Amount: fee},
+		)
+	}
+	return nil
+}
+
+---TESTS---
+Input: func() any { l := NewLedger(map[string]int64{"bank": 1000}); err := l.Transfer("t1", "bank", "pot", 600); return []any{err == nil, l.Balance("bank"), l.Balance("pot"), l.TotalSum()} }()
+Expected: [true, -600, 600, 0]
+Description: Funding from bank within overdraft succeeds and keeps ledger sum at 0
+
+Input: func() any { l := NewLedger(map[string]int64{"bank": 500}); _ = l.Transfer("t1", "bank", "pot", 500); err := l.Transfer("t2", "pot", "member1", 500); return []any{err == nil, l.Balance("pot"), l.Balance("member1"), l.TotalSum()} }()
+Expected: [true, 0, 500, 0]
+Description: Exact boundary transfer of entire balance leaves sender at 0 and receiver at 500
+
+Input: func() any { l := NewLedger(map[string]int64{"bank": 500}); _ = l.Transfer("t1", "bank", "pot", 500); before := len(l.Entries()); err := l.Transfer("t2", "pot", "member1", 501); return []any{errIs(err, ErrInsufficientFunds), len(l.Entries()) == before, l.Balance("pot"), l.TotalSum()} }()
+Expected: [true, true, 500, 0]
+Description: Failed transfer over balance returns ErrInsufficientFunds, writes zero lines, and keeps TotalSum at 0
+
+Input: func() any { n0, f0 := SplitFee(1, 1500); n1, f1 := SplitFee(10, 1500); n2, f2 := SplitFee(101, 250); n3, f3 := SplitFee(100, 0); n4, f4 := SplitFee(100, 10000); return []any{n0, f0, n1, f1, n1 + f1, n2, f2, n2 + f2, n3, f3, n4, f4} }()
+Expected: [1, 0, 9, 1, 10, 99, 2, 101, 100, 0, 0, 100]
+Description: SplitFee keeps every remainder cent in net, including 1-cent amounts, so net plus fee always equals amount
+
+Input: func() any { l := NewLedger(map[string]int64{"bank": 100}); _ = l.Transfer("t1", "bank", "pot", 10); err := l.TransferWithFee("t2", "pot", "member1", "admin", 10, 1500); return []any{err == nil, l.Balance("pot"), l.Balance("member1"), l.Balance("admin"), l.TotalSum()} }()
+Expected: [true, 0, 9, 1, 0]
+Description: TransferWithFee pays 9 to member and 1 to admin from 10 cents with TotalSum at 0
+
+Input: func() any { l := NewLedger(map[string]int64{"bank": 500}); e1 := l.Transfer("a", "bank", "pot", 0); e2 := l.Transfer("b", "bank", "bank", 10); e3 := l.TransferWithFee("c", "bank", "pot", "admin", 10, 10001); return []any{errIs(e1, ErrInvalidAmount), errIs(e2, ErrSameAccount), errIs(e3, ErrInvalidFee), len(l.Entries())} }()
+Expected: [true, true, true, 0]
+Description: Invalid amount, same account and out-of-range fee return sentinel errors and write zero lines
+
+Input: func() any { l := NewLedger(map[string]int64{"bank": 100}); _ = l.Transfer("t1", "bank", "pot", 100); errZero := l.TransferWithFee("t2", "pot", "member1", "admin", 100, 0); countAfterZero := len(l.Entries()); errFail := l.TransferWithFee("t3", "pot", "member1", "admin", 1, 1000); return []any{errZero == nil, countAfterZero, l.Balance("member1"), errIs(errFail, ErrInsufficientFunds), len(l.Entries()) == countAfterZero, l.TotalSum()} }()
+Expected: [true, 4, 100, true, true, 0]
+Description: Zero-fee TransferWithFee writes only the 2-line net pair, and insufficient funds writes zero lines
+
+---REFERENCE---
+package main
+
+// Ledger stores balanced double-entry lines and per-account overdraft limits.
+type Ledger struct {
+	entries   []Entry
+	overdraft map[string]int64
+}
+
+// NewLedger creates a ledger with optional allowed negative balances per account.
+func NewLedger(overdraft map[string]int64) *Ledger {
+	limits := make(map[string]int64, len(overdraft))
+	for k, v := range overdraft {
+		limits[k] = v
+	}
+	return &Ledger{overdraft: limits}
+}
+
+// Balance returns the current integer-cent balance for account.
+func (l *Ledger) Balance(account string) int64 {
+	var total int64
+	for _, e := range l.entries {
+		if e.Account == account {
+			total += e.Amount
+		}
+	}
+	return total
+}
+
+// TotalSum returns the sum of all ledger lines. It must always be 0.
+func (l *Ledger) TotalSum() int64 {
+	var total int64
+	for _, e := range l.entries {
+		total += e.Amount
+	}
+	return total
+}
+
+// Entries returns a copy of all recorded ledger lines.
+func (l *Ledger) Entries() []Entry {
+	out := make([]Entry, len(l.entries))
+	copy(out, l.entries)
+	return out
+}
+
+// SplitFee splits amount into (net, fee) using feeBps (0..10000).
+func SplitFee(amount, feeBps int64) (int64, int64) {
+	fee := (amount * feeBps) / 10000
+	net := amount - fee
+	return net, fee
+}
+
+// Transfer moves amount cents from one account to another.
+func (l *Ledger) Transfer(txID, from, to string, amount int64) error {
+	if amount <= 0 {
+		return ErrInvalidAmount
+	}
+	if from == "" || to == "" || from == to {
+		return ErrSameAccount
+	}
+	if l.Balance(from)-amount < -l.overdraft[from] {
+		return ErrInsufficientFunds
+	}
+	l.entries = append(l.entries,
+		Entry{TxID: txID, Account: from, Amount: -amount},
+		Entry{TxID: txID, Account: to, Amount: amount},
+	)
+	return nil
+}
+
+// TransferWithFee moves net to receiver and fee to feeAccount in one all-or-nothing step.
+func (l *Ledger) TransferWithFee(txID, from, to, feeAccount string, amount, feeBps int64) error {
+	if amount <= 0 {
+		return ErrInvalidAmount
+	}
+	if from == "" || to == "" || feeAccount == "" || from == to || from == feeAccount {
+		return ErrSameAccount
+	}
+	if feeBps < 0 || feeBps > 10000 {
+		return ErrInvalidFee
+	}
+	if l.Balance(from)-amount < -l.overdraft[from] {
+		return ErrInsufficientFunds
+	}
+	net, fee := SplitFee(amount, feeBps)
+	if net > 0 {
+		l.entries = append(l.entries,
+			Entry{TxID: txID, Account: from, Amount: -net},
+			Entry{TxID: txID, Account: to, Amount: net},
+		)
+	}
+	if fee > 0 {
+		l.entries = append(l.entries,
+			Entry{TxID: txID, Account: from, Amount: -fee},
+			Entry{TxID: txID, Account: feeAccount, Amount: fee},
+		)
+	}
+	return nil
+}
