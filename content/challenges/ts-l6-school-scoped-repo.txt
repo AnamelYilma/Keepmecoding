@@ -1,0 +1,267 @@
+---METADATA---
+track: 6
+level: 6
+type: Fix Bug
+topic: Authorization
+title: Fix the School-Scoped Student Repository
+summary: Many schools share one portal and one database. A teacher at one school can read, move and delete students of another school. Fix the repository so each school only ever touches its own students.
+editableLanguage: typescript
+editableFiles: src/student-repo.ts
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A school portal is used by many schools. All their students live in one shared database table.
+- A teacher at Hill School changed the student id in the web address. She saw a River School student.
+- Another request moved a student into a different school. Parents and the data protection office now ask questions.
+- tenant = one customer of a shared system. Here, one school is one tenant.
+- repository = the one piece of code that reads and writes a table. Handlers never touch the table directly.
+- scoped repository = a repository for one school only. The school is fixed when it is made.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix scopedRepo in src/student-repo.ts. Each request calls it once with the school from the login. Then it uses only that repo.
+- Every method answers one question first: does this row belong to my school? If not, the row does not exist for it.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: get, update and remove work on any student id, from any school.
+- Current: a schoolId inside the request body can put a new student into another school.
+- Current: a patch can change a student's id or school.
+- Expected: a repo for one school can only see and change that school's students. Nothing in a request body can change which school a row belongs to.
+
+LEARN FIRST:
+- Types are not checked at runtime. A value typed as { name: string } can still hold any extra keys that came from JSON.
+- So a spread "...x" copies every key x really has, not only the keys in its type. When two parts have the same key, the later one wins.
+    interface Pet { name: string }
+    const body: unknown = JSON.parse('{"name":"Rex","owner":"mallory"}');
+    const pet = body as Pet;
+    console.log(Object.keys(pet)); // prints: [ 'name', 'owner' ]
+    const saved = { owner: "alice", ...pet };
+    console.log(saved.owner); // prints: mallory
+    const safe = { owner: "alice", name: pet.name };
+    console.log(safe.owner); // prints: alice
+
+BUSINESS LOGIC:
+- A repo made for one school only finds rows with that schoolId. One shared table is only safe if every read and every write checks the school.
+- A student id from another school gives "not_found", the same answer as an id that does not exist. The answer "forbidden" would tell an attacker that the id is real.
+- The schoolId of a new student always comes from the repo, never from the request body. The browser can send any JSON it likes.
+- A patch may change only name and className. An id or schoolId inside a patch is ignored, so a student can never be moved to another school.
+- list, get, add and update send back copies. If a handler changes a returned object, the stored row must stay the same.
+- Already done, keep it: a blank school like "" or "   " gives "no_school". Old imported rows have schoolId "", and a blank repo would show them.
+- Already done, keep it: a name that is empty after trimming gives "bad_input".
+
+TARGET BOUNDARY:
+- Edit: src/student-repo.ts, inside scopedRepo: the helper findRow and the methods add and update.
+- Reference: src/types.ts has the Student, Result and StudentRepo types, the Db shape, and seedDb and rowIds for the tests. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- A row's schoolId never changes after it is created.
+- A repo never returns, changes or deletes a row of another school.
+- A failed check changes nothing. A "not_found" on remove means the row is still there.
+- Every repo has a real, non-blank school. There is no "all schools" repo.
+
+HOW TO APPROACH THIS:
+1. Find the one place that looks rows up by id. get, update and remove all use it. Ask: what does it check, and what does it forget?
+2. Look at add and update. For each spread, ask: which keys can this object really hold at runtime?
+3. Then ask: which fields must the server decide, and which may the user decide?
+4. Run the tests in order. Each failing test points at one of these spots.
+
+EDGE CASES & CONSTRAINTS:
+- Hill repo, list -> only s1 and s2, the Hill students.
+- Hill repo, get("s3") where s3 is a River student -> { ok: false, code: "not_found" }.
+- Hill repo, remove("s3") -> "not_found", and River still has s3.
+- Hill repo, add({ name: "Lina", className: "5A", schoolId: "river" }) -> Lina is stored in hill. River's list does not change.
+- Hill repo, update("s1", { className: "7B", schoolId: "river", id: "s9" }) -> s1 is still in hill with id s1, className 7B.
+- scopedRepo(db, "") or scopedRepo(db, "   ") -> { ok: false, code: "no_school" }.
+- A school with no students -> list() is [].
+
+FINISH CHECKLIST:
+- scopedRepo(db, schoolId) still returns "no_school" for a blank school (test 6 checks it stays that way).
+- findRow(id) finds a row only when it belongs to this school (tests 2 and 3).
+- add(input) stores the new student in this school, whatever the body says (test 4).
+- update(id, patch) changes only name and className (test 5).
+- list() returns copies of this school's rows only (tests 1 and 7).
+
+HINTS:
+- Hint 1: Test 2 is the clearest clue. Follow get("s3") into findRow and see which school s3 really has.
+- Hint 2: The JSON body can hold keys its type does not list. A spread copies those too. Make sure the user never gets the last word on id or schoolId.
+- Hint 3: Work in this order. First findRow, which fixes get, update and remove together. Then add, then update: for each field, decide if it comes from the body or from the repo.
+
+---FILE: src/types.ts (readonly)---
+export interface Student {
+  id: string;
+  schoolId: string;
+  name: string;
+  className: string;
+}
+
+// What a handler may send when it adds or changes a student.
+export interface NewStudent {
+  name: string;
+  className: string;
+}
+export type StudentPatch = Partial<NewStudent>;
+
+export type ErrorCode = "not_found" | "no_school" | "bad_input";
+export type Result<T> = { ok: true; value: T } | { ok: false; code: ErrorCode };
+
+// The shared table for every school.
+export interface Db {
+  rows: Map<string, Student>;
+  nextId: number;
+}
+
+export interface StudentRepo {
+  list(): Student[];
+  get(id: string): Result<Student>;
+  add(input: NewStudent): Result<Student>;
+  update(id: string, patch: StudentPatch): Result<Student>;
+  remove(id: string): Result<true>;
+}
+
+// Test data: two Hill students, one River student, and one old import with no school.
+export function seedDb(): Db {
+  const rows: Student[] = [
+    { id: "s1", schoolId: "hill", name: "Abel", className: "6A" },
+    { id: "s2", schoolId: "hill", name: "Meron", className: "6B" },
+    { id: "s3", schoolId: "river", name: "Yonas", className: "5A" },
+    { id: "s4", schoolId: "", name: "Old Import", className: "?" },
+  ];
+  return { rows: new Map(rows.map((s) => [s.id, s])), nextId: 4 };
+}
+
+// Test helper: the ids stored in the shared table for one school, read directly.
+export function rowIds(db: Db, schoolId: string): string[] {
+  return [...db.rows.values()].filter((s) => s.schoolId === schoolId).map((s) => s.id);
+}
+
+---FILE: src/student-repo.ts---
+import type { Db, NewStudent, Result, Student, StudentPatch, StudentRepo } from "./types";
+
+// scopedRepo returns a repository that works on one school's students only.
+export function scopedRepo(db: Db, schoolId: string): Result<StudentRepo> {
+  // A blank school would match old imported rows that have no school.
+  if (!schoolId.trim()) return { ok: false, code: "no_school" };
+
+  const findRow = (id: string): Student | undefined => db.rows.get(id);
+
+  const repo: StudentRepo = {
+    list() {
+      return [...db.rows.values()].filter((s) => s.schoolId === schoolId).map((s) => ({ ...s }));
+    },
+
+    get(id) {
+      const row = findRow(id);
+      if (!row) return { ok: false, code: "not_found" };
+      return { ok: true, value: { ...row } };
+    },
+
+    add(input: NewStudent) {
+      if (!input.name.trim()) return { ok: false, code: "bad_input" };
+      db.nextId += 1;
+      const row: Student = { id: `s${db.nextId}`, schoolId, ...input };
+      db.rows.set(row.id, row);
+      return { ok: true, value: { ...row } };
+    },
+
+    update(id: string, patch: StudentPatch) {
+      const row = findRow(id);
+      if (!row) return { ok: false, code: "not_found" };
+      const next: Student = { ...row, ...patch };
+      db.rows.set(id, next);
+      return { ok: true, value: { ...next } };
+    },
+
+    remove(id) {
+      if (!findRow(id)) return { ok: false, code: "not_found" };
+      db.rows.delete(id);
+      return { ok: true, value: true };
+    },
+  };
+  return { ok: true, value: repo };
+}
+
+---TESTS---
+Input: const db = seedDb(); const ids = (school: string) => { const r = scopedRepo(db, school); return r.ok ? r.value.list().map((s) => s.id) : []; }; [ids("hill"), ids("river")]
+Expected: [["s1", "s2"], ["s3"]]
+Description: Each school lists only its own students
+
+Input: const db = seedDb(); const r = scopedRepo(db, "hill"); r.ok ? [r.value.get("s3"), r.value.get("s1").ok, r.value.get("nope")] : "no repo"
+Expected: [{ "ok": false, "code": "not_found" }, true, { "ok": false, "code": "not_found" }]
+Description: Another school's student looks exactly like a student that does not exist
+
+Input: const db = seedDb(); const r = scopedRepo(db, "hill"); r.ok ? [r.value.remove("s3"), r.value.update("s3", { name: "X" }).ok, rowIds(db, "river"), db.rows.get("s3")?.name] : "no repo"
+Expected: [{ "ok": false, "code": "not_found" }, false, ["s3"], "Yonas"]
+Description: Hill cannot delete or change a River student, and the River row stays the same
+
+Input: const db = seedDb(); const r = scopedRepo(db, "hill"); const body = JSON.parse('{"name":"Lina","className":"5A","schoolId":"river"}'); const out = r.ok ? r.value.add(body) : null; [out?.ok && out.value.schoolId, rowIds(db, "hill").length, rowIds(db, "river")]
+Expected: ["hill", 3, ["s3"]]
+Description: The trap: a schoolId in the request body is ignored, and the new student is stored in the repo's school
+
+Input: const db = seedDb(); const r = scopedRepo(db, "hill"); const patch = JSON.parse('{"className":"7B","schoolId":"river","id":"s9"}'); if (r.ok) r.value.update("s1", patch); [db.rows.get("s1"), db.rows.has("s9"), rowIds(db, "river")]
+Expected: [{ "id": "s1", "schoolId": "hill", "name": "Abel", "className": "7B" }, false, ["s3"]]
+Description: A patch changes className but cannot change the id or move the student to another school
+
+Input: const db = seedDb(); [scopedRepo(db, ""), scopedRepo(db, "   ")]
+Expected: [{ "ok": false, "code": "no_school" }, { "ok": false, "code": "no_school" }]
+Description: A blank school still gives no repo, so old rows without a school are never listed
+
+Input: const db = seedDb(); const r = scopedRepo(db, "hill"); const lake = scopedRepo(db, "lake"); if (r.ok) { r.value.list()[0].name = "Hacked"; } [db.rows.get("s1")?.name, lake.ok ? lake.value.list() : "no repo", r.ok ? r.value.add({ name: "  ", className: "6A" }) : null]
+Expected: ["Abel", [], { "ok": false, "code": "bad_input" }]
+Description: list returns copies, a school with no students gets an empty list, and a blank name is refused
+
+---REFERENCE---
+import type { Db, NewStudent, Result, Student, StudentPatch, StudentRepo } from "./types";
+
+// scopedRepo returns a repository that works on one school's students only.
+export function scopedRepo(db: Db, schoolId: string): Result<StudentRepo> {
+  // A blank school would match old imported rows that have no school.
+  if (!schoolId.trim()) return { ok: false, code: "no_school" };
+
+  // Every lookup by id goes through here, so the school check lives in one place.
+  const findRow = (id: string): Student | undefined => {
+    const row = db.rows.get(id);
+    return row && row.schoolId === schoolId ? row : undefined;
+  };
+
+  const repo: StudentRepo = {
+    list() {
+      return [...db.rows.values()].filter((s) => s.schoolId === schoolId).map((s) => ({ ...s }));
+    },
+
+    get(id) {
+      const row = findRow(id);
+      if (!row) return { ok: false, code: "not_found" };
+      return { ok: true, value: { ...row } };
+    },
+
+    add(input: NewStudent) {
+      if (!input.name.trim()) return { ok: false, code: "bad_input" };
+      db.nextId += 1;
+      // Named fields only: the body may carry extra keys like schoolId at runtime.
+      const row: Student = { id: `s${db.nextId}`, schoolId, name: input.name, className: input.className };
+      db.rows.set(row.id, row);
+      return { ok: true, value: { ...row } };
+    },
+
+    update(id: string, patch: StudentPatch) {
+      const row = findRow(id);
+      if (!row) return { ok: false, code: "not_found" };
+      const next: Student = {
+        ...row,
+        name: patch.name ?? row.name,
+        className: patch.className ?? row.className,
+      };
+      db.rows.set(id, next);
+      return { ok: true, value: { ...next } };
+    },
+
+    remove(id) {
+      if (!findRow(id)) return { ok: false, code: "not_found" };
+      db.rows.delete(id);
+      return { ok: true, value: true };
+    },
+  };
+  return { ok: true, value: repo };
+}
