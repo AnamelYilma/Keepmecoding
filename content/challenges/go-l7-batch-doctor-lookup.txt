@@ -1,0 +1,346 @@
+---METADATA---
+track: 6
+level: 7
+type: Build Logic
+topic: Database
+title: Batch Doctor Lookups for Appointments
+summary: The clinic page asks the database once per appointment and gets slow on busy days. Load all doctors in a few batch queries and match each appointment to its doctor.
+editableLanguage: go
+editableFiles: appointments.go
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A clinic booking page shows today's appointments. Each row shows the doctor's name next to the time.
+- On busy days the clinic has 300 appointments. The server asks the database once per row, so the page takes 6 seconds. Patients wait in line while the receptionist waits for the screen.
+- query = one question sent to the database. Each one costs a trip over the network, even a small one.
+- N+1 problem = one query for the list, then one more query for each of the N rows. Fine with 3 rows, slow with 300.
+- batch query = one query that asks for many ids at once, like "give me doctors 1, 2 and 7".
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Rewrite AttachDoctors with three helpers: uniqueDoctorIDs, chunk and loadDoctors.
+- The question: how do we get every doctor name for the page with as few queries as possible?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: AttachDoctors sends one query per appointment. It fetches the same doctor again and again.
+- Current: with no appointments it returns nil, and the phone app receives null.
+- Expected: each doctor id is asked for once. Ids go to the database in groups of at most batchSize.
+- Expected: views come back in the same order as the appointments. No appointments gives an empty list.
+
+LEARN FIRST:
+- Index map = a map from id to row. Build it once. Then each lookup is instant, with no second loop.
+- The "comma ok" form, b, ok := m[key], tells you if the key was there.
+    package main
+
+    import "fmt"
+
+    type Book struct {
+        ID    int
+        Title string
+    }
+
+    func main() {
+        shelf := []Book{{7, "Go Basics"}, {3, "SQL Intro"}}
+        byID := make(map[int]Book, len(shelf))
+        for _, b := range shelf {
+            byID[b.ID] = b
+        }
+        for _, want := range []int{3, 9, 7} {
+            b, ok := byID[want]
+            fmt.Println(want, ok, b.Title)
+        }
+    }
+    // prints: 3 true SQL Intro
+    // prints: 9 false
+    // prints: 7 true Go Basics
+
+BUSINESS LOGIC:
+- Ask for each doctor id only once. Ten appointments with the same doctor still need only one row.
+- Send at most batchSize ids per query. A database limits how many ids fit in one query. Huge queries also slow down other users.
+- batchSize below 1 is a setup mistake. Return ErrBadBatchSize before any query, so the bug shows up at once.
+- The database sends rows back sorted by name. It skips ids it does not know. So never match rows by position. Match them by id.
+- A doctor that is not found shows "Unknown doctor". A doctor may have left the clinic, and the page must still load.
+- Views keep the appointment order. The list is sorted by time, and the receptionist reads it top to bottom.
+- No appointments means an empty list, not nil. The phone app crashes when it gets null where it expects a list.
+- If any query fails, return the error and no views. A half-filled page would show wrong names.
+- Keep the original error inside when you add context, so errors.Is still finds it.
+
+TARGET BOUNDARY:
+- Edit: appointments.go, functions uniqueDoctorIDs, chunk, loadDoctors and AttachDoctors.
+- Reference: db.go has Doctor, Appointment, AppointmentView and the DoctorSource interface. Do not change it.
+- Reference: db.go also has FakeDB, which counts every query and keeps its ids, and small test helpers.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- The number of queries is the number of unique ids divided by batchSize, rounded up. It never grows with the number of appointments.
+- Every appointment gets exactly one view, in the same position.
+- A shown name is either the right doctor or "Unknown doctor". A wrong name is worse than a slow page.
+- No batch is ever empty. A query with an empty id list is an error on many databases.
+
+HOW TO APPROACH THIS:
+1. Split the job into three questions: which ids do I need, how do I group them, and how do I find a row by id later?
+2. Collect the ids in one pass. Think about repeats right there.
+3. Check your grouping with real numbers. With batchSize 3, how many groups do 3 ids make? And 4 ids?
+4. Build the views last, one per appointment, by looking up each doctor in your index.
+
+EDGE CASES & CONSTRAINTS:
+- Doctors [1, 2, 1], batchSize 50 -> one query with ids [1, 2], names in appointment order.
+- Doctors [99, 1] -> [Unknown doctor, Dr. Yonas], one query with ids [99, 1].
+- 3 unique ids, batchSize 3 -> 1 query. 4 unique ids, batchSize 3 -> 2 queries: [4 3 2] and [1].
+- No appointments -> [] in JSON, 0 queries.
+- batchSize 0 -> ErrBadBatchSize, 0 queries.
+- Database down -> an error that matches ErrDBDown, and nil views.
+- The trap: the database returns rows sorted by name. Row 0 is not the doctor of appointment 0.
+
+FINISH CHECKLIST:
+- uniqueDoctorIDs(appts) returns each doctor id once, in first-seen order (tests 1, 2).
+- chunk(ids, size) returns groups of at most size ids, never an empty group (test 3).
+- loadDoctors(ctx, db, ids, batchSize) returns a map from id to Doctor, using one query per group (tests 1 to 3, 6).
+- AttachDoctors(ctx, db, appts, batchSize) returns views in appointment order, or an error (tests 1 to 6).
+
+HINTS:
+- Hint 1: Look at the loop in the current AttachDoctors. The query sits inside the loop. That line is the N+1.
+- Hint 2: Put the rows of every query into one map keyed by doctor id. Then the database order stops mattering. A slice made with make and length 0 turns into [] in JSON, a nil slice turns into null.
+- Hint 3: The shape of AttachDoctors is: check batchSize, collect unique ids, query each group and fill the map, then loop over the appointments once and look up each name.
+
+---FILE: db.go (readonly)---
+package main
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+)
+
+var ErrDBDown = errors.New("database is down")
+
+type Doctor struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+type Appointment struct {
+	ID       int64 `json:"id"`
+	DoctorID int64 `json:"doctorId"`
+}
+
+type AppointmentView struct {
+	AppointmentID int64  `json:"appointmentId"`
+	DoctorName    string `json:"doctorName"`
+}
+
+const unknownDoctor = "Unknown doctor"
+
+// DoctorSource runs one query:
+// SELECT id, name FROM doctors WHERE id IN (...)
+type DoctorSource interface {
+	DoctorsByIDs(ctx context.Context, ids []int64) ([]Doctor, error)
+}
+
+// FakeDB is an in-memory doctors table that counts its queries.
+type FakeDB struct {
+	Doctors []Doctor
+	Queries int
+	Batches [][]int64 // the ids of every query, in order
+	Fail    bool
+}
+
+// DoctorsByIDs works like a real database without ORDER BY id:
+// rows come back sorted by name, and unknown ids are skipped.
+func (db *FakeDB) DoctorsByIDs(ctx context.Context, ids []int64) ([]Doctor, error) {
+	db.Queries++
+	db.Batches = append(db.Batches, slices.Clone(ids))
+	if db.Fail {
+		return nil, ErrDBDown
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var rows []Doctor
+	for _, d := range db.Doctors {
+		if slices.Contains(ids, d.ID) {
+			rows = append(rows, d)
+		}
+	}
+	slices.SortFunc(rows, func(a, b Doctor) int { return strings.Compare(a.Name, b.Name) })
+	return rows, nil
+}
+
+// Test helpers.
+
+func newDB() *FakeDB {
+	return &FakeDB{Doctors: []Doctor{
+		{ID: 1, Name: "Dr. Yonas"},
+		{ID: 2, Name: "Dr. Abebe"},
+		{ID: 3, Name: "Dr. Marta"},
+		{ID: 4, Name: "Dr. Hana"},
+	}}
+}
+
+// attach builds one appointment per doctor id and calls AttachDoctors.
+func attach(db *FakeDB, batchSize int, doctorIDs ...int64) ([]AppointmentView, error) {
+	appts := make([]Appointment, len(doctorIDs))
+	for i, id := range doctorIDs {
+		appts[i] = Appointment{ID: int64(100 + i), DoctorID: id}
+	}
+	return AttachDoctors(context.Background(), db, appts, batchSize)
+}
+
+func names(views []AppointmentView) []string {
+	out := make([]string, 0, len(views))
+	for _, v := range views {
+		out = append(out, v.DoctorName)
+	}
+	return out
+}
+
+func errIs(err, target error) bool {
+	return errors.Is(err, target)
+}
+
+---FILE: appointments.go---
+package main
+
+import (
+	"context"
+	"errors"
+)
+
+var ErrBadBatchSize = errors.New("batch size must be at least 1")
+
+// uniqueDoctorIDs returns each doctor id once, in first-seen order.
+func uniqueDoctorIDs(appts []Appointment) []int64 {
+	// TODO
+	return nil
+}
+
+// chunk splits ids into groups of at most size ids.
+func chunk(ids []int64, size int) [][]int64 {
+	// TODO
+	return nil
+}
+
+// loadDoctors runs one query per group and indexes the rows by doctor id.
+func loadDoctors(ctx context.Context, db DoctorSource, ids []int64, batchSize int) (map[int64]Doctor, error) {
+	// TODO
+	return nil, nil
+}
+
+// AttachDoctors adds the doctor name to every appointment.
+// Current version: one query per appointment (the N+1 problem).
+func AttachDoctors(ctx context.Context, db DoctorSource, appts []Appointment, batchSize int) ([]AppointmentView, error) {
+	var views []AppointmentView
+	for _, a := range appts {
+		rows, err := db.DoctorsByIDs(ctx, []int64{a.DoctorID})
+		if err != nil {
+			return nil, err
+		}
+		name := unknownDoctor
+		if len(rows) > 0 {
+			name = rows[0].Name
+		}
+		views = append(views, AppointmentView{AppointmentID: a.ID, DoctorName: name})
+	}
+	return views, nil
+}
+
+---TESTS---
+Input: func() any { db := newDB(); v, err := attach(db, 50, 1, 2, 1); return []any{names(v), db.Queries, db.Batches, err == nil} }()
+Expected: [["Dr. Yonas", "Dr. Abebe", "Dr. Yonas"], 1, [[1, 2]], true]
+Description: Three appointments need one query, each doctor id is sent once, and names keep the appointment order
+
+Input: func() any { db := newDB(); v, err := attach(db, 50, 99, 1); return []any{names(v), db.Batches, err == nil} }()
+Expected: [["Unknown doctor", "Dr. Yonas"], [[99, 1]], true]
+Description: A doctor the database does not know shows Unknown doctor and does not shift the next name
+
+Input: func() any { a := newDB(); _, _ = attach(a, 3, 1, 2, 3); b := newDB(); vb, _ := attach(b, 3, 4, 3, 2, 1); return []any{a.Queries, b.Queries, b.Batches, names(vb)} }()
+Expected: [1, 2, [[4, 3, 2], [1]], ["Dr. Hana", "Dr. Marta", "Dr. Abebe", "Dr. Yonas"]]
+Description: Exact boundary: 3 ids with batchSize 3 is one query, 4 ids is two, and names still match across groups
+
+Input: func() any { db := newDB(); v, err := attach(db, 50); return []any{v, db.Queries, err == nil} }()
+Expected: [[], 0, true]
+Description: No appointments gives an empty JSON list, not null, and makes zero queries
+
+Input: func() any { db := newDB(); v, err := attach(db, 0, 1, 2); return []any{v == nil, errIs(err, ErrBadBatchSize), db.Queries} }()
+Expected: [true, true, 0]
+Description: A batch size of 0 is rejected before any query
+
+Input: func() any { db := newDB(); db.Fail = true; v, err := attach(db, 50, 1, 2); return []any{v == nil, errIs(err, ErrDBDown), db.Queries} }()
+Expected: [true, true, 1]
+Description: A failed query returns the database error and no views
+
+---REFERENCE---
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+)
+
+var ErrBadBatchSize = errors.New("batch size must be at least 1")
+
+// uniqueDoctorIDs returns each doctor id once, in first-seen order.
+func uniqueDoctorIDs(appts []Appointment) []int64 {
+	seen := make(map[int64]bool, len(appts))
+	ids := make([]int64, 0, len(appts))
+	for _, a := range appts {
+		if seen[a.DoctorID] {
+			continue
+		}
+		seen[a.DoctorID] = true
+		ids = append(ids, a.DoctorID)
+	}
+	return ids
+}
+
+// chunk splits ids into groups of at most size ids.
+func chunk(ids []int64, size int) [][]int64 {
+	var groups [][]int64
+	for len(ids) > size {
+		groups = append(groups, ids[:size])
+		ids = ids[size:]
+	}
+	if len(ids) > 0 {
+		groups = append(groups, ids)
+	}
+	return groups
+}
+
+// loadDoctors runs one query per group and indexes the rows by doctor id.
+func loadDoctors(ctx context.Context, db DoctorSource, ids []int64, batchSize int) (map[int64]Doctor, error) {
+	byID := make(map[int64]Doctor, len(ids))
+	for _, group := range chunk(ids, batchSize) {
+		rows, err := db.DoctorsByIDs(ctx, group)
+		if err != nil {
+			return nil, fmt.Errorf("load doctors: %w", err)
+		}
+		for _, d := range rows {
+			byID[d.ID] = d
+		}
+	}
+	return byID, nil
+}
+
+// AttachDoctors adds the doctor name to every appointment, using one query
+// per batchSize unique doctor ids.
+func AttachDoctors(ctx context.Context, db DoctorSource, appts []Appointment, batchSize int) ([]AppointmentView, error) {
+	if batchSize < 1 {
+		return nil, ErrBadBatchSize
+	}
+	byID, err := loadDoctors(ctx, db, uniqueDoctorIDs(appts), batchSize)
+	if err != nil {
+		return nil, err
+	}
+	views := make([]AppointmentView, 0, len(appts))
+	for _, a := range appts {
+		name := unknownDoctor
+		if d, ok := byID[a.DoctorID]; ok {
+			name = d.Name
+		}
+		views = append(views, AppointmentView{AppointmentID: a.ID, DoctorName: name})
+	}
+	return views, nil
+}
