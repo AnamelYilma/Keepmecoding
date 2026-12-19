@@ -1,0 +1,234 @@
+---METADATA---
+track: 5
+level: 4
+type: Build Logic
+topic: AI
+title: Trim Chat History to Token Budget
+summary: A homework helper bot fails when a student's chat grows too long for the AI model's limit. Trim old messages to fit the token budget while keeping the system rules, the newest question, and tool pairs intact.
+editableLanguage: typescript
+editableFiles: src/trimmer.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A school homework helper bot lets students ask follow-up questions about math and science.
+- When a chat gets long, the AI model rejects the request because it goes over the token limit. Students lose their help mid-problem.
+- token = a small piece of text the AI model counts.
+- budget = the maximum number of tokens one request is allowed to use.
+- role = a label on each message ("system", "user", "assistant", or "tool") showing who sent it.
+- system message = the instructions at the top of the chat that tell the bot how to behave, like "Explain step by step".
+- tool call = an assistant message that asks an external tool (like a calculator) to run.
+- tool result = the tool message right after a tool call that holds the answer from the tool.
+
+GOAL:
+- Write messageTokens and trimConversation. Together they answer: which messages fit inside the token budget without breaking the rules of the chat?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: messageTokens returns 0 and trimConversation returns an empty list, so the bot sends nothing.
+- Expected: trimConversation keeps every system message and the newest user message. It drops the oldest unpinned messages until the total fits, keeps tool pairs together, and returns an error if pinned messages are too big.
+
+LEARN FIRST:
+- Discriminated union = one type with a few shapes, where a shared field ("kind" or "role") tells TypeScript which fields exist on each shape.
+    type Step =
+      | { kind: "wait"; seconds: number }
+      | { kind: "note"; text: string };
+    function describe(s: Step): string {
+      if (s.kind === "wait") return "wait " + s.seconds + "s";
+      return s.text;
+    }
+    console.log(describe({ kind: "wait", seconds: 5 })); // prints: wait 5s
+- Filtering without mutating = track which items to keep in a new list so the input array stays untouched and order stays the same.
+    const nums = [10, 20, 30];
+    const keep = [false, true, true];
+    const out = nums.filter((_, i) => keep[i]);
+    console.log(nums.length, out.join(",")); // prints: 3 20,30
+
+BUSINESS LOGIC:
+- Each message costs MESSAGE_OVERHEAD (4) tokens plus countText(msg.content). Counting overhead per message stops many tiny messages from slipping past the limit.
+- Always keep every system message (role "system"). Dropping it makes the bot forget its safety and teaching rules.
+- Always keep the newest user message (the last message with role "user"), even if assistant or tool messages come after it. Dropping the student's current question leaves the bot with nothing to answer.
+- Drop the oldest unpinned units first until the total tokens are at or below budget. Students care most about what they just talked about.
+- Keep all remaining messages in their original order. Reordering messages confuses the model about who said what.
+- Never split an assistant tool call from its tool result. groupUnits in src/types.ts pairs them into one unit so you drop both or keep both. Sending a tool result without its call causes an API error.
+- Never cut a message in half. If the pinned messages alone are over budget, return { ok: false, reason: "budget_too_small" }.
+- Never change the input array. Other parts of the app may still read the full chat log.
+
+WHERE TO WORK:
+- Edit: src/trimmer.ts, functions messageTokens and trimConversation.
+- Reference: src/types.ts has ChatMessage, TokenCounter, TrimResult, MessageUnit, MESSAGE_OVERHEAD, approxTokens, and groupUnits. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Start with messageTokens. Add the fixed overhead to the text token count.
+2. Call groupUnits(messages) so tool pairs are already grouped and system or newest user units are marked pinned.
+3. Compute the token cost for each unit and the total across all units.
+4. Walk from the oldest unit to the newest, dropping unpinned units until the total fits or no droppable units remain.
+5. Check if the total still exceeds budget; if so return the error, otherwise flatten the kept units into a new array.
+
+EDGE CASES TO WATCH:
+- Empty message list with budget >= 0 -> { ok: true, messages: [], tokens: 0 }.
+- Total equals budget exactly -> { ok: true, ... }, nothing dropped.
+- System message + newest user message > budget -> { ok: false, reason: "budget_too_small" }.
+- Assistant with toolCallId followed by tool message -> both dropped together when over budget.
+- Newest message is a tool result after a user message -> the user message stays pinned and the trailing tool pair can be dropped if over budget.
+- Input array after trimConversation -> exact same length and elements as before.
+
+FINISH CHECKLIST:
+- messageTokens(msg, countText) returns MESSAGE_OVERHEAD + countText(msg.content) (tests 1 to 4).
+- trimConversation(messages, budget, countText) returns { ok: true, messages, tokens } or { ok: false, reason: "budget_too_small" } (tests 1 to 5).
+- Oldest unpinned units are dropped first, tool pairs are never split, and the input array is never changed (tests 1, 2, 3, 5).
+
+HINTS:
+- Hint 1: Use groupUnits(messages) from src/types.ts. That way your trimming loop only thinks about units, never individual messages.
+- Hint 2: Track which units stay kept and subtract each dropped unit's tokens from the running total as you walk from index 0 upward.
+- Hint 3: Check the final total against budget after the loop finishes, then collect messages from the kept units in order.
+
+---FILE: src/types.ts (readonly)---
+export type ChatMessage =
+  | { role: "system"; content: string }
+  | { role: "user"; content: string }
+  | { role: "assistant"; content: string; toolCallId?: string }
+  | { role: "tool"; toolCallId: string; content: string };
+
+export type TokenCounter = (text: string) => number;
+
+export type TrimResult =
+  | { ok: true; messages: ChatMessage[]; tokens: number }
+  | { ok: false; reason: "budget_too_small" };
+
+export interface MessageUnit {
+  messages: ChatMessage[];
+  pinned: boolean;
+}
+
+export const MESSAGE_OVERHEAD = 4;
+
+// approxTokens estimates token count as 1 token per 4 characters, rounded up.
+export function approxTokens(text: string): number {
+  return Math.ceil(text.length / 4);
+}
+
+// groupUnits keeps an assistant tool call and its following tool result in one unit,
+// and marks system messages and the newest user message as pinned.
+export function groupUnits(messages: ChatMessage[]): MessageUnit[] {
+  let lastUserIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === "user") {
+      lastUserIdx = i;
+      break;
+    }
+  }
+
+  const units: MessageUnit[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    const cur = messages[i];
+    const next = messages[i + 1];
+    const isToolPair =
+      cur.role === "assistant" &&
+      cur.toolCallId !== undefined &&
+      next !== undefined &&
+      next.role === "tool";
+
+    const group = isToolPair ? [cur, next] : [cur];
+    const pinned = cur.role === "system" || i === lastUserIdx;
+    units.push({ messages: group, pinned });
+    if (isToolPair) i++;
+  }
+  return units;
+}
+
+---FILE: src/trimmer.ts---
+import {
+  MESSAGE_OVERHEAD,
+  approxTokens,
+  groupUnits,
+  type ChatMessage,
+  type TokenCounter,
+  type TrimResult,
+} from "./types";
+
+export function messageTokens(
+  msg: ChatMessage,
+  countText: TokenCounter = approxTokens,
+): number {
+  // TODO: return MESSAGE_OVERHEAD plus countText(msg.content).
+  return 0;
+}
+
+export function trimConversation(
+  messages: ChatMessage[],
+  budget: number,
+  countText: TokenCounter = approxTokens,
+): TrimResult {
+  // TODO: use groupUnits(messages), drop oldest unpinned units until total <= budget.
+  return { ok: true, messages: [], tokens: 0 };
+}
+
+---TESTS---
+Input: trimConversation([{ role: "system", content: "Be kind." }, { role: "user", content: "What is 2+2?" }, { role: "assistant", content: "It is 4." }, { role: "user", content: "What is 3+3?" }, { role: "assistant", content: "It is 6." }, { role: "user", content: "And 4+4?" }], 25)
+Expected: { "ok": true, "messages": [{ "role": "system", "content": "Be kind." }, { "role": "user", "content": "What is 3+3?" }, { "role": "assistant", "content": "It is 6." }, { "role": "user", "content": "And 4+4?" }], "tokens": 25 }
+Description: Drops oldest unpinned turns first while keeping newer turns, system, and newest user in order at exact budget
+
+Input: trimConversation([{ role: "system", content: "Help." }, { role: "assistant", content: "calc(5*6)", toolCallId: "t1" }, { role: "tool", toolCallId: "t1", content: "30" }, { role: "user", content: "Thanks!" }], 18)
+Expected: { "ok": true, "messages": [{ "role": "system", "content": "Help." }, { "role": "user", "content": "Thanks!" }], "tokens": 12 }
+Description: Drops an assistant tool call and its tool result together when budget is tight
+
+Input: [messageTokens({ role: "user", content: "hello" }, (s) => s.length), trimConversation([{ role: "user", content: "Hi" }, { role: "assistant", content: "call", toolCallId: "t1" }, { role: "tool", toolCallId: "t1", content: "ok" }], 10, (s) => s.length)]
+Expected: [9, { "ok": true, "messages": [{ "role": "user", "content": "Hi" }], "tokens": 6 }]
+Description: Custom token counter works, no system message is required, and trailing tool pair after newest user can be dropped
+
+Input: trimConversation([{ role: "system", content: "Follow every rule carefully." }, { role: "user", content: "Solve this long algebra problem." }], 15)
+Expected: { "ok": false, "reason": "budget_too_small" }
+Description: Returns budget_too_small when system plus newest user alone exceed the budget
+
+Input: const chat: ChatMessage[] = [{ role: "system", content: "Hi" }, { role: "user", content: "Old" }, { role: "user", content: "New" }]; const before = JSON.stringify(chat); const empty = trimConversation([], 10); const trimmed = trimConversation(chat, 12); [empty, JSON.stringify(chat) === before, trimmed.ok ? trimmed.messages.length : -1, trimmed.ok ? trimmed.messages !== chat : false]
+Expected: [{ "ok": true, "messages": [], "tokens": 0 }, true, 2, true]
+Description: Empty conversation returns zero tokens and input array and elements are never modified
+
+---REFERENCE---
+import {
+  MESSAGE_OVERHEAD,
+  approxTokens,
+  groupUnits,
+  type ChatMessage,
+  type TokenCounter,
+  type TrimResult,
+} from "./types";
+
+export function messageTokens(
+  msg: ChatMessage,
+  countText: TokenCounter = approxTokens,
+): number {
+  return MESSAGE_OVERHEAD + countText(msg.content);
+}
+
+export function trimConversation(
+  messages: ChatMessage[],
+  budget: number,
+  countText: TokenCounter = approxTokens,
+): TrimResult {
+  if (budget < 0) return { ok: false, reason: "budget_too_small" };
+  if (messages.length === 0) return { ok: true, messages: [], tokens: 0 };
+
+  const units = groupUnits(messages);
+  const unitTokens = units.map((u) =>
+    u.messages.reduce((sum, m) => sum + messageTokens(m, countText), 0),
+  );
+
+  let total = unitTokens.reduce((sum, t) => sum + t, 0);
+  const kept = units.map(() => true);
+  for (let i = 0; i < units.length && total > budget; i++) {
+    if (units[i].pinned) continue;
+    kept[i] = false;
+    total -= unitTokens[i];
+  }
+
+  if (total > budget) return { ok: false, reason: "budget_too_small" };
+
+  const out: ChatMessage[] = [];
+  for (let i = 0; i < units.length; i++) {
+    if (kept[i]) out.push(...units[i].messages);
+  }
+  return { ok: true, messages: out, tokens: total };
+}
