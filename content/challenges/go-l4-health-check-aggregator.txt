@@ -1,0 +1,360 @@
+---METADATA---
+track: 8
+level: 4
+type: Fix Bug
+topic: Monitoring
+title: Fix Mobile Money Health Check Aggregator
+summary: Fix a mobile money service health check so all checks run at the same time with their own timeouts, and a crashing check never brings down the endpoint.
+editableLanguage: go
+editableFiles: health.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A mobile money app lets people send cash and pay bills from their phones.
+- Every few seconds, a monitor calls /health to ask if the service is OK. If /health fails or hangs, the load balancer pulls the server offline and users see errors.
+- Right now, when one slow part hangs, /health gets stuck. Worse, a bug in one check crashes the whole /health handler.
+- health check = a small test of one part of the system, like the database or SMS gateway.
+- monitor = an automated checker that calls /health every few seconds.
+- load balancer = the traffic router in front of servers that stops sending users to a broken server.
+- critical = a part the app cannot work without, like the payment ledger. Non-critical means the app can still limp along without it, like analytics.
+- degraded = working with minor issues, such as a non-critical part being down.
+- timeout = a time limit after which a slow check is stopped and marked failed.
+
+GOAL:
+- Fix RunHealthChecks and runOne so all checks run at the same time with their own timeouts, and a panicking check turns into a failed result instead of a crash.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: checks run one after another in a loop, so one slow check blocks the others. Also, a panic inside a check crashes the whole program.
+- Expected: all checks start at the same time, each with its own timeout. A panic becomes a failed check with reason "panic", and results are sorted by name.
+
+LEARN FIRST:
+- goroutine = a lightweight Go worker that runs a function at the same time as other work.
+- sync.WaitGroup = a counter that waits until every goroutine in a group finishes.
+- Write each goroutine's result to its own slice slot (results[i]) so two goroutines never write to the same memory.
+    package main
+
+    import (
+        "fmt"
+        "sync"
+    )
+
+    func main() {
+        nums := []int{2, 4, 6}
+        out := make([]int, len(nums))
+        var wg sync.WaitGroup
+        for i, n := range nums {
+            wg.Add(1)
+            go func(idx, val int) {
+                defer wg.Done()
+                out[idx] = val * val
+            }(i, n)
+        }
+        wg.Wait()
+        fmt.Println(out) // prints: [4 16 36]
+    }
+- context = a Go value that carries a deadline or cancel signal to a function.
+- panic = a sudden Go crash that stops the current function and can crash the whole program if not caught.
+- recover = a built-in function used inside defer to catch a panic so the server stays alive.
+    package main
+
+    import "fmt"
+
+    func safeRun(fn func()) (crashed bool) {
+        defer func() {
+            if r := recover(); r != nil {
+                crashed = true
+            }
+        }()
+        fn()
+        return false
+    }
+
+    func main() {
+        fmt.Println(safeRun(func() { panic("oops") })) // prints: true
+    }
+
+BUSINESS LOGIC:
+- Run every check at the same time. If checks run one by one, one hung service delays all the others past their own timeouts.
+- Give each check its own timeout using context.WithTimeout and call defer cancel() right after. Without a limit per check, one hung part freezes /health and makes the load balancer drop a working server.
+- When a check hits its deadline, record reason "timeout". If a check finishes after its deadline, its result must not change.
+- Catch any panic inside runOne with defer and recover(). One broken check must return OK false with reason "panic", never crash /health.
+- Overall status is "healthy" (HTTP 200) when all checks pass or when zero checks are given.
+- Overall status is "degraded" (HTTP 200) when only non-critical checks fail. Returning 200 keeps the load balancer sending users to this server while the minor issue is fixed.
+- Overall status is "down" (HTTP 503) when any critical check fails. Returning 503 tells the load balancer to stop sending users to this broken server.
+- Sort the returned Checks slice by Name so monitors always see a stable order.
+
+WHERE TO WORK:
+- Edit: health.go, functions RunHealthChecks and runOne.
+- Reference: types.go has Check, CheckResult, Report, and the status constants. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Read RunHealthChecks and spot why checks wait for each other instead of starting together.
+2. Plan how to collect one CheckResult per check without two goroutines writing to the same slot.
+3. Read runOne and ask what happens if c.Run panics before returning an error.
+4. Check the empty-slice case and make sure Checks is sorted by Name before returning.
+
+EDGE CASES TO WATCH:
+- Empty checks slice -> status "healthy", httpStatus 200, checks [].
+- Check exceeds its timeout -> OK false, reason "timeout".
+- Check panics -> OK false, reason "panic", program does not crash.
+- Non-critical check fails while critical checks pass -> status "degraded", httpStatus 200.
+- Any critical check fails -> status "down", httpStatus 503.
+
+FINISH CHECKLIST:
+- RunHealthChecks(ctx, checks) runs all checks concurrently and returns them sorted by Name (tests 1 and 4).
+- runOne(ctx, check) catches panics as reason "panic" and timeouts as reason "timeout" (tests 3 and 5).
+- Status and HTTPStatus follow the healthy/degraded/down rules (tests 1 to 3).
+
+HINTS:
+- Hint 1: Look at the loop in RunHealthChecks and the start of runOne. Ask why checks wait for each other, and what happens if c.Run crashes.
+- Hint 2: Each check needs its own goroutine and its own slot in the results slice. Also, runOne needs a deferred safety net before calling c.Run.
+- Hint 3: In RunHealthChecks, size the results slice upfront, launch one goroutine per check with a WaitGroup, and wait before sorting. In runOne, use a named return value so a deferred recovery function can set the failed result.
+
+---FILE: types.go (readonly)---
+package main
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+)
+
+// Status values for the whole service.
+const (
+	StatusHealthy  = "healthy"
+	StatusDegraded = "degraded"
+	StatusDown     = "down"
+)
+
+// Check describes one dependency check to run.
+type Check struct {
+	Name     string
+	Critical bool
+	Timeout  time.Duration
+	Run      func(ctx context.Context) error
+}
+
+// CheckResult is the outcome of one check.
+type CheckResult struct {
+	Name     string `json:"name"`
+	Critical bool   `json:"critical"`
+	OK       bool   `json:"ok"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// Report is the full /health response.
+type Report struct {
+	Status     string        `json:"status"`
+	HTTPStatus int           `json:"httpStatus"`
+	Checks     []CheckResult `json:"checks"`
+}
+
+func ms(n int) time.Duration {
+	return time.Duration(n) * time.Millisecond
+}
+
+func bgCtx() context.Context {
+	return context.Background()
+}
+
+func okCheck(name string, critical bool) Check {
+	return Check{Name: name, Critical: critical, Timeout: ms(20), Run: func(ctx context.Context) error { return nil }}
+}
+
+func failCheck(name string, critical bool, msg string) Check {
+	return Check{Name: name, Critical: critical, Timeout: ms(20), Run: func(ctx context.Context) error { return errors.New(msg) }}
+}
+
+func hangCheck(name string, critical bool) Check {
+	return Check{Name: name, Critical: critical, Timeout: ms(20), Run: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
+}
+
+func panicCheck(name string, critical bool, msg string) Check {
+	return Check{Name: name, Critical: critical, Timeout: ms(20), Run: func(ctx context.Context) error { panic(msg) }}
+}
+
+// barrierChecks returns two checks that each wait for the other to start.
+// They both pass only if RunHealthChecks runs them concurrently.
+func barrierChecks() []Check {
+	var ready sync.WaitGroup
+	ready.Add(2)
+	gate := make(chan struct{})
+	go func() {
+		ready.Wait()
+		close(gate)
+	}()
+	run := func(ctx context.Context) error {
+		ready.Done()
+		select {
+		case <-gate:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return []Check{
+		{Name: "ledger", Critical: true, Timeout: ms(20), Run: run},
+		{Name: "fraud", Critical: true, Timeout: ms(20), Run: run},
+	}
+}
+
+---FILE: health.go---
+package main
+
+import (
+	"context"
+	"errors"
+	"sort"
+)
+
+// RunHealthChecks runs all checks and builds the overall health report.
+func RunHealthChecks(ctx context.Context, checks []Check) Report {
+	results := make([]CheckResult, 0, len(checks))
+	for _, c := range checks {
+		results = append(results, runOne(ctx, c))
+	}
+
+	sort.Slice(results, func(i, j int) bool {
+		return results[i].Name < results[j].Name
+	})
+
+	status := StatusHealthy
+	httpStatus := 200
+	for _, r := range results {
+		if !r.OK {
+			if r.Critical {
+				status = StatusDown
+				httpStatus = 503
+				break
+			}
+			status = StatusDegraded
+		}
+	}
+
+	return Report{
+		Status:     status,
+		HTTPStatus: httpStatus,
+		Checks:     results,
+	}
+}
+
+func runOne(ctx context.Context, c Check) CheckResult {
+	res := CheckResult{
+		Name:     c.Name,
+		Critical: c.Critical,
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, c.Timeout)
+	defer cancel()
+
+	err := c.Run(checkCtx)
+	if err == nil {
+		res.OK = true
+		return res
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		res.Reason = "timeout"
+		return res
+	}
+	res.Reason = err.Error()
+	return res
+}
+
+---TESTS---
+Input: RunHealthChecks(bgCtx(), []Check{okCheck("sms", false), okCheck("fraud", true), okCheck("cache", false)})
+Expected: {"checks":[{"critical":false,"name":"cache","ok":true},{"critical":true,"name":"fraud","ok":true},{"critical":false,"name":"sms","ok":true}],"httpStatus":200,"status":"healthy"}
+Description: All checks pass and results are sorted alphabetically by name
+
+Input: RunHealthChecks(bgCtx(), []Check{okCheck("ledger", true), failCheck("sms", false, "gateway down")})
+Expected: {"checks":[{"critical":true,"name":"ledger","ok":true},{"critical":false,"name":"sms","ok":false,"reason":"gateway down"}],"httpStatus":200,"status":"degraded"}
+Description: Non-critical failure marks status degraded with HTTP 200
+
+Input: RunHealthChecks(bgCtx(), []Check{hangCheck("ledger", true), okCheck("cache", false)})
+Expected: {"checks":[{"critical":false,"name":"cache","ok":true},{"critical":true,"name":"ledger","ok":false,"reason":"timeout"}],"httpStatus":503,"status":"down"}
+Description: Timed-out critical check records reason timeout and sets status down with HTTP 503
+
+Input: RunHealthChecks(bgCtx(), barrierChecks())
+Expected: {"checks":[{"critical":true,"name":"fraud","ok":true},{"critical":true,"name":"ledger","ok":true}],"httpStatus":200,"status":"healthy"}
+Description: Checks run concurrently so two checks waiting on each other both pass
+
+Input: RunHealthChecks(bgCtx(), []Check{panicCheck("sms", false, "nil config"), okCheck("ledger", true)})
+Expected: {"checks":[{"critical":true,"name":"ledger","ok":true},{"critical":false,"name":"sms","ok":false,"reason":"panic"}],"httpStatus":200,"status":"degraded"}
+Description: A panicking non-critical check is recovered as failed without crashing
+
+---REFERENCE---
+package main
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"sync"
+)
+
+// RunHealthChecks runs all checks concurrently and builds the overall health report.
+func RunHealthChecks(ctx context.Context, checks []Check) Report {
+	results := make([]CheckResult, len(checks))
+	var wg sync.WaitGroup
+	for i, c := range checks {
+		wg.Add(1)
+		go func(idx int, chk Check) {
+			defer wg.Done()
+			results[idx] = runOne(ctx, chk)
+		}(i, c)
+	}
+	wg.Wait()
+
+	sort.Slice(results, func(i, j int) bool {
+		return results[i].Name < results[j].Name
+	})
+
+	status := StatusHealthy
+	httpStatus := 200
+	for _, r := range results {
+		if !r.OK {
+			if r.Critical {
+				status = StatusDown
+				httpStatus = 503
+				break
+			}
+			status = StatusDegraded
+		}
+	}
+
+	return Report{
+		Status:     status,
+		HTTPStatus: httpStatus,
+		Checks:     results,
+	}
+}
+
+func runOne(ctx context.Context, c Check) (res CheckResult) {
+	res = CheckResult{
+		Name:     c.Name,
+		Critical: c.Critical,
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, c.Timeout)
+	defer cancel()
+
+	defer func() {
+		if r := recover(); r != nil {
+			res.OK = false
+			res.Reason = "panic"
+		}
+	}()
+
+	err := c.Run(checkCtx)
+	if err == nil {
+		res.OK = true
+		return res
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		res.Reason = "timeout"
+		return res
+	}
+	res.Reason = err.Error()
+	return res
+}
