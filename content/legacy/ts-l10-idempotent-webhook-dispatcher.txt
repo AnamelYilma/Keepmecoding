@@ -1,0 +1,273 @@
+---METADATA---
+track: 8
+level: 10
+type: Build Logic
+topic: Distributed Systems
+title: Idempotent Webhook Dispatcher with Leases
+summary: Build a webhook dispatcher with an idempotency registry and timed leases so duplicate deliveries replay the saved result, active workers block rivals, and crashed workers can be replaced.
+editableLanguage: typescript
+editableFiles: src/event-pipeline.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- An online clothing shop receives delivery webhooks from a shipping carrier. When a parcel arrives, the shop emails the receipt and adds loyalty points.
+- The carrier often sends the same webhook twice, or two worker servers pick up retries at the same time. Without a shared guard, the shopper gets two emails and double points.
+- If a worker crashes mid-job, its lock must expire so another worker can finish the delivery later.
+- webhook = an automatic HTTP message one server sends to another when an event happens.
+- idempotency = running the same event more than once produces the same outcome as running it once.
+- lease = a timed lock (`expiresAtMs`) that one worker holds while processing an event.
+- replay = sending back the saved response from the first run instead of running the handler again.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Build `IdempotencyRegistry` and `processWebhookEvent` in `src/event-pipeline.ts`.
+- The question `processWebhookEvent` answers: should this worker run the handler now, return a saved response, or back off because another worker holds an active lease?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: `IdempotencyRegistry` methods are stubs and `processWebhookEvent` always returns `LOCKED` without running the handler.
+- Expected: the first delivery acquires a lease, runs the handler once, marks the event `COMPLETED`, and returns `PROCESSED` with the response.
+- Expected: a repeat delivery after completion returns `DUPLICATE` with the saved response without running the handler again.
+- Expected: a concurrent delivery while an active lease is held returns `LOCKED`. Once `nowMs >= expiresAtMs`, a new worker can take over the expired lease.
+
+LEARN FIRST:
+- Lease expiry with injected time = store `expiresAtMs` (`nowMs + leaseDurationMs`) instead of a permanent boolean flag, so a crashed worker does not block an event forever.
+    function canTakeLease(expiresAtMs: number | null, nowMs: number): boolean {
+      if (expiresAtMs === null) return true;
+      return nowMs >= expiresAtMs;
+    }
+    console.log(canTakeLease(5000, 4999), canTakeLease(5000, 5000)); // prints: false true
+
+BUSINESS LOGIC:
+- If an event is already `COMPLETED`, return `{ status: "DUPLICATE", eventId: event.id, response: existing.result }` right away. Replaying the saved response prevents double emails and double points.
+- `acquireLease(eventId, leaseDurationMs, nowMs)` returns `false` if `eventId` is blank or `leaseDurationMs <= 0` or not finite. Broken inputs must never create stuck locks.
+- `acquireLease` returns `false` if the event is already `COMPLETED`, or if it is `PROCESSING` and `nowMs < expiresAtMs`. An active worker must finish without a rival running beside it.
+- When no record exists, or the record is `PROCESSING` with `nowMs >= expiresAtMs`, `acquireLease` stores `{ status: "PROCESSING", expiresAtMs: nowMs + leaseDurationMs }` and returns `true`. At the exact expiry millisecond, the old worker is treated as timed out.
+- `processWebhookEvent` uses a 5000 ms lease (`DEFAULT_LEASE_MS = 5000`) when calling `acquireLease`.
+- `markCompleted(eventId, result)` saves `{ status: "COMPLETED", expiresAtMs: Infinity, result }`. Any result value (including `0`, `false`, or `null`) must be preserved on replay.
+- If `handler(event)` throws or rejects, `processWebhookEvent` must call `releaseLease(event.id)` and rethrow the error. Releasing on failure lets the next retry run immediately instead of waiting 5000 ms.
+- `releaseLease(eventId)` removes the record only if its status is not `COMPLETED`. A late release must never erase a finished result.
+
+TARGET BOUNDARY:
+- Edit: `src/event-pipeline.ts`, class `IdempotencyRegistry` and function `processWebhookEvent`.
+- Reference: `src/types.ts` has `EventStatus`, `WebhookEvent`, `DispatchResult`, `LeaseRecord`, and `DEFAULT_LEASE_MS`. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- A `COMPLETED` event never runs its handler a second time, even if `acquireLease` or `releaseLease` is called later.
+- At most one worker holds an active lease (`nowMs < expiresAtMs`) for a given `eventId`.
+- A failed handler never leaves a permanent lock behind.
+- `nowMs` is always passed in; never call `Date.now()`.
+
+HOW TO APPROACH THIS:
+1. Build `IdempotencyRegistry` first: validate `eventId` and `leaseDurationMs`, then handle the three states (missing, `COMPLETED`, `PROCESSING` active vs expired).
+2. Protect `COMPLETED` records in both `acquireLease` and `releaseLease`.
+3. In `processWebhookEvent`, check for an existing `COMPLETED` record before trying to acquire a lease.
+4. Wrap `await handler(event)` in `try/catch` so errors release the lease before rethrowing.
+
+EDGE CASES & CONSTRAINTS:
+- First delivery of `evt_1` -> `{ status: "PROCESSED", eventId: "evt_1", response }`.
+- Repeat delivery of `evt_1` -> `{ status: "DUPLICATE", eventId: "evt_1", response }` and handler is not called again.
+- Delivery while lease is active (`nowMs < expiresAtMs`) -> `{ status: "LOCKED", eventId }`.
+- Delivery at exact expiry (`nowMs === expiresAtMs`) -> lease is expired, new worker acquires and returns `PROCESSED`.
+- Handler throws on first attempt -> lease is released, second attempt acquires and returns `PROCESSED`.
+- `releaseLease` called on a `COMPLETED` event -> record stays `COMPLETED`.
+- `acquireLease("", 5000, 1000)` or `acquireLease("e1", 0, 1000)` -> returns `false`.
+
+FINISH CHECKLIST:
+- `IdempotencyRegistry.acquireLease`, `markCompleted`, `releaseLease`, and `getRecord` manage lease state and expiry (tests 1 to 8).
+- `processWebhookEvent` returns `PROCESSED`, `DUPLICATE`, or `LOCKED` and releases the lease on handler failure (tests 1 to 6).
+
+HINTS:
+- Hint 1: Trace test 4 at the exact expiry millisecond. Ask whether a worker arriving at that moment is still blocked or can take over.
+- Hint 2: In `releaseLease`, check the stored record's status before deleting it so a finished event keeps its saved response.
+- Hint 3: In `processWebhookEvent`, check `getRecord` for `COMPLETED`, then call `acquireLease`, then run `handler` inside `try/catch` to either `markCompleted` or `releaseLease`.
+
+---FILE: src/types.ts (readonly)---
+export type EventStatus = 'PENDING' | 'PROCESSING' | 'COMPLETED' | 'FAILED';
+
+export interface WebhookEvent {
+  id: string;
+  eventType: string;
+  payload: Record<string, unknown>;
+}
+
+export interface DispatchResult {
+  status: 'PROCESSED' | 'DUPLICATE' | 'LOCKED';
+  eventId: string;
+  response?: unknown;
+}
+
+export interface LeaseRecord {
+  status: EventStatus;
+  expiresAtMs: number;
+  result?: unknown;
+}
+
+export const DEFAULT_LEASE_MS = 5000;
+
+---FILE: src/event-pipeline.ts---
+import {
+  DEFAULT_LEASE_MS,
+  type DispatchResult,
+  type LeaseRecord,
+  type WebhookEvent,
+} from './types';
+
+export class IdempotencyRegistry {
+  private records = new Map<string, LeaseRecord>();
+
+  acquireLease(eventId: string, leaseDurationMs: number, nowMs: number): boolean {
+    // TODO: validate inputs, reject COMPLETED or active PROCESSING, otherwise set PROCESSING lease
+    return false;
+  }
+
+  markCompleted(eventId: string, result: unknown): void {
+    // TODO: set status to COMPLETED and store result
+  }
+
+  releaseLease(eventId: string): void {
+    // TODO: delete lease only if not COMPLETED
+  }
+
+  getRecord(eventId: string): LeaseRecord | null {
+    return this.records.get(eventId) ?? null;
+  }
+}
+
+export async function processWebhookEvent(
+  registry: IdempotencyRegistry,
+  event: WebhookEvent,
+  nowMs: number,
+  handler: (e: WebhookEvent) => Promise<unknown>
+): Promise<DispatchResult> {
+  // TODO: 1. Return DUPLICATE if already COMPLETED
+  // 2. Try acquireLease with DEFAULT_LEASE_MS; return LOCKED if false
+  // 3. Run handler inside try/catch, markCompleted on success, releaseLease on error
+  return { status: 'LOCKED', eventId: event.id };
+}
+
+---TESTS---
+Input: const reg = new IdempotencyRegistry(); await processWebhookEvent(reg, { id: "evt_1", eventType: "parcel.delivered", payload: { orderId: "o1" } }, 1000, async () => ({ emailed: true, points: 50 }))
+Expected: { "status": "PROCESSED", "eventId": "evt_1", "response": { "emailed": true, "points": 50 } }
+Description: First webhook delivery runs the handler and returns PROCESSED with the response
+
+Input: (async () => { const reg = new IdempotencyRegistry(); let calls = 0; const e = { id: "evt_1", eventType: "parcel.delivered", payload: {} }; await processWebhookEvent(reg, e, 1000, async () => { calls++; return { points: 50 }; }); const second = await processWebhookEvent(reg, e, 1200, async () => { calls++; return { points: 99 }; }); return [second, calls]; })()
+Expected: [{ "status": "DUPLICATE", "eventId": "evt_1", "response": { "points": 50 } }, 1]
+Description: Duplicate delivery returns DUPLICATE with the stored response without calling the handler again
+
+Input: (async () => { const reg = new IdempotencyRegistry(); reg.acquireLease("evt_2", 5000, 1000); let calls = 0; const res = await processWebhookEvent(reg, { id: "evt_2", eventType: "parcel.delivered", payload: {} }, 5999, async () => { calls++; return { ok: true }; }); return [res, calls]; })()
+Expected: [{ "status": "LOCKED", "eventId": "evt_2" }, 0]
+Description: Active lease blocks a second worker at nowMs 5999 and returns LOCKED
+
+Input: (async () => { const reg = new IdempotencyRegistry(); reg.acquireLease("evt_2", 5000, 1000); const res = await processWebhookEvent(reg, { id: "evt_2", eventType: "parcel.delivered", payload: {} }, 6000, async () => ({ takenOver: true })); return res; })()
+Expected: { "status": "PROCESSED", "eventId": "evt_2", "response": { "takenOver": true } }
+Description: Exact boundary nowMs === expiresAtMs (6000) lets a new worker take over the expired lease
+
+Input: (async () => { const reg = new IdempotencyRegistry(); reg.acquireLease("evt_3", 5000, 1000); const res = await processWebhookEvent(reg, { id: "evt_3", eventType: "parcel.delivered", payload: {} }, 9000, async () => ({ recovered: true })); return res; })()
+Expected: { "status": "PROCESSED", "eventId": "evt_3", "response": { "recovered": true } }
+Description: Past-expiry lease at nowMs 9000 is taken over and processed
+
+Input: (async () => { const reg = new IdempotencyRegistry(); const e = { id: "evt_4", eventType: "parcel.delivered", payload: {} }; let threw = false; try { await processWebhookEvent(reg, e, 1000, async () => { throw new Error("smtp down"); }); } catch { threw = true; } const retry = await processWebhookEvent(reg, e, 1050, async () => ({ retried: true })); return [threw, retry]; })()
+Expected: [true, { "status": "PROCESSED", "eventId": "evt_4", "response": { "retried": true } }]
+Description: Handler failure releases the lease immediately so the next retry can process
+
+Input: (async () => { const reg = new IdempotencyRegistry(); const e = { id: "evt_5", eventType: "parcel.delivered", payload: {} }; await processWebhookEvent(reg, e, 1000, async () => 0); reg.releaseLease("evt_5"); const canAcquire = reg.acquireLease("evt_5", 5000, 2000); const dup = await processWebhookEvent(reg, e, 2100, async () => 99); return [canAcquire, dup]; })()
+Expected: [false, { "status": "DUPLICATE", "eventId": "evt_5", "response": 0 }]
+Description: releaseLease and acquireLease cannot overwrite a COMPLETED record, and falsy response 0 is preserved
+
+Input: const reg = new IdempotencyRegistry(); [reg.acquireLease("", 5000, 1000), reg.acquireLease("  ", 5000, 1000), reg.acquireLease("evt_6", 0, 1000), reg.acquireLease("evt_6", -10, 1000), reg.getRecord("missing")]
+Expected: [false, false, false, false, null]
+Description: Invalid eventId or non-positive leaseDurationMs is rejected and unknown records return null
+
+---REFERENCE---
+import {
+  DEFAULT_LEASE_MS,
+  type DispatchResult,
+  type LeaseRecord,
+  type WebhookEvent,
+} from './types';
+
+export class IdempotencyRegistry {
+  private records = new Map<string, LeaseRecord>();
+
+  acquireLease(eventId: string, leaseDurationMs: number, nowMs: number): boolean {
+    if (
+      !eventId.trim() ||
+      !Number.isFinite(leaseDurationMs) ||
+      leaseDurationMs <= 0 ||
+      !Number.isFinite(nowMs)
+    ) {
+      return false;
+    }
+
+    const existing = this.records.get(eventId);
+    if (existing) {
+      if (existing.status === 'COMPLETED') {
+        return false;
+      }
+      if (existing.status === 'PROCESSING' && nowMs < existing.expiresAtMs) {
+        return false;
+      }
+    }
+
+    this.records.set(eventId, {
+      status: 'PROCESSING',
+      expiresAtMs: nowMs + leaseDurationMs,
+    });
+    return true;
+  }
+
+  markCompleted(eventId: string, result: unknown): void {
+    this.records.set(eventId, {
+      status: 'COMPLETED',
+      expiresAtMs: Infinity,
+      result,
+    });
+  }
+
+  releaseLease(eventId: string): void {
+    const existing = this.records.get(eventId);
+    if (existing && existing.status !== 'COMPLETED') {
+      this.records.delete(eventId);
+    }
+  }
+
+  getRecord(eventId: string): LeaseRecord | null {
+    return this.records.get(eventId) ?? null;
+  }
+}
+
+export async function processWebhookEvent(
+  registry: IdempotencyRegistry,
+  event: WebhookEvent,
+  nowMs: number,
+  handler: (e: WebhookEvent) => Promise<unknown>
+): Promise<DispatchResult> {
+  const existing = registry.getRecord(event.id);
+  if (existing && existing.status === 'COMPLETED') {
+    return {
+      status: 'DUPLICATE',
+      eventId: event.id,
+      response: existing.result,
+    };
+  }
+
+  const acquired = registry.acquireLease(event.id, DEFAULT_LEASE_MS, nowMs);
+  if (!acquired) {
+    return { status: 'LOCKED', eventId: event.id };
+  }
+
+  try {
+    const res = await handler(event);
+    registry.markCompleted(event.id, res);
+    return {
+      status: 'PROCESSED',
+      eventId: event.id,
+      response: res,
+    };
+  } catch (err) {
+    registry.releaseLease(event.id);
+    throw err;
+  }
+}
