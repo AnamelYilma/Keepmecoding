@@ -1,0 +1,179 @@
+---METADATA---
+track: 5
+level: 4
+type: Build Logic
+topic: Admin
+title: Build Hospital Staff Audit Log
+summary: Build the audit log builder for a hospital staff portal: record only fields that changed, sort them by name, and hide secret values.
+editableLanguage: typescript
+editableFiles: src/audit.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A hospital IT admin updates a nurse's staff account, such as changing their ward or resetting their password.
+- When a mistake or breach happens later, the security team checks the log to see who changed what and when.
+- Today the log saves nothing. If someone writes a raw password into the log, that is a serious breach too.
+- audit log = a permanent record of who changed what and when, used to investigate problems later.
+- diff = a list of only the differences between the old values and the new values.
+- redact = replace a secret value with "[REDACTED]" so investigators see that it changed without seeing the secret.
+- case-insensitive = matching text whether letters are uppercase or lowercase, so "Password" matches "password".
+
+GOAL:
+- Write isSensitiveField and buildAuditEntry. Together they answer: which fields changed, and what is safe to write in the log?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: isSensitiveField always returns false, and buildAuditEntry returns an empty changes list.
+- Expected: buildAuditEntry records only fields that changed, uses "missing" for added or removed fields, redacts secrets, and sorts changes by field name.
+
+LEARN FIRST:
+- Set = a collection with no duplicates. Combine keys from two objects and sort them so the order is always the same.
+    const a = { color: "red", size: "M" };
+    const b = { size: "L", price: 10 };
+    const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
+    console.log(keys.join(", ")); // prints: color, price, size
+- Case-insensitive match = turn both strings to lowercase with ".toLowerCase()" before comparing, so "PIN" matches "pin".
+    const blocked = new Set(["pin", "cvv"]);
+    console.log(blocked.has("PIN".toLowerCase())); // prints: true
+
+BUSINESS LOGIC:
+- Only fields whose value really changed appear in changes. If ward stayed "ER", do not log it, because unchanged fields hide real changes in noise.
+- Added and removed fields count as changes. Use "missing" for oldValue when a field is added, and for newValue when a field is removed, so investigators can tell an addition apart from an edit.
+- Compare values strictly so 1 and "1", or null and a missing key, count as different. A type change or clearing a field is a real change.
+- Sensitive fields (password, token, apiKey, ssn, secret, matched case-insensitively by exact name) must show "[REDACTED]" for both oldValue and newValue when they change. Investigators must know a password changed without seeing the old or new password.
+- If a sensitive field did not change, do not log it at all.
+- Values are simple primitives (string, number, boolean, or null). Nested objects are out of scope.
+- Sort changes by field name (standard alphabetical sort). Comparing logs across two servers is hard if the same change prints in a different order.
+- Keep actor and at as passed in, so every entry records who made the change and when.
+
+WHERE TO WORK:
+- Edit: src/audit.ts, functions isSensitiveField and buildAuditEntry.
+- Reference: src/types.ts has FieldChange, AuditEntry, and SENSITIVE_FIELDS. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Start with isSensitiveField. Turn the field name lowercase before checking SENSITIVE_FIELDS.
+2. Collect every key from both before and after, remove duplicates, and sort the list.
+3. For each key, read whether it exists in before and after. Use "missing" when a key is not present.
+4. Skip keys where the old and new values are equal. Otherwise redact sensitive fields and push a FieldChange.
+
+EDGE CASES TO WATCH:
+- Field value is the same in before and after (even a sensitive field like ssn) -> not included in changes.
+- Field added in after -> oldValue is "missing", newValue is the new value. If sensitive, both are "[REDACTED]".
+- Field removed from after -> oldValue is the old value, newValue is "missing". If sensitive, both are "[REDACTED]".
+- Value changes from 1 to "1", or a key with null is removed -> counted as a change (not equal, not missing).
+- Mixed case sensitive field like "Password" or "apiKey" -> both oldValue and newValue become "[REDACTED]".
+- Empty before and after objects -> changes is [].
+
+FINISH CHECKLIST:
+- isSensitiveField(field) returns true for any name in SENSITIVE_FIELDS regardless of letter case (checked via test 2).
+- buildAuditEntry(actor, at, before, after) returns { actor, at, changes } sorted by field with redaction applied (tests 1 to 5).
+
+HINTS:
+- Hint 1: Start with isSensitiveField. Turn both the input name and the list entries lowercase before comparing.
+- Hint 2: Be careful when reading a key whose value is null or false. Check whether the key exists on the object instead of testing if the value is truthy.
+- Hint 3: Collect and sort all unique keys from both objects, skip keys where both objects have the same value, then redact any sensitive field when building each change.
+
+---FILE: src/types.ts (readonly)---
+export interface FieldChange {
+  field: string;
+  oldValue: unknown;
+  newValue: unknown;
+}
+
+export interface AuditEntry {
+  actor: string;
+  at: number; // milliseconds since 1970
+  changes: FieldChange[];
+}
+
+export const SENSITIVE_FIELDS = [
+  "password",
+  "token",
+  "apiKey",
+  "ssn",
+  "secret",
+] as const;
+
+---FILE: src/audit.ts---
+import { SENSITIVE_FIELDS, type AuditEntry, type FieldChange } from "./types";
+
+export function isSensitiveField(field: string): boolean {
+  // TODO: match SENSITIVE_FIELDS case-insensitively.
+  void SENSITIVE_FIELDS;
+  void field;
+  return false;
+}
+
+export function buildAuditEntry(
+  actor: string,
+  at: number,
+  before: Record<string, unknown>,
+  after: Record<string, unknown>
+): AuditEntry {
+  // TODO: diff before and after, redact sensitive fields, and sort changes by field.
+  void before;
+  void after;
+  return { actor, at, changes: [] };
+}
+
+---TESTS---
+Input: buildAuditEntry("admin-1", 1700000000000, { role: "nurse", ward: "ER", email: "n@clinic.test" }, { role: "charge-nurse", ward: "ER", phone: "555-0101" })
+Expected: { "actor": "admin-1", "at": 1700000000000, "changes": [{ "field": "email", "oldValue": "n@clinic.test", "newValue": "missing" }, { "field": "phone", "oldValue": "missing", "newValue": "555-0101" }, { "field": "role", "oldValue": "nurse", "newValue": "charge-nurse" }] }
+Description: Records changed, added, and removed fields sorted by field name while omitting unchanged fields
+
+Input: buildAuditEntry("admin-2", 1700000005000, { secret: "test_sec_old", Password: "test_pw_old", token: "test_tok_1", ward: "ICU" }, { secret: "test_sec_new", Password: "test_pw_new", token: "test_tok_1", ward: "ICU", apiKey: "test_key_123" })
+Expected: { "actor": "admin-2", "at": 1700000005000, "changes": [{ "field": "Password", "oldValue": "[REDACTED]", "newValue": "[REDACTED]" }, { "field": "apiKey", "oldValue": "[REDACTED]", "newValue": "[REDACTED]" }, { "field": "secret", "oldValue": "[REDACTED]", "newValue": "[REDACTED]" }] }
+Description: Redacts changed and added sensitive fields case-insensitively and sorts them while skipping unchanged secrets
+
+Input: buildAuditEntry("admin-1", 1700000010000, { ssn: "000-00-0001", active: true }, { ssn: "000-00-0001", active: true })
+Expected: { "actor": "admin-1", "at": 1700000010000, "changes": [] }
+Description: Unchanged fields including sensitive ones produce an empty changes list
+
+Input: buildAuditEntry("admin-3", 1700000015000, { badge: 1, note: null }, { badge: "1" })
+Expected: { "actor": "admin-3", "at": 1700000015000, "changes": [{ "field": "badge", "oldValue": 1, "newValue": "1" }, { "field": "note", "oldValue": null, "newValue": "missing" }] }
+Description: Strict comparison catches 1 vs "1" and treats a removed null field as changed to "missing"
+
+Input: buildAuditEntry("admin-1", 1700000020000, {}, {})
+Expected: { "actor": "admin-1", "at": 1700000020000, "changes": [] }
+Description: Empty before and after objects produce no changes
+
+---REFERENCE---
+import { SENSITIVE_FIELDS, type AuditEntry, type FieldChange } from "./types";
+
+const sensitiveSet = new Set(SENSITIVE_FIELDS.map((name) => name.toLowerCase()));
+
+export function isSensitiveField(field: string): boolean {
+  return sensitiveSet.has(field.toLowerCase());
+}
+
+export function buildAuditEntry(
+  actor: string,
+  at: number,
+  before: Record<string, unknown>,
+  after: Record<string, unknown>
+): AuditEntry {
+  const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
+  const changes: FieldChange[] = [];
+
+  for (const field of keys) {
+    const hasBefore = Object.prototype.hasOwnProperty.call(before, field);
+    const hasAfter = Object.prototype.hasOwnProperty.call(after, field);
+    const oldRaw = hasBefore ? before[field] : "missing";
+    const newRaw = hasAfter ? after[field] : "missing";
+
+    if (hasBefore && hasAfter && oldRaw === newRaw) {
+      continue;
+    }
+
+    const redact = isSensitiveField(field);
+    changes.push({
+      field,
+      oldValue: redact ? "[REDACTED]" : oldRaw,
+      newValue: redact ? "[REDACTED]" : newRaw,
+    });
+  }
+
+  return { actor, at, changes };
+}
