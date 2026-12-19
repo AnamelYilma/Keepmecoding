@@ -1,0 +1,245 @@
+---METADATA---
+track: 1
+level: 4
+type: Fix Bug
+topic: Authorization
+title: Fix Order Field Filter per Role
+summary: A food delivery API shows each role only some order fields. Unknown roles see everything, and the second view of an order loses fields. Fix the Go filter.
+editableLanguage: go
+editableFiles: view.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A food delivery app has three kinds of users for one order: the customer, the courier, and the restaurant.
+- The courier needs the phone and address. The restaurant needs the dishes and a name for the bag.
+- Two bugs reached production. A new staff role, not on any list yet, got the full order, platform fee included.
+- And a screen that shows two views of one order showed the second view almost empty.
+- role = the kind of user, read from the login token as text, like "courier".
+- platform fee = the part of the price the app keeps. It is a business secret.
+- view = the order as one role sees it: a map with only the allowed fields.
+
+GOAL:
+- Fix FilterFields and OrderView in view.go.
+- OrderView answers one question: which fields of this order may this role see?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: an unknown role gets every field of the order. Making a second view from the same map gives a view with fields missing.
+- Expected: an unknown role gets ErrUnknownRole and no data. Every view is built fresh, and the map it came from stays the same.
+
+LEARN FIRST:
+- Map sharing = when you pass a map to a function, the function gets the same map, not a copy. A delete inside it changes the caller's map.
+- nil map = a map variable that was never made. You can read it, but writing to it panics. panic = a Go crash that stops the request.
+- Use make to get a new, empty map that you own.
+    package main
+
+    import "fmt"
+
+    func dropB(m map[string]int) {
+        delete(m, "b")
+    }
+
+    func main() {
+        stock := map[string]int{"a": 1, "b": 2}
+        dropB(stock)
+        fmt.Println(stock) // prints: map[a:1]
+
+        var empty map[string]int
+        fmt.Println(empty["x"], len(empty)) // prints: 0 0
+
+        fresh := make(map[string]int)
+        fresh["x"] = 7
+        fmt.Println(fresh) // prints: map[x:7]
+    }
+
+BUSINESS LOGIC:
+- A role sees only the fields on its list in visibleFields. A new field then stays hidden until someone adds it to a list on purpose.
+- platformFeeCents is on no list, so no role ever sees it. Couriers and restaurants who see the fee start to argue about their pay.
+- An unknown role gets ErrUnknownRole and a nil map. This includes "", "Courier" with a capital C, and "admin". When the server is unsure, it must show nothing, not everything.
+- FilterFields must never change the map it gets. One screen builds several role views from the same map, one after another.
+- FilterFields always returns a real map, even for nil input or an empty list. A nil map turns into "null" in JSON, and the phone app expects "{}".
+
+WHERE TO WORK:
+- Edit: view.go, functions FilterFields and OrderView. toMap already works, keep it.
+- Reference: types.go has the Order struct, visibleFields, ErrUnknownRole and sampleOrder for the tests. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Read OrderView and follow a role that is not in visibleFields. Where does it go, and what does it send back?
+2. Read FilterFields and ask: whose map does delete change?
+3. Decide where the view should live so the input map is only read, never written.
+4. Run test 3 in your head: one map, then a courier view, then a restaurant view.
+
+EDGE CASES TO WATCH:
+- OrderView(sampleOrder(), "courier") -> id, restaurant, customerName, customerPhone, deliveryAddress, courierPayCents.
+- OrderView(order, "") or "Courier" or "admin" -> nil, ErrUnknownRole.
+- One map, courier view then restaurant view -> 6 fields, then 4 fields. The map still has all 9.
+- FilterFields(nil, []string{"id"}) -> an empty map, not nil.
+- FilterFields(m, nil) -> an empty map.
+
+FINISH CHECKLIST:
+- FilterFields(m, allowed) returns a new map with only the allowed keys, and never changes m (tests 3 and 4).
+- OrderView(o, role) returns the role's view, or nil and ErrUnknownRole (tests 1, 2 and 5).
+
+HINTS:
+- Hint 1: In OrderView, read the "not ok" branch and its comment. Ask who sees the data when the role is unknown.
+- Hint 2: Deleting from the input works on the caller's map. Think about the opposite direction: start empty and add.
+- Hint 3: FilterFields has three steps. Get a map you own. Walk the allowed names and copy only the ones the input has. Return your map.
+
+---FILE: types.go (readonly)---
+package main
+
+import "errors"
+
+// ErrUnknownRole means the role from the token is not one we know.
+var ErrUnknownRole = errors.New("unknown role")
+
+// Order is one food order. The json tags are the field names the API uses.
+type Order struct {
+	ID               string   `json:"id"`
+	Restaurant       string   `json:"restaurant"`
+	Items            []string `json:"items"`
+	TotalCents       int      `json:"totalCents"`
+	CustomerName     string   `json:"customerName"`
+	CustomerPhone    string   `json:"customerPhone"`
+	DeliveryAddress  string   `json:"deliveryAddress"`
+	CourierPayCents  int      `json:"courierPayCents"`
+	PlatformFeeCents int      `json:"platformFeeCents"`
+}
+
+// visibleFields is the allowlist: the JSON names each role may see.
+var visibleFields = map[string][]string{
+	"customer":   {"id", "restaurant", "items", "totalCents", "deliveryAddress"},
+	"courier":    {"id", "restaurant", "customerName", "customerPhone", "deliveryAddress", "courierPayCents"},
+	"restaurant": {"id", "items", "totalCents", "customerName"},
+}
+
+// Test data.
+func sampleOrder() Order {
+	return Order{
+		ID:               "o-77",
+		Restaurant:       "Blue Nile Kitchen",
+		Items:            []string{"tibs", "injera"},
+		TotalCents:       2450,
+		CustomerName:     "Dawit",
+		CustomerPhone:    "+251-911-000-222",
+		DeliveryAddress:  "Bole Road 12",
+		CourierPayCents:  300,
+		PlatformFeeCents: 490,
+	}
+}
+
+func errIs(err, target error) bool {
+	return errors.Is(err, target)
+}
+
+---FILE: view.go---
+package main
+
+import (
+	"encoding/json"
+	"slices"
+)
+
+// toMap turns a struct into a map keyed by its JSON names.
+func toMap(v any) (map[string]any, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// FilterFields keeps only the allowed keys.
+func FilterFields(m map[string]any, allowed []string) map[string]any {
+	for k := range m {
+		if !slices.Contains(allowed, k) {
+			delete(m, k)
+		}
+	}
+	return m
+}
+
+// OrderView returns the fields of o that this role may see.
+func OrderView(o Order, role string) (map[string]any, error) {
+	m, err := toMap(o)
+	if err != nil {
+		return nil, err
+	}
+	allowed, ok := visibleFields[role]
+	if !ok {
+		// Unknown role: send everything so the app does not break.
+		return m, nil
+	}
+	return FilterFields(m, allowed), nil
+}
+
+---TESTS---
+Input: func() any { v, err := OrderView(sampleOrder(), "courier"); return []any{v, err == nil} }()
+Expected: [{"id": "o-77", "restaurant": "Blue Nile Kitchen", "customerName": "Dawit", "customerPhone": "+251-911-000-222", "deliveryAddress": "Bole Road 12", "courierPayCents": 300}, true]
+Description: A courier sees contact and pay fields, but not the dishes, the total or the platform fee
+
+Input: func() any { out := []any{}; for _, r := range []string{"", "Courier", "admin"} { v, err := OrderView(sampleOrder(), r); out = append(out, []any{v == nil, errIs(err, ErrUnknownRole)}) }; return out }()
+Expected: [[true, true], [true, true], [true, true]]
+Description: Empty, wrong case and unknown roles get no data and ErrUnknownRole
+
+Input: func() any { m, _ := toMap(sampleOrder()); c := FilterFields(m, visibleFields["courier"]); r := FilterFields(m, visibleFields["restaurant"]); return []any{len(c), len(r), len(m)} }()
+Expected: [6, 4, 9]
+Description: The trap: two views from one map are both complete, and the source map keeps all 9 fields
+
+Input: []any{FilterFields(nil, []string{"id"}), FilterFields(map[string]any{"id": "x"}, nil)}
+Expected: [{}, {}]
+Description: Nil input or an empty allowlist gives an empty map, not nil
+
+Input: func() any { out := []any{}; for _, r := range []string{"customer", "courier", "restaurant"} { v, _ := OrderView(sampleOrder(), r); _, has := v["platformFeeCents"]; out = append(out, has) }; return out }()
+Expected: [false, false, false]
+Description: No known role ever sees the platform fee
+
+---REFERENCE---
+package main
+
+import (
+	"encoding/json"
+)
+
+// toMap turns a struct into a map keyed by its JSON names.
+func toMap(v any) (map[string]any, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// FilterFields returns a new map with only the allowed keys. It never changes m.
+func FilterFields(m map[string]any, allowed []string) map[string]any {
+	out := make(map[string]any, len(allowed))
+	for _, k := range allowed {
+		if v, ok := m[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// OrderView returns the fields of o that this role may see.
+func OrderView(o Order, role string) (map[string]any, error) {
+	allowed, ok := visibleFields[role]
+	if !ok {
+		return nil, ErrUnknownRole
+	}
+	m, err := toMap(o)
+	if err != nil {
+		return nil, err
+	}
+	return FilterFields(m, allowed), nil
+}
