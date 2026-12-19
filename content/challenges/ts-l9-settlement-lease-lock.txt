@@ -1,0 +1,320 @@
+---METADATA---
+track: 8
+level: 9
+type: Build Logic
+topic: Scaling
+title: Distributed Lock and Fencing for Settlement
+summary: Build a closure-based distributed lock store with lease expiry and fencing tokens for an end-of-day bank settlement job, plus a ledger that rejects stale writes from paused workers.
+editableLanguage: typescript
+editableFiles: src/lock.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A bank runs an end-of-day settlement job across four worker servers. Only one server may close the day's books and write the final totals.
+- Each server grabs a distributed lock before starting. If a worker hits a garbage collection pause, its lease expires and another worker takes over.
+- A lock alone is not enough when a worker pauses. The frozen worker can wake up later, write old totals, and release the new worker's lock.
+- distributed lock = a shared lock outside any single worker, so multiple servers agree who owns the job.
+- lease = a timed lock that expires at a set millisecond timestamp, so a crashed server cannot block settlement forever.
+- TTL = time to live, how many milliseconds a lease stays valid before it expires.
+- garbage collection pause = a freeze when a server stops all work to clean up memory and misses its lease expiry without knowing it.
+- fencing token = a monotonic (always increasing) number that goes up by 1 on every acquire. The ledger keeps the highest token seen and rejects stale (outdated) tokens.
+- discriminated union = a TypeScript return type with an ok flag and a code so callers handle every failure without exceptions.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Build createLockStore and createSettlementLedger in src/lock.ts.
+- The question this system answers: does this worker still own the active lease, and is its fencing token recent enough to write?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: createLockStore and createSettlementLedger are stubs that reject every call.
+- Expected: acquire grants a lease with a strictly increasing token when free or expired. renew extends only an active lease for the matching owner and token.
+- Expected: release frees only the matching owner and token. write rejects any token below the highest seen.
+
+LEARN FIRST:
+- Closure encapsulation = keeping mutable state inside a factory function instead of public properties, so callers cannot edit nextToken or highestToken from outside.
+    function createTicketDispenser() {
+      let next = 0;
+      return {
+        issue(): number {
+          next += 1;
+          return next;
+        },
+        last(): number {
+          return next;
+        },
+      };
+    }
+    const d = createTicketDispenser();
+    console.log(d.issue(), d.issue(), d.last()); // prints: 1 2 2
+
+BUSINESS LOGIC:
+- acquire(owner, ttlMs) succeeds when no lease is held or the current lease has expired (now >= expiresAt). It returns a new lease whose token is 1 higher than the previous acquire. Rising tokens let the ledger tell an old paused worker apart from the current owner.
+- acquire fails with { ok: false, code: "lock_held" } if an active lease is still held (now < expiresAt), even by the same owner. Letting the same owner re-acquire early would overlap two runs.
+- renew(owner, token, ttlMs) succeeds only if a lease is held, owner and token match, and now < expiresAt. It keeps the same token and sets expiresAt to now + ttlMs. If owner or token does not match, return "not_owner". If owner and token match but now >= expiresAt, return "expired".
+- release(owner, token) frees the lock only if a lease is held and both owner and token match. Otherwise it returns { ok: false, code: "not_owner" }. A late release from an old holder must never drop a newer holder's lock.
+- peek() returns a copy of the active lease if held and now < expiresAt, or null otherwise. Returning a copy stops callers from mutating internal state.
+- createSettlementLedger().write(token, settlementId, totalCents) rejects any token lower than highestToken with { ok: false, code: "stale_token", highestToken }. The ledger itself checks the token so a paused worker cannot settle the day's books twice. Equal tokens are allowed because one holder may record several entries during its lease.
+- Invalid inputs (blank owner, non-finite or non-positive ttlMs, non-integer or non-positive token, blank settlementId, non-finite totalCents) return { ok: false, code: "invalid_input" } without changing state. Bad inputs must never corrupt the lock or record broken totals.
+
+TARGET BOUNDARY:
+- Edit: src/lock.ts, functions createLockStore and createSettlementLedger.
+- Reference: src/types.ts has Lease, LockStore, SettlementLedger, SettlementEntry, and the result unions. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- Fencing tokens strictly increase by 1 on every successful acquire, never resetting after release or expiry.
+- At most one owner holds an active lease at any timestamp.
+- A paused worker with an old token cannot write to the ledger after a newer token has written, and cannot release a newer lease.
+- Returned Lease objects and entries() arrays are copies, so external mutations cannot corrupt the store.
+
+HOW TO APPROACH THIS:
+1. Keep private variables inside each factory closure: held flag, current lease fields, and nextToken.
+2. Write small input checks first so bad numbers or blank strings never touch state.
+3. Check the exact expiry boundary (now >= expiresAt) in acquire, renew, and peek.
+4. In the ledger, check token against highestToken before updating highestToken or pushing the entry.
+
+EDGE CASES & CONSTRAINTS:
+- acquire at now === expiresAt -> old lease is expired, new acquire succeeds with token + 1.
+- renew at now === expiresAt -> returns { ok: false, code: "expired" } without extending.
+- Paused worker s1 (token 1) wakes after s2 (token 2) wrote -> write(1, ...) returns "stale_token" with highestToken 2, release("s1", 1) returns "not_owner".
+- Same owner re-acquires after expiry (token 2), then old call release("s1", 1) -> returns "not_owner", token 2 stays held.
+- Blank owner "   ", ttlMs 0 or NaN, or token 1.5 -> returns "invalid_input".
+- Mutating peek() or entries() output -> internal store state stays unchanged.
+
+FINISH CHECKLIST:
+- createLockStore(now) handles acquire, renew, release, and peek with exact boundary checks (tests 1 to 5, 7, 8).
+- createSettlementLedger() handles write, entries, and highestToken while blocking stale tokens (tests 1, 3, 6, 8).
+- Returned objects and arrays are defensively copied (test 8).
+
+HINTS:
+- Hint 1: Trace test 3 step by step. Notice what happens to both the ledger and the lock when s1 wakes up late.
+- Hint 2: Check whether owner and token match before checking expiry in renew, so a stranger gets "not_owner" instead of "expired".
+- Hint 3: In createLockStore, track a held boolean alongside owner, token, and expiresAt. In createSettlementLedger, validate inputs, reject any token below highestToken, update highestToken, and push a new entry.
+
+---FILE: src/types.ts (readonly)---
+export interface Lease {
+  owner: string;
+  token: number;
+  expiresAt: number;
+}
+
+export type AcquireResult =
+  | { ok: true; lease: Lease }
+  | { ok: false; code: "lock_held" | "invalid_input" };
+
+export type RenewResult =
+  | { ok: true; lease: Lease }
+  | { ok: false; code: "not_owner" | "expired" | "invalid_input" };
+
+export type ReleaseResult =
+  | { ok: true }
+  | { ok: false; code: "not_owner" | "invalid_input" };
+
+export interface SettlementEntry {
+  settlementId: string;
+  token: number;
+  totalCents: number;
+}
+
+export type WriteResult =
+  | { ok: true; entry: SettlementEntry }
+  | { ok: false; code: "stale_token" | "invalid_input"; highestToken: number };
+
+export interface LockStore {
+  acquire(owner: string, ttlMs: number): AcquireResult;
+  renew(owner: string, token: number, ttlMs: number): RenewResult;
+  release(owner: string, token: number): ReleaseResult;
+  peek(): Lease | null;
+}
+
+export interface SettlementLedger {
+  write(token: number, settlementId: string, totalCents: number): WriteResult;
+  entries(): SettlementEntry[];
+  highestToken(): number;
+}
+
+---FILE: src/lock.ts---
+import type {
+  AcquireResult,
+  Lease,
+  LockStore,
+  ReleaseResult,
+  RenewResult,
+  SettlementEntry,
+  SettlementLedger,
+  WriteResult,
+} from "./types";
+
+export function createLockStore(now: () => number): LockStore {
+  return {
+    acquire(_owner: string, _ttlMs: number): AcquireResult {
+      return { ok: false, code: "invalid_input" };
+    },
+    renew(_owner: string, _token: number, _ttlMs: number): RenewResult {
+      return { ok: false, code: "not_owner" };
+    },
+    release(_owner: string, _token: number): ReleaseResult {
+      return { ok: false, code: "not_owner" };
+    },
+    peek(): Lease | null {
+      return null;
+    },
+  };
+}
+
+export function createSettlementLedger(): SettlementLedger {
+  return {
+    write(_token: number, _settlementId: string, _totalCents: number): WriteResult {
+      return { ok: false, code: "invalid_input", highestToken: 0 };
+    },
+    entries(): SettlementEntry[] {
+      return [];
+    },
+    highestToken(): number {
+      return 0;
+    },
+  };
+}
+
+---TESTS---
+Input: let t = 100; const lock = createLockStore(() => t); const ledger = createSettlementLedger(); const a1 = lock.acquire("s1", 1000); const aSame = lock.acquire("s1", 1000); const a2 = lock.acquire("s2", 1000); t = 600; const r1 = a1.ok ? lock.renew("s1", a1.lease.token, 1000) : a1; const w1 = a1.ok ? ledger.write(a1.lease.token, "day-1", 50000) : null; [a1, aSame, a2, r1, w1]
+Expected: [{ "ok": true, "lease": { "owner": "s1", "token": 1, "expiresAt": 1100 } }, { "ok": false, "code": "lock_held" }, { "ok": false, "code": "lock_held" }, { "ok": true, "lease": { "owner": "s1", "token": 1, "expiresAt": 1600 } }, { "ok": true, "entry": { "settlementId": "day-1", "token": 1, "totalCents": 50000 } }]
+Description: Happy path: acquire grants token 1, blocks both the same owner and another worker, renew extends expiry with same token, and ledger accepts write
+
+Input: let t = 0; const lock = createLockStore(() => t); lock.acquire("s1", 1000); t = 999; const before = [lock.peek() !== null, lock.acquire("s2", 500)]; t = 1000; const atExp = [lock.peek(), lock.acquire("s2", 500)]; [before, atExp]
+Expected: [[true, { "ok": false, "code": "lock_held" }], [null, { "ok": true, "lease": { "owner": "s2", "token": 2, "expiresAt": 1500 } }]]
+Description: Exact expiry boundary: active at 999ms, expired at 1000ms so s2 acquires with token 2
+
+Input: let t = 0; const lock = createLockStore(() => t); const ledger = createSettlementLedger(); const l1 = lock.acquire("s1", 1000); t = 1200; const l2 = lock.acquire("s2", 1000); const w2 = l2.ok ? ledger.write(l2.lease.token, "day-1", 75000) : null; const w1 = l1.ok ? ledger.write(l1.lease.token, "day-1-stale", 99999) : null; const rel1 = l1.ok ? lock.release("s1", l1.lease.token) : null; const a3 = lock.acquire("s3", 500); [l2, w2, w1, ledger.entries().length, rel1, a3]
+Expected: [{ "ok": true, "lease": { "owner": "s2", "token": 2, "expiresAt": 2200 } }, { "ok": true, "entry": { "settlementId": "day-1", "token": 2, "totalCents": 75000 } }, { "ok": false, "code": "stale_token", "highestToken": 2 }, 1, { "ok": false, "code": "not_owner" }, { "ok": false, "code": "lock_held" }]
+Description: Paused server scenario: s1 wakes after s2 acquired and wrote, s1 write is rejected, and s1 late release does not free s2 lock
+
+Input: let t = 0; const lock = createLockStore(() => t); const a1 = lock.acquire("s1", 1000); const wrongOwner = lock.renew("s2", 1, 500); const wrongTok = lock.renew("s1", 99, 500); t = 1000; const atExp = lock.renew("s1", 1, 500); t = 1500; const pastExp = lock.renew("s1", 1, 500); lock.release("s1", 1); const a2 = lock.acquire("s2", 500); const afterRel = a2.ok ? (lock.release("s2", 2), lock.renew("s2", 2, 500)) : null; [a1.ok, wrongOwner, wrongTok, atExp, pastExp, afterRel]
+Expected: [true, { "ok": false, "code": "not_owner" }, { "ok": false, "code": "not_owner" }, { "ok": false, "code": "expired" }, { "ok": false, "code": "expired" }, { "ok": false, "code": "not_owner" }]
+Description: renew rejects wrong owner, wrong token, expired leases at or past expiry, and released leases
+
+Input: let t = 0; const lock = createLockStore(() => t); const l1 = lock.acquire("s1", 1000); t = 1100; const l2 = lock.acquire("s1", 1000); const lateRel = l1.ok ? lock.release("s1", l1.lease.token) : null; const a2 = lock.acquire("s2", 500); [l2, lateRel, a2]
+Expected: [{ "ok": true, "lease": { "owner": "s1", "token": 2, "expiresAt": 2100 } }, { "ok": false, "code": "not_owner" }, { "ok": false, "code": "lock_held" }]
+Description: Same owner re-acquires after expiry with token 2, and a late release with token 1 does not drop token 2
+
+Input: let t = 0; const lock = createLockStore(() => t); const ledger = createSettlementLedger(); lock.acquire("s1", 500); t = 600; const l2 = lock.acquire("s2", 500); const w2a = l2.ok ? ledger.write(l2.lease.token, "batch-1", 100) : null; const w2b = l2.ok ? ledger.write(l2.lease.token, "batch-2", 200) : null; t = 1200; const l3 = lock.acquire("s3", 500); const w3 = l3.ok ? ledger.write(l3.lease.token, "batch-3", 300) : null; const w2Old = l2.ok ? ledger.write(l2.lease.token, "batch-4", 400) : null; [w2a?.ok, w2b?.ok, w3?.ok, w2Old, ledger.highestToken(), ledger.entries().length]
+Expected: [true, true, true, { "ok": false, "code": "stale_token", "highestToken": 3 }, 3, 3]
+Description: Multiple writes with the current token succeed, and a later higher token blocks older tokens
+
+Input: let t = 0; const lock = createLockStore(() => t); lock.acquire("s1", 1000); const rel = lock.release("s1", 1); const afterPeek = lock.peek(); const a2 = lock.acquire("s2", 1000); [rel, afterPeek, a2]
+Expected: [{ "ok": true }, null, { "ok": true, "lease": { "owner": "s2", "token": 2, "expiresAt": 1000 } }]
+Description: Normal release frees the lock and the next acquire still gets a strictly higher token
+
+Input: let t = 0; const lock = createLockStore(() => t); const ledger = createSettlementLedger(); const bad = [lock.acquire("  ", 100), lock.acquire("s1", 0), lock.acquire("s1", -5), lock.acquire("s1", NaN), lock.renew("s1", 1.5, 100), lock.release("", 1), ledger.write(0, "d1", 10), ledger.write(-1, "d1", 10), ledger.write(1.2, "d1", 10), ledger.write(1, "  ", 10), ledger.write(1, "d1", Infinity)]; lock.acquire("s1", 100); const p = lock.peek(); if (p) p.owner = "tampered"; ledger.write(1, "d1", 50); const list = ledger.entries(); list.push({ settlementId: "fake", token: 99, totalCents: 0 }); [bad.every((r) => !r.ok && r.code === "invalid_input"), lock.peek()?.owner, ledger.entries().length]
+Expected: [true, "s1", 1]
+Description: Invalid inputs return invalid_input and returned objects and arrays are defensive copies
+
+---REFERENCE---
+import type {
+  AcquireResult,
+  Lease,
+  LockStore,
+  ReleaseResult,
+  RenewResult,
+  SettlementEntry,
+  SettlementLedger,
+  WriteResult,
+} from "./types";
+
+function isPositiveInt(n: number): boolean {
+  return Number.isInteger(n) && n > 0;
+}
+
+function isValidTtl(ttlMs: number): boolean {
+  return Number.isFinite(ttlMs) && ttlMs > 0;
+}
+
+export function createLockStore(now: () => number): LockStore {
+  let held = false;
+  let owner = "";
+  let token = 0;
+  let expiresAt = 0;
+  let nextToken = 0;
+
+  return {
+    acquire(nextOwner: string, ttlMs: number): AcquireResult {
+      if (nextOwner.trim() === "" || !isValidTtl(ttlMs)) {
+        return { ok: false, code: "invalid_input" };
+      }
+      const current = now();
+      if (held && current < expiresAt) {
+        return { ok: false, code: "lock_held" };
+      }
+      nextToken += 1;
+      held = true;
+      owner = nextOwner;
+      token = nextToken;
+      expiresAt = current + ttlMs;
+      return { ok: true, lease: { owner, token, expiresAt } };
+    },
+
+    renew(reqOwner: string, reqToken: number, ttlMs: number): RenewResult {
+      if (reqOwner.trim() === "" || !isPositiveInt(reqToken) || !isValidTtl(ttlMs)) {
+        return { ok: false, code: "invalid_input" };
+      }
+      if (!held || owner !== reqOwner || token !== reqToken) {
+        return { ok: false, code: "not_owner" };
+      }
+      const current = now();
+      if (current >= expiresAt) {
+        return { ok: false, code: "expired" };
+      }
+      expiresAt = current + ttlMs;
+      return { ok: true, lease: { owner, token, expiresAt } };
+    },
+
+    release(reqOwner: string, reqToken: number): ReleaseResult {
+      if (reqOwner.trim() === "" || !isPositiveInt(reqToken)) {
+        return { ok: false, code: "invalid_input" };
+      }
+      if (!held || owner !== reqOwner || token !== reqToken) {
+        return { ok: false, code: "not_owner" };
+      }
+      held = false;
+      return { ok: true };
+    },
+
+    peek(): Lease | null {
+      if (!held || now() >= expiresAt) {
+        return null;
+      }
+      return { owner, token, expiresAt };
+    },
+  };
+}
+
+export function createSettlementLedger(): SettlementLedger {
+  let highest = 0;
+  const rows: SettlementEntry[] = [];
+
+  return {
+    write(token: number, settlementId: string, totalCents: number): WriteResult {
+      if (!isPositiveInt(token) || settlementId.trim() === "" || !Number.isFinite(totalCents)) {
+        return { ok: false, code: "invalid_input", highestToken: highest };
+      }
+      if (token < highest) {
+        return { ok: false, code: "stale_token", highestToken: highest };
+      }
+      if (token > highest) {
+        highest = token;
+      }
+      const entry: SettlementEntry = { settlementId, token, totalCents };
+      rows.push(entry);
+      return { ok: true, entry: { ...entry } };
+    },
+
+    entries(): SettlementEntry[] {
+      return rows.map((r) => ({ ...r }));
+    },
+
+    highestToken(): number {
+      return highest;
+    },
+  };
+}
