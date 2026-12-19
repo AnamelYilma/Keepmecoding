@@ -1,0 +1,284 @@
+---METADATA---
+track: 5
+level: 6
+type: Build Logic
+topic: Business Logic
+title: Available Slots and Double-Booking Guard
+summary: Build the slot finder and booking check for a barber shop so customers only see open times, never double-book a chair, and can book right up against an earlier cut.
+editableLanguage: typescript
+editableFiles: src/slots.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A neighborhood barber shop has a booking page for one chair. Customers pick a 30-minute haircut time and tap "Book".
+- Lately two customers got the same 10:00 chair, and back-to-back cuts at 09:30 and 10:00 were blocked by mistake. The shop loses money and gets angry calls.
+- slot = one fixed time window on the schedule, like 09:30 to 10:00.
+- interval = a span of time between a start time and an end time.
+- half-open interval = an interval [start, end) that includes start and stops just before end.
+- overlap = two intervals that share at least one millisecond of time. Touching at 09:30 is not an overlap.
+- UTC = Coordinated Universal Time, one shared world clock without daylight saving jumps.
+- epoch = the shared starting point of a clock, here midnight on 1 January 1970 in UTC. All times here are UTC milliseconds since epoch.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Build the booking engine in src/slots.ts: overlaps, findConflict, listAvailableSlots and bookSlot.
+- The two questions the code answers: which slot start times are still open today, and can we safely book this requested window?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: all four functions are stubs. listAvailableSlots returns an empty list, and bookSlot always rejects with slot_taken.
+- Expected: listAvailableSlots returns every free slot start time that fits before closing, is not in the past, and does not hit an active booking.
+- Expected: bookSlot rejects bad windows, out-of-hours windows, past starts, and overlaps, and adds valid bookings without changing the caller's array.
+
+LEARN FIRST:
+- Half-open interval = a range [start, end) where start is inside and end is outside. Two ranges overlap when a.start < b.end and b.start < a.end.
+- Using strict "<" instead of "<=" lets one booking end at 09:30 and the next one start at 09:30.
+    type Span = { start: number; end: number };
+    function hits(a: Span, b: Span): boolean {
+      return a.start < b.end && b.start < a.end;
+    }
+    console.log(hits({ start: 10, end: 20 }, { start: 20, end: 30 })); // prints: false
+    console.log(hits({ start: 10, end: 25 }, { start: 20, end: 30 })); // prints: true
+
+BUSINESS LOGIC:
+- Overlap uses strict "<" on both sides: a.start < b.end and b.start < a.end. If both endpoints were included, a 09:00 to 09:30 cut would block a 09:30 to 10:00 cut.
+- Cancelled bookings free their time. Only active bookings (cancelled is false) block slots or cause a conflict.
+- Bookings may arrive unsorted. Conflict checks must inspect every active booking in the list.
+- A slot that would run past closing time is never offered. If the shop closes at 10:15, a 30-minute cut at 10:00 cannot finish in time.
+- Slots before "now" are never offered. A customer cannot book a haircut that already started. A slot starting at exactly "now" is still allowed.
+- bookSlot checks inputs in order: valid window first, then opening hours, then "now", then active booking conflicts. Clear error codes tell the UI what to show.
+- Never read Date.now() or local timezone hours. Always use passed-in UTC timestamps so daylight saving jumps or server timezone changes never shift slots.
+
+TARGET BOUNDARY:
+- Edit: src/slots.ts, functions overlaps, findConflict, listAvailableSlots and bookSlot.
+- Reference: src/types.ts has Interval, Booking, DayHours, BookingRequest and BookResult. Do not change it.
+- Reference: src/fixtures.ts has the utc(hour, min) helper and sample bookings. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- No two active bookings in the shop ever overlap.
+- Back-to-back bookings that touch end-to-start are always allowed.
+- listAvailableSlots returns start times in ascending order, never past closing, never before now.
+- bookSlot never mutates the input bookings array. Other requests may read the same list at the same time.
+
+HOW TO APPROACH THIS:
+1. Write overlaps first. Test it in your head with a touching pair, a partial overlap, and one range inside another.
+2. Write findConflict next. Decide which bookings in the list should be skipped before checking overlaps.
+3. In listAvailableSlots, validate the day hours and slot length before stepping from openAt in fixed steps. Check closing time, now, and conflicts for each step.
+4. In bookSlot, guard bad intervals, hours, and past starts before checking conflicts, then return a new array.
+
+EDGE CASES & CONSTRAINTS:
+- Open 09:00 to 10:15, 30-minute slots -> 09:00 and 09:30 are offered, 10:00 is not because 10:30 is past 10:15.
+- Booking 09:00 to 09:30 exists, request 09:30 to 10:00 -> allowed, touching end-to-start is not an overlap.
+- Active booking 10:00 to 10:30, request 09:45 to 10:45 -> slot_taken, even though the new range wraps the old one.
+- Active booking 09:40 to 09:50 (inside the 09:30 to 10:00 slot) -> 09:30 is not offered, even when bookings arrive unsorted.
+- Cancelled booking at 09:30 to 10:00 -> 09:30 is offered and can be booked.
+- Start equals now -> allowed. Start 1 ms before now -> not offered, bookSlot returns in_the_past.
+- slotMinutes <= 0 or non-integer, or openAt >= closeAt -> listAvailableSlots returns [].
+- candidate.start >= candidate.end -> bookSlot returns invalid_slot.
+
+FINISH CHECKLIST:
+- overlaps(a, b) returns true only when two half-open intervals share positive time (tests 1, 2, 5).
+- findConflict(candidate, bookings) ignores cancelled bookings and returns the first active overlap (tests 3, 5).
+- listAvailableSlots(day, slotMinutes, bookings, now) returns sorted free start times in UTC (tests 1, 3, 4, 6, 7).
+- bookSlot(day, request, bookings, now) returns { ok: true, ... } with a new array, or { ok: false, code } (tests 2, 4, 5, 6).
+
+HINTS:
+- Hint 1: Start with overlaps. If you used "<=" anywhere, a cut ending at 09:30 will block a cut starting at 09:30.
+- Hint 2: In listAvailableSlots, check that each slot finishes by closeAt before accepting it, and skip cancelled bookings when looking for conflicts.
+- Hint 3: In bookSlot, check window validity first, then shop opening hours, then whether the start is before now, and only then search active bookings for a conflict.
+
+---FILE: src/types.ts (readonly)---
+export interface Interval {
+  start: number; // UTC epoch milliseconds
+  end: number;   // UTC epoch milliseconds
+}
+
+export interface DayHours {
+  openAt: number;  // UTC epoch milliseconds
+  closeAt: number; // UTC epoch milliseconds
+}
+
+export interface Booking extends Interval {
+  id: string;
+  cancelled: boolean;
+}
+
+export interface BookingRequest extends Interval {
+  id: string;
+}
+
+export type BookErrorCode =
+  | "invalid_slot"
+  | "outside_hours"
+  | "in_the_past"
+  | "slot_taken";
+
+export type BookResult =
+  | { ok: true; booking: Booking; bookings: Booking[] }
+  | { ok: false; code: BookErrorCode };
+
+---FILE: src/fixtures.ts (readonly)---
+import type { Booking, DayHours } from "./types";
+
+export const MS_PER_MINUTE = 60_000;
+
+// utc builds a fixed UTC timestamp on 2026-05-10 for tests.
+export function utc(hour: number, minute: number): number {
+  return Date.UTC(2026, 4, 10, hour, minute, 0, 0);
+}
+
+export const SHOP_HOURS: DayHours = {
+  openAt: utc(9, 0),
+  closeAt: utc(11, 0),
+};
+
+export const SAMPLE_BOOKINGS: Booking[] = [
+  { id: "b1", start: utc(9, 30), end: utc(10, 0), cancelled: false },
+];
+
+---FILE: src/slots.ts---
+import type {
+  Booking,
+  BookingRequest,
+  BookResult,
+  DayHours,
+  Interval,
+} from "./types";
+
+const MS_PER_MIN = 60_000;
+
+export function overlaps(a: Interval, b: Interval): boolean {
+  // TODO: return true when [a.start, a.end) and [b.start, b.end) overlap.
+  return false;
+}
+
+export function findConflict(candidate: Interval, bookings: Booking[]): Booking | null {
+  // TODO: return the first non-cancelled booking that overlaps candidate, or null.
+  return null;
+}
+
+export function listAvailableSlots(
+  day: DayHours,
+  slotMinutes: number,
+  bookings: Booking[],
+  now: number,
+): number[] {
+  // TODO: return free slot start times within day hours, at or after now.
+  void MS_PER_MIN;
+  return [];
+}
+
+export function bookSlot(
+  day: DayHours,
+  request: BookingRequest,
+  bookings: Booking[],
+  now: number,
+): BookResult {
+  // TODO: validate window, hours, now, and conflicts, then return a new bookings array.
+  return { ok: false, code: "slot_taken" };
+}
+
+---TESTS---
+Input: [overlaps({ start: utc(9, 0), end: utc(9, 30) }, { start: utc(9, 30), end: utc(10, 0) }), findConflict({ start: utc(9, 45), end: utc(10, 15) }, SAMPLE_BOOKINGS)?.id ?? null, ...listAvailableSlots(SHOP_HOURS, 30, SAMPLE_BOOKINGS, utc(8, 30))]
+Expected: [false, "b1", 1778403600000, 1778407200000, 1778409000000]
+Description: Touching intervals do not overlap, findConflict returns b1, and open 09:00 to 11:00 with 09:30 booked offers 09:00, 10:00, and 10:30
+
+Input: const b = [{ id: "b1", start: utc(9, 0), end: utc(9, 30), cancelled: false }]; const okRes = bookSlot(SHOP_HOURS, { id: "b2", start: utc(9, 30), end: utc(10, 0) }, b, utc(9, 30)); const pastRes = bookSlot(SHOP_HOURS, { id: "b3", start: utc(9, 29), end: utc(9, 59) }, b, utc(9, 30)); [okRes.ok, okRes.ok ? okRes.bookings.length : 0, pastRes.ok ? "ok" : pastRes.code]
+Expected: [true, 2, "in_the_past"]
+Description: Touching end-to-start at exactly now succeeds, while starting 1 minute before now is rejected
+
+Input: const mixed = [{ id: "b1", start: utc(9, 30), end: utc(10, 0), cancelled: true }, { id: "b2", start: utc(10, 30), end: utc(11, 0), cancelled: false }]; listAvailableSlots(SHOP_HOURS, 30, mixed, utc(9, 15))
+Expected: [1778405400000, 1778407200000]
+Description: Cancelled booking frees 09:30, and 09:00 is skipped because it is before now (09:15)
+
+Input: const shortDay = { openAt: utc(9, 0), closeAt: utc(10, 15) }; const slots = listAvailableSlots(shortDay, 30, [], utc(8, 0)); const over = bookSlot(shortDay, { id: "b1", start: utc(10, 0), end: utc(10, 30) }, [], utc(8, 0)); [slots, over.ok ? "ok" : over.code]
+Expected: [[1778403600000, 1778405400000], "outside_hours"]
+Description: A 30-minute slot at 10:00 is not offered or bookable when the shop closes at 10:15
+
+Input: const active = [{ id: "b1", start: utc(10, 0), end: utc(10, 30), cancelled: false }]; const wrap = bookSlot(SHOP_HOURS, { id: "b2", start: utc(9, 45), end: utc(10, 45) }, active, utc(8, 0)); const inside = bookSlot(SHOP_HOURS, { id: "b3", start: utc(10, 10), end: utc(10, 20) }, active, utc(8, 0)); [wrap.ok ? "ok" : wrap.code, inside.ok ? "ok" : inside.code]
+Expected: ["slot_taken", "slot_taken"]
+Description: A booking that wraps an existing one or sits inside it is rejected with slot_taken
+
+Input: const orig = [...SAMPLE_BOOKINGS]; const res = bookSlot(SHOP_HOURS, { id: "b2", start: utc(9, 0), end: utc(9, 30) }, orig, utc(8, 0)); const badLen = listAvailableSlots(SHOP_HOURS, 0, orig, utc(8, 0)); const badSlot = bookSlot(SHOP_HOURS, { id: "b3", start: utc(10, 0), end: utc(10, 0) }, orig, utc(8, 0)); [orig.length, res.ok ? res.bookings.length : 0, badLen, badSlot.ok ? "ok" : badSlot.code]
+Expected: [1, 2, [], "invalid_slot"]
+Description: bookSlot keeps the input array unchanged, zero slot length returns empty, and zero-length request gives invalid_slot
+
+Input: const unsorted = [{ id: "b2", start: utc(10, 30), end: utc(11, 0), cancelled: false }, { id: "b1", start: utc(10, 10), end: utc(10, 20), cancelled: false }]; listAvailableSlots(SHOP_HOURS, 30, unsorted, utc(9, 30))
+Expected: [1778405400000]
+Description: Unsorted bookings work, an off-grid booking inside 10:00-10:30 blocks it, and exact now at 09:30 is offered
+
+---REFERENCE---
+import type {
+  Booking,
+  BookingRequest,
+  BookResult,
+  DayHours,
+  Interval,
+} from "./types";
+
+const MS_PER_MIN = 60_000;
+
+export function overlaps(a: Interval, b: Interval): boolean {
+  return a.start < b.end && b.start < a.end;
+}
+
+export function findConflict(candidate: Interval, bookings: Booking[]): Booking | null {
+  for (const booking of bookings) {
+    if (booking.cancelled) continue;
+    if (overlaps(candidate, booking)) return booking;
+  }
+  return null;
+}
+
+export function listAvailableSlots(
+  day: DayHours,
+  slotMinutes: number,
+  bookings: Booking[],
+  now: number,
+): number[] {
+  if (!Number.isInteger(slotMinutes) || slotMinutes <= 0) return [];
+  if (!Number.isFinite(day.openAt) || !Number.isFinite(day.closeAt) || day.openAt >= day.closeAt) {
+    return [];
+  }
+  const slotMs = slotMinutes * MS_PER_MIN;
+  const free: number[] = [];
+  for (let start = day.openAt; start + slotMs <= day.closeAt; start += slotMs) {
+    if (start < now) continue;
+    if (findConflict({ start, end: start + slotMs }, bookings) === null) {
+      free.push(start);
+    }
+  }
+  return free;
+}
+
+export function bookSlot(
+  day: DayHours,
+  request: BookingRequest,
+  bookings: Booking[],
+  now: number,
+): BookResult {
+  if (
+    !Number.isFinite(request.start) ||
+    !Number.isFinite(request.end) ||
+    request.start >= request.end
+  ) {
+    return { ok: false, code: "invalid_slot" };
+  }
+  if (request.start < day.openAt || request.end > day.closeAt) {
+    return { ok: false, code: "outside_hours" };
+  }
+  if (request.start < now) {
+    return { ok: false, code: "in_the_past" };
+  }
+  if (findConflict(request, bookings) !== null) {
+    return { ok: false, code: "slot_taken" };
+  }
+  const booking: Booking = {
+    id: request.id,
+    start: request.start,
+    end: request.end,
+    cancelled: false,
+  };
+  return { ok: true, booking, bookings: [...bookings, booking] };
+}
