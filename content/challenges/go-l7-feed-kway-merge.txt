@@ -1,0 +1,460 @@
+---METADATA---
+track: 5
+level: 7
+type: Fix Bug
+topic: System Design
+title: Fix Farmers Market Feed K-Way Merge
+summary: Fix the Go k-way merge that builds a shopper's farmers' market feed so posts appear newest first with no repeats or skipped updates across pages.
+editableLanguage: go
+editableFiles: merge.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A local farmers market app lets shoppers follow farms and bakers. Each farm posts harvest updates, sorted newest first on its own timeline.
+- A shopper can follow 500 stalls with 1000 posts each. Joining every list and sorting them all on every scroll would be far too slow.
+- Today the feed misses updates and repeats posts when two farms post in the same second. Support gets complaints from shoppers who missed fresh produce alerts.
+- feed = one combined list of updates from every farm the shopper follows.
+- timeline = the list of updates posted by a single farm, already sorted newest first.
+- page = one small batch of posts sent to the phone, controlled by limit.
+- k-way merge = combining k already sorted lists by repeatedly picking the newest front item across the lists, instead of sorting everything from scratch.
+- heap = a priority queue stored as a tree-shaped slice that keeps the top item at index 0 so popping it is fast.
+- priority queue = a list that always gives you the highest-priority item next.
+- tie-breaker = a second sort rule (here bigger ID first) used when two posts share the same timestamp.
+- cursor = an opaque bookmark string holding the timestamp and ID of the last post shown.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix merge.go: feedHeap.Less, isStrictlyOlder, and the pop-and-push loop in BuildFeed.
+- The question BuildFeed answers: which posts from followed, non-blocked farms come next after this cursor, and is there another page?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: posts with the same timestamp can swap order across pages, a boundary post repeats on the next page, and only one post per farm is ever shown.
+- Expected: posts appear newest first. Ties on CreatedAt are broken by ID, bigger ID first (so p4 comes before p3). Each page continues strictly after the cursor, with no repeats and no gaps.
+- Expected: blocked farms are skipped, an empty following list returns an empty page with no cursor, and the last page returns NextCursor "".
+
+LEARN FIRST:
+- container/heap = Go's standard heap package. You implement 5 methods (Len, Less, Swap, Push, Pop) on your slice type, then call heap.Init, heap.Push, and heap.Pop.
+    package main
+
+    import (
+        "container/heap"
+        "fmt"
+    )
+
+    type minNums []int
+
+    func (h minNums) Len() int           { return len(h) }
+    func (h minNums) Less(i, j int) bool { return h[i] < h[j] }
+    func (h minNums) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+    func (h *minNums) Push(x any)        { *h = append(*h, x.(int)) }
+    func (h *minNums) Pop() any {
+        old := *h
+        n := len(old)
+        v := old[n-1]
+        *h = old[:n-1]
+        return v
+    }
+
+    func main() {
+        h := &minNums{30, 10, 20}
+        heap.Init(h)
+        heap.Push(h, 5)
+        fmt.Println(heap.Pop(h), heap.Pop(h))
+    }
+    // prints: 5 10
+
+BUSINESS LOGIC:
+- Each farm timeline is already sorted newest first. Merging k sorted lists with a heap looks at only the top post from each farm (O(limit log k)) instead of sorting every old post (O(N log N)).
+- Sort newest CreatedAt first. When two posts have the same CreatedAt, the bigger ID comes first. Without this tie-breaker, same-second posts across farms can swap places between pages.
+- The cursor stores "<timestamp>:<id>" of the last post on the page. Treat it as a position, not an ID lookup, so deleting that post between scrolls still lets page 2 continue cleanly.
+- After popping the newest head from the heap, push the next post from that same farm's timeline onto the heap. Otherwise later posts from that farm never appear.
+- Posts from any farm in blocked must be skipped before building the heap. Shoppers must never see updates from stalls they muted.
+- An empty following list returns an empty Posts slice and NextCursor "". The last page also returns NextCursor "" so the app hides "Load more".
+- limit must be from 1 to MaxLimit (50). A 0 or negative limit returns ErrBadLimit. Broken cursors return ErrBadCursor.
+
+TARGET BOUNDARY:
+- Edit: merge.go, specifically feedHeap.Less, isStrictlyOlder, and the merge loop in BuildFeed.
+- Reference: feed.go defines Post, Page, ErrBadCursor, ErrBadLimit, MaxLimit, and the test helpers. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- Walking every page with walkAll returns every non-blocked post exactly once, in one fixed order.
+- A page boundary in the middle of equal timestamps never repeats a post and never skips one.
+- A malformed cursor never crashes or silently resets to page 1; it always returns ErrBadCursor.
+- BuildFeed never modifies the caller's timeline slices.
+
+HOW TO APPROACH THIS:
+1. Check feedHeap.Less first. Ask what happens when two posts from different farms have the exact same CreatedAt.
+2. Check isStrictlyOlder next. Trace what it returns when a post has the exact same CreatedAt and ID as the cursor.
+3. Trace the merge loop in BuildFeed when one farm has 3 posts in a row. Ask how the second post from that farm enters the heap.
+4. Verify blocked farms, empty following lists, and NextCursor on the final page.
+
+EDGE CASES & CONSTRAINTS:
+- Three posts at timestamp 200 across different farms, limit 2 -> walkAll returns p5, p4, p3, p2, p1 with no duplicates or gaps.
+- Cursor whose post was deleted -> next page still continues at the first post strictly older than the cursor.
+- One timeline, an empty timeline, or limit larger than all posts -> returns available posts and NextCursor "".
+- Following a blocked farm -> its posts are skipped; if all followed farms are blocked, return empty Posts and NextCursor "".
+- Empty following slice -> empty Posts and NextCursor "".
+- Exact last page (total posts equals limit, or remaining posts fit on page) -> NextCursor is "".
+- Cursor "bad", "100:", ":p1", or "abc:p1" -> ErrBadCursor.
+- limit 0, -1, or 51 -> ErrBadLimit.
+
+FINISH CHECKLIST:
+- feedHeap.Less orders newest CreatedAt first and breaks ties with bigger ID first (tests 1, 2).
+- isStrictlyOlder rejects the cursor post itself so page 2 never repeats the last post of page 1 (tests 2, 4, 7).
+- BuildFeed pushes the next post from the popped farm's timeline after each pop (tests 1, 2, 4, 7).
+- Blocked farms, empty following, bad cursors, bad limits, and deleted cursor posts all behave as specified (tests 3, 5, 6, 7).
+
+HINTS:
+- Hint 1: Start by running test 2 in your head. Three farms each have a post at timestamp 200, and page 1 ends after two of them.
+- Hint 2: Look closely at three places: the tie case in Less, the boundary check in isStrictlyOlder, and what is missing right after heap.Pop in BuildFeed.
+- Hint 3: For Less, compare IDs when timestamps match. For isStrictlyOlder, check what happens when both timestamp and ID equal the cursor. In BuildFeed, advance to the next index in that farm's slice and push it if one exists.
+
+---FILE: feed.go (readonly)---
+package main
+
+import (
+	"errors"
+	"slices"
+)
+
+var (
+	ErrBadCursor = errors.New("bad cursor")
+	ErrBadLimit  = errors.New("limit must be from 1 to 50")
+)
+
+// MaxLimit is the largest page size the feed API allows.
+const MaxLimit = 50
+
+// Post is one harvest update from a farm or baker.
+type Post struct {
+	ID        string `json:"id"`
+	AuthorID  string `json:"authorId"`
+	Text      string `json:"text"`
+	CreatedAt int64  `json:"createdAt"`
+}
+
+// Page is one feed response. NextCursor is "" when no more posts remain.
+type Page struct {
+	Posts      []Post `json:"posts"`
+	NextCursor string `json:"nextCursor"`
+}
+
+// marketTimelines returns sample farm timelines, each already sorted newest first.
+// Posts p2, p3, and p4 share timestamp 200 across three different farms.
+func marketTimelines() map[string][]Post {
+	return map[string][]Post{
+		"oak-farm": {
+			{ID: "p5", AuthorID: "oak-farm", Text: "Fresh strawberries", CreatedAt: 300},
+			{ID: "p2", AuthorID: "oak-farm", Text: "Sweet corn", CreatedAt: 200},
+			{ID: "p1", AuthorID: "oak-farm", Text: "Heirloom tomatoes", CreatedAt: 100},
+		},
+		"mill-bakery": {
+			{ID: "p4", AuthorID: "mill-bakery", Text: "Warm sourdough", CreatedAt: 200},
+		},
+		"bee-apiary": {
+			{ID: "p3", AuthorID: "bee-apiary", Text: "Wildflower honey", CreatedAt: 200},
+		},
+	}
+}
+
+// walkAll follows NextCursor from page 1 to the end and returns every post ID seen.
+func walkAll(timelines map[string][]Post, following []string, blocked map[string]bool, limit int) []string {
+	seen := []string{}
+	after := ""
+	for range 20 {
+		p, err := BuildFeed(timelines, following, blocked, after, limit)
+		if err != nil {
+			return append(seen, "error: "+err.Error())
+		}
+		seen = append(seen, ids(p)...)
+		if p.NextCursor == "" {
+			return seen
+		}
+		after = p.NextCursor
+	}
+	return seen
+}
+
+func ids(p Page) []string {
+	out := []string{}
+	for _, post := range p.Posts {
+		out = append(out, post.ID)
+	}
+	return out
+}
+
+func cloneTimelines(in map[string][]Post) map[string][]Post {
+	out := make(map[string][]Post, len(in))
+	for k, v := range in {
+		out[k] = slices.Clone(v)
+	}
+	return out
+}
+
+func errIs(err, target error) bool {
+	return errors.Is(err, target)
+}
+
+---FILE: merge.go---
+package main
+
+import (
+	"container/heap"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+type cursor struct {
+	CreatedAt int64
+	ID        string
+}
+
+func encodeCursor(p Post) string {
+	return fmt.Sprintf("%d:%s", p.CreatedAt, p.ID)
+}
+
+func decodeCursor(raw string) (cursor, error) {
+	tsPart, idPart, ok := strings.Cut(raw, ":")
+	if !ok || tsPart == "" || idPart == "" {
+		return cursor{}, ErrBadCursor
+	}
+	ts, err := strconv.ParseInt(tsPart, 10, 64)
+	if err != nil {
+		return cursor{}, ErrBadCursor
+	}
+	return cursor{CreatedAt: ts, ID: idPart}, nil
+}
+
+func isStrictlyOlder(p Post, c cursor) bool {
+	if p.CreatedAt != c.CreatedAt {
+		return p.CreatedAt < c.CreatedAt
+	}
+	return p.ID <= c.ID
+}
+
+type head struct {
+	list []Post
+	idx  int
+	post Post
+}
+
+type feedHeap []*head
+
+func (h feedHeap) Len() int { return len(h) }
+
+func (h feedHeap) Less(i, j int) bool {
+	return h[i].post.CreatedAt > h[j].post.CreatedAt
+}
+
+func (h feedHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+
+func (h *feedHeap) Push(x any) {
+	*h = append(*h, x.(*head))
+}
+
+func (h *feedHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	*h = old[:n-1]
+	return item
+}
+
+// BuildFeed merges followed farm timelines newest first using a k-way heap.
+func BuildFeed(timelines map[string][]Post, following []string, blocked map[string]bool, after string, limit int) (Page, error) {
+	if limit < 1 || limit > MaxLimit {
+		return Page{}, ErrBadLimit
+	}
+	var cur *cursor
+	if after != "" {
+		c, err := decodeCursor(after)
+		if err != nil {
+			return Page{}, err
+		}
+		cur = &c
+	}
+
+	h := &feedHeap{}
+	seenAuthor := make(map[string]bool, len(following))
+	for _, authorID := range following {
+		if blocked[authorID] || seenAuthor[authorID] {
+			continue
+		}
+		seenAuthor[authorID] = true
+		list := timelines[authorID]
+		idx := 0
+		if cur != nil {
+			for idx < len(list) && !isStrictlyOlder(list[idx], *cur) {
+				idx++
+			}
+		}
+		if idx < len(list) {
+			*h = append(*h, &head{list: list, idx: idx, post: list[idx]})
+		}
+	}
+	heap.Init(h)
+
+	posts := []Post{}
+	for len(posts) < limit && h.Len() > 0 {
+		item := heap.Pop(h).(*head)
+		posts = append(posts, item.post)
+	}
+
+	nextCursor := ""
+	if h.Len() > 0 && len(posts) > 0 {
+		nextCursor = encodeCursor(posts[len(posts)-1])
+	}
+	return Page{Posts: posts, NextCursor: nextCursor}, nil
+}
+
+---TESTS---
+Input: func() any { p, err := BuildFeed(marketTimelines(), []string{"oak-farm", "mill-bakery", "bee-apiary"}, nil, "", 2); return []any{ids(p), p.NextCursor != "", err == nil} }()
+Expected: [["p5", "p4"], true, true]
+Description: First page returns the two newest posts and a non-empty NextCursor
+
+Input: walkAll(marketTimelines(), []string{"oak-farm", "mill-bakery", "bee-apiary"}, nil, 2)
+Expected: ["p5", "p4", "p3", "p2", "p1"]
+Description: Same-timestamp posts across different farms split across a page boundary have no duplicates and no gaps
+
+Input: func() any { blocked := map[string]bool{"mill-bakery": true}; got := walkAll(marketTimelines(), []string{"oak-farm", "mill-bakery", "bee-apiary"}, blocked, 2); empty, err := BuildFeed(marketTimelines(), nil, nil, "", 10); return []any{got, empty, err == nil} }()
+Expected: [["p5", "p3", "p2", "p1"], {"posts": [], "nextCursor": ""}, true]
+Description: Blocked farms are skipped and an empty following list returns an empty page with no cursor
+
+Input: func() any { all, _ := BuildFeed(marketTimelines(), []string{"oak-farm", "mill-bakery", "bee-apiary"}, nil, "", 5); p1, _ := BuildFeed(marketTimelines(), []string{"oak-farm", "mill-bakery", "bee-apiary"}, nil, "", 3); p2, _ := BuildFeed(marketTimelines(), []string{"oak-farm", "mill-bakery", "bee-apiary"}, nil, p1.NextCursor, 2); return []any{all.NextCursor, ids(p2), p2.NextCursor} }()
+Expected: ["", ["p2", "p1"], ""]
+Description: Last page returns an empty NextCursor and never repeats the boundary post
+
+Input: func() any { bad := []string{"bad", "100:", ":p1", "abc:p1"}; out := []any{}; for _, c := range bad { _, err := BuildFeed(marketTimelines(), []string{"oak-farm"}, nil, c, 2); out = append(out, errIs(err, ErrBadCursor)) }; return out }()
+Expected: [true, true, true, true]
+Description: Malformed cursors return ErrBadCursor
+
+Input: func() any { _, e0 := BuildFeed(marketTimelines(), []string{"oak-farm"}, nil, "", 0); _, eneg := BuildFeed(marketTimelines(), []string{"oak-farm"}, nil, "", -1); _, e51 := BuildFeed(marketTimelines(), []string{"oak-farm"}, nil, "", 51); _, e50 := BuildFeed(marketTimelines(), []string{"oak-farm"}, nil, "", 50); return []any{errIs(e0, ErrBadLimit), errIs(eneg, ErrBadLimit), errIs(e51, ErrBadLimit), e50 == nil} }()
+Expected: [true, true, true, true]
+Description: limit must be from 1 to 50, rejecting 0, negative, and 51 while allowing 50
+
+Input: func() any { tl := marketTimelines(); tl["mill-bakery"] = nil; afterDeleted, err1 := BuildFeed(tl, []string{"oak-farm", "mill-bakery", "bee-apiary"}, nil, "200:p4", 2); single, err2 := BuildFeed(tl, []string{"oak-farm", "mill-bakery"}, nil, "", 10); return []any{ids(afterDeleted), afterDeleted.NextCursor != "", err1 == nil, ids(single), single.NextCursor, err2 == nil} }()
+Expected: [["p3", "p2"], true, true, ["p5", "p2", "p1"], "", true]
+Description: Deleted cursor post still continues cleanly, and a single non-empty timeline with limit larger than all posts returns no cursor
+
+---REFERENCE---
+package main
+
+import (
+	"container/heap"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+type cursor struct {
+	CreatedAt int64
+	ID        string
+}
+
+func encodeCursor(p Post) string {
+	return fmt.Sprintf("%d:%s", p.CreatedAt, p.ID)
+}
+
+func decodeCursor(raw string) (cursor, error) {
+	tsPart, idPart, ok := strings.Cut(raw, ":")
+	if !ok || tsPart == "" || idPart == "" {
+		return cursor{}, ErrBadCursor
+	}
+	ts, err := strconv.ParseInt(tsPart, 10, 64)
+	if err != nil {
+		return cursor{}, ErrBadCursor
+	}
+	return cursor{CreatedAt: ts, ID: idPart}, nil
+}
+
+func isStrictlyOlder(p Post, c cursor) bool {
+	if p.CreatedAt != c.CreatedAt {
+		return p.CreatedAt < c.CreatedAt
+	}
+	return p.ID < c.ID
+}
+
+type head struct {
+	list []Post
+	idx  int
+	post Post
+}
+
+type feedHeap []*head
+
+func (h feedHeap) Len() int { return len(h) }
+
+func (h feedHeap) Less(i, j int) bool {
+	if h[i].post.CreatedAt != h[j].post.CreatedAt {
+		return h[i].post.CreatedAt > h[j].post.CreatedAt
+	}
+	return h[i].post.ID > h[j].post.ID
+}
+
+func (h feedHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+
+func (h *feedHeap) Push(x any) {
+	*h = append(*h, x.(*head))
+}
+
+func (h *feedHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	*h = old[:n-1]
+	return item
+}
+
+// BuildFeed merges followed farm timelines newest first using a k-way heap.
+func BuildFeed(timelines map[string][]Post, following []string, blocked map[string]bool, after string, limit int) (Page, error) {
+	if limit < 1 || limit > MaxLimit {
+		return Page{}, ErrBadLimit
+	}
+	var cur *cursor
+	if after != "" {
+		c, err := decodeCursor(after)
+		if err != nil {
+			return Page{}, err
+		}
+		cur = &c
+	}
+
+	h := &feedHeap{}
+	seenAuthor := make(map[string]bool, len(following))
+	for _, authorID := range following {
+		if blocked[authorID] || seenAuthor[authorID] {
+			continue
+		}
+		seenAuthor[authorID] = true
+		list := timelines[authorID]
+		idx := 0
+		if cur != nil {
+			for idx < len(list) && !isStrictlyOlder(list[idx], *cur) {
+				idx++
+			}
+		}
+		if idx < len(list) {
+			*h = append(*h, &head{list: list, idx: idx, post: list[idx]})
+		}
+	}
+	heap.Init(h)
+
+	posts := []Post{}
+	for len(posts) < limit && h.Len() > 0 {
+		item := heap.Pop(h).(*head)
+		posts = append(posts, item.post)
+		nextIdx := item.idx + 1
+		if nextIdx < len(item.list) {
+			heap.Push(h, &head{list: item.list, idx: nextIdx, post: item.list[nextIdx]})
+		}
+	}
+
+	nextCursor := ""
+	if h.Len() > 0 && len(posts) > 0 {
+		nextCursor = encodeCursor(posts[len(posts)-1])
+	}
+	return Page{Posts: posts, NextCursor: nextCursor}, nil
+}
