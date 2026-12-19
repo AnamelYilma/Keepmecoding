@@ -1,0 +1,372 @@
+---METADATA---
+track: 6
+level: 6
+type: Build Logic
+topic: Authorization
+title: Tenant-Scoped Invoice Store with Context
+summary: Many small shops keep their invoices in one shared accounting service. Build the Go store that reads the shop from the request context, so a shop can never see or change another shop's invoices.
+editableLanguage: go
+editableFiles: invoices.go
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- An online accounting service keeps invoices for hundreds of small shops. All invoices sit in one shared store.
+- The login code finds out which shop sent the request. It puts the shop id into the request context.
+- The store must use that id for every read and write.
+- If the store forgets the shop even once, a bakery can see a pharmacy's customers and amounts.
+- One leak like this can end the whole business.
+- tenant = one customer of a shared system. Here, one shop is one tenant.
+- invoice = a bill a shop sends to its customer, with an amount and a paid flag.
+- context.Context = a small object that travels with one request through every function. It can carry values like the tenant id.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Write TenantFrom and the four InvoiceStore methods: Create, Get, List and MarkPaid.
+- Every method starts with the same question: which shop is asking?
+- No method takes the shop as a normal argument. So a handler cannot pass the wrong shop by mistake.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: TenantFrom and the four methods are empty. They return errNotBuilt.
+- Expected: each method reads the tenant from ctx. A request with no tenant gets ErrNoTenant. A shop only ever sees, creates and changes its own invoices.
+
+LEARN FIRST:
+- context.WithValue = makes a new context that carries one extra value under a key. ctx.Value(key) reads it back as type any.
+- Use a private key type, like "type userKey struct{}". No other package can make that key, so no other code can overwrite or fake your value.
+- The ", ok" form of a type assertion checks the type without a panic. panic = a Go crash that stops the request.
+    package main
+
+    import (
+        "context"
+        "fmt"
+    )
+
+    type langKey struct{}
+
+    func main() {
+        ctx := context.Background()
+        v, ok := ctx.Value(langKey{}).(string)
+        fmt.Printf("%q %v\n", v, ok) // prints: "" false
+
+        ctx = context.WithValue(ctx, langKey{}, "am")
+        v, ok = ctx.Value(langKey{}).(string)
+        fmt.Printf("%q %v\n", v, ok) // prints: "am" true
+
+        other := context.WithValue(context.Background(), "langKey", "fr")
+        _, ok = other.Value(langKey{}).(string)
+        fmt.Println(ok) // prints: false
+    }
+
+BUSINESS LOGIC:
+- The tenant comes only from ctx. A request with no tenant, or with an empty tenant, gets ErrNoTenant. No tenant must never mean "all shops".
+- Create stores the invoice under the tenant from ctx. The amount must be more than 0 cents, else ErrBadAmount.
+- Why: an invoice for 0 or less is a typing mistake, not a bill. A failed Create stores nothing and uses no id.
+- Get and MarkPaid give ErrNotFound for an invoice of another shop, the same as for an id that does not exist. Any other answer tells a stranger that the id is real.
+- A failed MarkPaid changes nothing. The other shop's invoice stays unpaid.
+- List returns only this shop's invoices, in the order they were created. A shop with no invoices gets an empty list, not nil, so the JSON is [] and not null.
+- List returns a new slice. A caller who edits the result must not change the stored invoices.
+- Invoice ids are shared by all shops: inv-1, inv-2, inv-3 and so on. An id is never used twice.
+- Many requests run at the same time, one goroutine each. Every method locks the mutex, so no invoice is lost.
+
+TARGET BOUNDARY:
+- Edit: invoices.go, the function TenantFrom and the methods Create, Get, List and MarkPaid.
+- Reference: types.go has Invoice, the errors, and the test helpers like ctxFor, badCtxs and customers. Do not change it.
+- WithTenant, tenantKey, InvoiceStore and NewInvoiceStore are already done in invoices.go. Keep them.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- Every invoice has a non-empty TenantID, and it never changes after Create.
+- A store method never returns, counts or changes an invoice of another tenant.
+- Each invoice id is used once, even when many goroutines call Create at the same time.
+- A missing tenant is always an error value, never a panic and never a full list.
+
+HOW TO APPROACH THIS:
+1. Write TenantFrom first, because every method needs it. Ask: what can come back from ctx.Value, and which of those are not a real tenant?
+2. Write Create. Check the tenant and the amount before you take the lock or touch the store.
+3. Write Get and MarkPaid. Both search for an id, so ask: when does a matching id still count as "not found"?
+4. Write List last. Think about what JSON a nil slice becomes, and who else holds the slice you return.
+
+EDGE CASES & CONSTRAINTS:
+- ctx from context.Background() -> every method gives ErrNoTenant.
+- ctxFor("") -> ErrNoTenant. An empty tenant is not a tenant.
+- bakery calls Get on the pharmacy's "inv-2" -> ErrNotFound.
+- bakery calls MarkPaid on "inv-2" -> ErrNotFound, and the pharmacy still sees it unpaid.
+- Create with 1 cent -> works. Create with 0 or -50 cents -> ErrBadAmount.
+- A new shop with no invoices -> List gives [], not null.
+- Failed Create, then bakery, pharmacy, bakery Creates -> ids inv-1, inv-2, inv-3. The failed one used no id.
+
+FINISH CHECKLIST:
+- TenantFrom(ctx) returns the tenant id, or ErrNoTenant when it is missing or empty (test 4).
+- Create(ctx, customer, cents) returns the new Invoice with TenantID from ctx and the next id (tests 1, 5, 7).
+- Get(ctx, id) returns the invoice of this tenant only, else ErrNotFound (test 2).
+- MarkPaid(ctx, id) sets Paid only on this tenant's invoice, else ErrNotFound (test 3).
+- List(ctx) returns a new, non-nil slice of this tenant's invoices (tests 1 and 6).
+- Every method holds s.mu while it reads or changes rows. No test can prove this, so the code review checks it.
+
+HINTS:
+- Hint 1: Look at how WithTenant stores the value. TenantFrom must read it back with the same key.
+- Hint 2: A matching id is not enough. Ask what else on the invoice must agree with ctx before you call it found.
+- Hint 3: Every method has the same order. First get the tenant and return early on error. Then check the input. Then lock, defer the unlock, and touch only rows of that tenant.
+
+---FILE: types.go (readonly)---
+package main
+
+import (
+	"context"
+	"errors"
+)
+
+var (
+	ErrNoTenant  = errors.New("no tenant in request")
+	ErrNotFound  = errors.New("invoice not found")
+	ErrBadAmount = errors.New("amount must be more than 0 cents")
+)
+
+// Invoice is one bill a shop sends to its customer.
+type Invoice struct {
+	ID       string `json:"id"`
+	TenantID string `json:"tenantId"`
+	Customer string `json:"customer"`
+	Cents    int64  `json:"cents"`
+	Paid     bool   `json:"paid"`
+}
+
+// Test helpers.
+
+// ctxFor is what the login code does: it puts the shop id into the request context.
+func ctxFor(tenant string) context.Context {
+	return WithTenant(context.Background(), tenant)
+}
+
+// badCtxs are two requests without a real tenant: none at all, and an empty one.
+func badCtxs() []context.Context {
+	return []context.Context{context.Background(), ctxFor("")}
+}
+
+func customers(list []Invoice) []string {
+	out := []string{}
+	for _, inv := range list {
+		out = append(out, inv.Customer)
+	}
+	return out
+}
+
+func tenantsOf(list []Invoice) []string {
+	out := []string{}
+	for _, inv := range list {
+		out = append(out, inv.TenantID)
+	}
+	return out
+}
+
+func errIs(err, target error) bool {
+	return errors.Is(err, target)
+}
+
+---FILE: invoices.go---
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+)
+
+var errNotBuilt = errors.New("not built yet")
+
+// tenantKey is private, so no other package can set or read the tenant.
+type tenantKey struct{}
+
+// WithTenant returns a copy of ctx that carries the tenant id.
+func WithTenant(ctx context.Context, tenantID string) context.Context {
+	return context.WithValue(ctx, tenantKey{}, tenantID)
+}
+
+// TenantFrom reads the tenant id that WithTenant stored.
+func TenantFrom(ctx context.Context) (string, error) {
+	return "", errNotBuilt
+}
+
+// InvoiceStore holds the invoices of every tenant. Use it through its methods only.
+type InvoiceStore struct {
+	mu     sync.Mutex
+	rows   []Invoice
+	nextID int
+}
+
+func NewInvoiceStore() *InvoiceStore {
+	return &InvoiceStore{}
+}
+
+// newID returns the next invoice id. Call it only while holding s.mu.
+func (s *InvoiceStore) newID() string {
+	s.nextID++
+	return fmt.Sprintf("inv-%d", s.nextID)
+}
+
+// Create stores a new unpaid invoice for the tenant in ctx.
+func (s *InvoiceStore) Create(ctx context.Context, customer string, cents int64) (Invoice, error) {
+	return Invoice{}, errNotBuilt
+}
+
+// Get returns one invoice of the tenant in ctx.
+func (s *InvoiceStore) Get(ctx context.Context, id string) (Invoice, error) {
+	return Invoice{}, errNotBuilt
+}
+
+// List returns every invoice of the tenant in ctx, oldest first.
+func (s *InvoiceStore) List(ctx context.Context) ([]Invoice, error) {
+	return nil, errNotBuilt
+}
+
+// MarkPaid sets Paid on one invoice of the tenant in ctx.
+func (s *InvoiceStore) MarkPaid(ctx context.Context, id string) error {
+	return errNotBuilt
+}
+
+---TESTS---
+Input: func() any { s := NewInvoiceStore(); b, p := ctxFor("bakery"), ctxFor("pharmacy"); s.Create(b, "Hana", 1200); s.Create(p, "Kebede", 9900); s.Create(b, "Tomas", 450); list, err := s.List(b); return []any{customers(list), tenantsOf(list), err == nil} }()
+Expected: [["Hana", "Tomas"], ["bakery", "bakery"], true]
+Description: A shop lists only its own invoices, oldest first, and each one carries its tenant
+
+Input: func() any { s := NewInvoiceStore(); s.Create(ctxFor("bakery"), "Hana", 1200); s.Create(ctxFor("pharmacy"), "Kebede", 9900); _, e1 := s.Get(ctxFor("bakery"), "inv-2"); _, e2 := s.Get(ctxFor("bakery"), "inv-99"); inv, e3 := s.Get(ctxFor("pharmacy"), "inv-2"); return []any{errIs(e1, ErrNotFound), errIs(e2, ErrNotFound), inv.Customer, e3 == nil} }()
+Expected: [true, true, "Kebede", true]
+Description: Another shop's invoice gives the same ErrNotFound as an id that does not exist
+
+Input: func() any { s := NewInvoiceStore(); s.Create(ctxFor("pharmacy"), "Kebede", 9900); err := s.MarkPaid(ctxFor("bakery"), "inv-1"); inv, _ := s.Get(ctxFor("pharmacy"), "inv-1"); ok := s.MarkPaid(ctxFor("pharmacy"), "inv-1"); after, _ := s.Get(ctxFor("pharmacy"), "inv-1"); return []any{errIs(err, ErrNotFound), inv.Paid, ok == nil, after.Paid} }()
+Expected: [true, false, true, true]
+Description: A shop cannot mark another shop's invoice as paid, but the owner can
+
+Input: func() any { s := NewInvoiceStore(); s.Create(ctxFor("bakery"), "Hana", 1200); out := []any{}; for _, ctx := range badCtxs() { _, e1 := s.List(ctx); _, e2 := s.Create(ctx, "X", 100); _, e3 := s.Get(ctx, "inv-1"); out = append(out, []any{errIs(e1, ErrNoTenant), errIs(e2, ErrNoTenant), errIs(e3, ErrNoTenant)}) }; return out }()
+Expected: [[true, true, true], [true, true, true]]
+Description: The trap: no tenant or an empty tenant gives ErrNoTenant, never the list of every shop
+
+Input: func() any { s := NewInvoiceStore(); b := ctxFor("bakery"); _, e0 := s.Create(b, "A", 0); _, eNeg := s.Create(b, "B", -50); one, e1 := s.Create(b, "C", 1); return []any{errIs(e0, ErrBadAmount), errIs(eNeg, ErrBadAmount), one.Cents, one.Paid, e1 == nil} }()
+Expected: [true, true, 1, false, true]
+Description: Exact boundary: 1 cent is a valid invoice, 0 and negative amounts are refused
+
+Input: func() any { s := NewInvoiceStore(); b := ctxFor("bakery"); s.Create(b, "Hana", 1200); list, _ := s.List(b); if len(list) > 0 { list[0].Customer = "Changed" }; again, _ := s.List(b); empty, err := s.List(ctxFor("newshop")); return []any{customers(again), empty, err == nil} }()
+Expected: [["Hana"], [], true]
+Description: List returns a copy the caller cannot use to change the store, and a shop with no invoices gets an empty list
+
+Input: func() any { s := NewInvoiceStore(); b := ctxFor("bakery"); s.Create(badCtxs()[0], "X", 100); s.Create(b, "Y", 0); a, _ := s.Create(b, "A", 100); p, _ := s.Create(ctxFor("pharmacy"), "P", 100); c, _ := s.Create(b, "C", 100); return []any{a.ID, p.ID, c.ID} }()
+Expected: ["inv-1", "inv-2", "inv-3"]
+Description: Ids are shared by all shops and never reused, and a failed Create uses no id
+
+---REFERENCE---
+package main
+
+import (
+	"context"
+	"fmt"
+	"sync"
+)
+
+// tenantKey is private, so no other package can set or read the tenant.
+type tenantKey struct{}
+
+// WithTenant returns a copy of ctx that carries the tenant id.
+func WithTenant(ctx context.Context, tenantID string) context.Context {
+	return context.WithValue(ctx, tenantKey{}, tenantID)
+}
+
+// TenantFrom reads the tenant id that WithTenant stored.
+func TenantFrom(ctx context.Context) (string, error) {
+	id, ok := ctx.Value(tenantKey{}).(string)
+	if !ok || id == "" {
+		return "", ErrNoTenant
+	}
+	return id, nil
+}
+
+// InvoiceStore holds the invoices of every tenant. Use it through its methods only.
+type InvoiceStore struct {
+	mu     sync.Mutex
+	rows   []Invoice
+	nextID int
+}
+
+func NewInvoiceStore() *InvoiceStore {
+	return &InvoiceStore{}
+}
+
+// newID returns the next invoice id. Call it only while holding s.mu.
+func (s *InvoiceStore) newID() string {
+	s.nextID++
+	return fmt.Sprintf("inv-%d", s.nextID)
+}
+
+// Create stores a new unpaid invoice for the tenant in ctx.
+func (s *InvoiceStore) Create(ctx context.Context, customer string, cents int64) (Invoice, error) {
+	tenant, err := TenantFrom(ctx)
+	if err != nil {
+		return Invoice{}, err
+	}
+	if cents <= 0 {
+		return Invoice{}, ErrBadAmount
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	inv := Invoice{ID: s.newID(), TenantID: tenant, Customer: customer, Cents: cents}
+	s.rows = append(s.rows, inv)
+	return inv, nil
+}
+
+// find returns the index of the tenant's invoice, or -1. Call it only while holding s.mu.
+func (s *InvoiceStore) find(tenant, id string) int {
+	for i, inv := range s.rows {
+		if inv.ID == id && inv.TenantID == tenant {
+			return i
+		}
+	}
+	return -1
+}
+
+// Get returns one invoice of the tenant in ctx.
+func (s *InvoiceStore) Get(ctx context.Context, id string) (Invoice, error) {
+	tenant, err := TenantFrom(ctx)
+	if err != nil {
+		return Invoice{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.find(tenant, id)
+	if i < 0 {
+		return Invoice{}, ErrNotFound
+	}
+	return s.rows[i], nil
+}
+
+// List returns every invoice of the tenant in ctx, oldest first.
+func (s *InvoiceStore) List(ctx context.Context) ([]Invoice, error) {
+	tenant, err := TenantFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []Invoice{} // never nil, so JSON shows [] not null
+	for _, inv := range s.rows {
+		if inv.TenantID == tenant {
+			out = append(out, inv)
+		}
+	}
+	return out, nil
+}
+
+// MarkPaid sets Paid on one invoice of the tenant in ctx.
+func (s *InvoiceStore) MarkPaid(ctx context.Context, id string) error {
+	tenant, err := TenantFrom(ctx)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.find(tenant, id)
+	if i < 0 {
+		return ErrNotFound
+	}
+	s.rows[i].Paid = true
+	return nil
+}
