@@ -1,0 +1,250 @@
+---METADATA---
+track: 5
+level: 4
+type: Fix Bug
+topic: Admin
+title: Fix Bank Admin Audit Log in Go
+summary: A bank audit log prints changed fields in random order and leaks secret values when field names use uppercase letters. Fix the Go diff so logs are stable and safe.
+editableLanguage: go
+editableFiles: audit.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A bank compliance admin updates a customer's account, such as raising a daily transfer limit or resetting an API token.
+- Auditors compare logs across servers. Today the same change lists fields in a different order on every run.
+- Worse, a field named "ApiKey" or "SSN" slips past the secret filter and writes the real secret into the log.
+- audit log = a permanent record of who changed what and when, used to investigate problems later.
+- diff = a list of only the differences between the old values and the new values.
+- redact = replace a secret value with "[REDACTED]" so investigators see that it changed without seeing the secret.
+- case-insensitive = matching text whether letters are uppercase or lowercase, so "ApiKey" matches "apikey".
+
+GOAL:
+- Fix BuildAuditEntry so changed fields are always sorted by field name and sensitive fields are redacted regardless of letter case.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: BuildAuditEntry walks maps in Go's random iteration order, and its secret check only matches exact lowercase names.
+- Expected: BuildAuditEntry sorts changed fields by name, omits unchanged fields, uses "missing" for added or removed fields, and redacts any sensitive field case-insensitively.
+
+LEARN FIRST:
+- Map iteration order = Go randomizes the order when you loop over a map with "for k := range m". Always collect keys and call sort.Strings when order matters.
+    m := map[string]int{"zeta": 1, "alpha": 2, "mid": 3}
+    keys := make([]string, 0, len(m))
+    for k := range m {
+        keys = append(keys, k)
+    }
+    sort.Strings(keys)
+    fmt.Println(keys) // prints: [alpha mid zeta]
+- strings.ToLower = turns a string lowercase so you can compare names without caring about letter case.
+    fmt.Println(strings.ToLower("CouponCode") == "couponcode") // prints: true
+
+BUSINESS LOGIC:
+- Only fields whose value really changed appear in Changes. If tier stayed "silver", do not log it, because unchanged fields hide real changes in noise.
+- Added and removed fields count as changes. Use "missing" for OldValue when a field is added, and for NewValue when a field is removed, so auditors can tell an addition apart from an edit.
+- A key present with value nil is different from a missing key, and 1 is different from "1". Removing a nil field logs OldValue as nil and NewValue as "missing".
+- Sensitive fields (password, token, apikey, ssn, secret, matched case-insensitively by exact name) must show "[REDACTED]" for both OldValue and NewValue when they change. Auditors must know a secret changed without seeing its value.
+- If a sensitive field did not change, do not log it at all.
+- Values are simple primitives (string, number, bool, or nil). Nested maps or slices are out of scope.
+- Sort Changes by Field using sort.Strings so every run produces the exact same output, even across servers.
+- Keep Actor and At as passed in, so every entry records who made the change and when.
+
+WHERE TO WORK:
+- Edit: audit.go, function BuildAuditEntry and sensitive check.
+- Reference: types.go has FieldChange, AuditEntry, and at. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Check how keys are collected from before and after. Ask: why does looping over a Go map give a different order each time?
+2. Collect unique keys from both maps into a slice and sort that slice before building Changes.
+3. Check how sensitiveFields is looked up. Ask: what happens if the input key is "SSN" or "ApiKey"?
+4. Make sure Changes starts as an empty slice, not nil, so JSON output is [] when nothing changed.
+
+EDGE CASES TO WATCH:
+- Same value in before and after (even for a sensitive field) -> omitted from Changes.
+- Added field -> OldValue is "missing", NewValue is the new value. If sensitive, both are "[REDACTED]".
+- Removed field -> OldValue is the old value, NewValue is "missing". If sensitive, both are "[REDACTED]".
+- Value changes from 1 to "1", or a key with nil is removed -> counted as a change (not equal, not missing).
+- Sensitive field with uppercase letters like "SSN" or "ApiKey" -> both OldValue and NewValue become "[REDACTED]".
+- Empty before and after maps -> Changes is [].
+
+FINISH CHECKLIST:
+- BuildAuditEntry(actor, at, before, after) returns Changes sorted alphabetically by Field (tests 1 and 2).
+- Sensitive fields are redacted case-insensitively while unchanged secrets are omitted (test 2).
+- Unchanged, type-changed, nil-vs-missing, and empty inputs behave as specified (tests 3 to 5).
+
+HINTS:
+- Hint 1: Look at the two separate loops over before and after. Looping directly over Go maps cannot give a stable order.
+- Hint 2: Also look at sensitiveFields[key]. The map holds lowercase names, but input keys can have capital letters.
+- Hint 3: Collect all unique keys from both maps into a slice, sort the slice, then loop over the sorted keys to compare values and redact any matching secret field.
+
+---FILE: types.go (readonly)---
+package main
+
+import "time"
+
+// FieldChange records one field that changed during an admin action.
+type FieldChange struct {
+	Field    string `json:"field"`
+	OldValue any    `json:"oldValue"`
+	NewValue any    `json:"newValue"`
+}
+
+// AuditEntry is the permanent record of one admin change.
+type AuditEntry struct {
+	Actor   string        `json:"actor"`
+	At      time.Time     `json:"at"`
+	Changes []FieldChange `json:"changes"`
+}
+
+// at builds a fixed test time in UTC.
+func at(sec int) time.Time {
+	return time.Date(2026, 1, 1, 10, 0, sec, 0, time.UTC)
+}
+
+---FILE: audit.go---
+package main
+
+import "time"
+
+var sensitiveFields = map[string]bool{
+	"password": true,
+	"token":    true,
+	"apikey":   true,
+	"ssn":      true,
+	"secret":   true,
+}
+
+// BuildAuditEntry compares before and after and returns a stable, redacted audit entry.
+func BuildAuditEntry(actor string, at time.Time, before, after map[string]any) AuditEntry {
+	changes := []FieldChange{}
+
+	for key, oldVal := range before {
+		newVal, ok := after[key]
+		if !ok {
+			newVal = "missing"
+		} else if oldVal == newVal {
+			continue
+		}
+		if sensitiveFields[key] {
+			oldVal = "[REDACTED]"
+			newVal = "[REDACTED]"
+		}
+		changes = append(changes, FieldChange{
+			Field:    key,
+			OldValue: oldVal,
+			NewValue: newVal,
+		})
+	}
+
+	for key, newVal := range after {
+		if _, ok := before[key]; ok {
+			continue
+		}
+		var oldVal any = "missing"
+		if sensitiveFields[key] {
+			oldVal = "[REDACTED]"
+			newVal = "[REDACTED]"
+		}
+		changes = append(changes, FieldChange{
+			Field:    key,
+			OldValue: oldVal,
+			NewValue: newVal,
+		})
+	}
+
+	return AuditEntry{
+		Actor:   actor,
+		At:      at,
+		Changes: changes,
+	}
+}
+
+---TESTS---
+Input: BuildAuditEntry("bank-admin-1", at(10), map[string]any{"dailyLimit": 5000, "tier": "silver", "tempHold": true, "overdraft": 100, "status": "active", "region": "east"}, map[string]any{"dailyLimit": 10000, "tier": "silver", "alertEmail": "a@bank.test", "overdraft": 250, "status": "review", "region": "west"})
+Expected: {"actor":"bank-admin-1","at":"2026-01-01T10:00:10Z","changes":[{"field":"alertEmail","oldValue":"missing","newValue":"a@bank.test"},{"field":"dailyLimit","oldValue":5000,"newValue":10000},{"field":"overdraft","oldValue":100,"newValue":250},{"field":"region","oldValue":"east","newValue":"west"},{"field":"status","oldValue":"active","newValue":"review"},{"field":"tempHold","oldValue":true,"newValue":"missing"}]}
+Description: Six changed, added, and removed fields are sorted by field name and unchanged fields are omitted
+
+Input: BuildAuditEntry("bank-admin-2", at(20), map[string]any{"SSN": "000-00-0001", "password": "test_pw_1", "tier": "gold"}, map[string]any{"SSN": "000-00-0002", "password": "test_pw_1", "tier": "gold", "ApiKey": "test_key_123"})
+Expected: {"actor":"bank-admin-2","at":"2026-01-01T10:00:20Z","changes":[{"field":"ApiKey","oldValue":"[REDACTED]","newValue":"[REDACTED]"},{"field":"SSN","oldValue":"[REDACTED]","newValue":"[REDACTED]"}]}
+Description: Sensitive fields are redacted case-insensitively and sorted while unchanged secrets are skipped
+
+Input: BuildAuditEntry("bank-admin-1", at(30), map[string]any{"token": "test_tok_1", "tier": "basic"}, map[string]any{"token": "test_tok_1", "tier": "basic"})
+Expected: {"actor":"bank-admin-1","at":"2026-01-01T10:00:30Z","changes":[]}
+Description: Unchanged fields including sensitive ones produce an empty changes list
+
+Input: BuildAuditEntry("bank-admin-3", at(35), map[string]any{"limit": 1, "note": nil}, map[string]any{"limit": "1"})
+Expected: {"actor":"bank-admin-3","at":"2026-01-01T10:00:35Z","changes":[{"field":"limit","oldValue":1,"newValue":"1"},{"field":"note","oldValue":null,"newValue":"missing"}]}
+Description: Type change from 1 to "1" and a removed nil field are both logged
+
+Input: BuildAuditEntry("bank-admin-1", at(40), map[string]any{}, map[string]any{})
+Expected: {"actor":"bank-admin-1","at":"2026-01-01T10:00:40Z","changes":[]}
+Description: Empty maps produce an empty changes list
+
+---REFERENCE---
+package main
+
+import (
+	"sort"
+	"strings"
+	"time"
+)
+
+var sensitiveFields = map[string]bool{
+	"password": true,
+	"token":    true,
+	"apikey":   true,
+	"ssn":      true,
+	"secret":   true,
+}
+
+func isSensitiveField(field string) bool {
+	return sensitiveFields[strings.ToLower(field)]
+}
+
+// BuildAuditEntry compares before and after and returns a stable, redacted audit entry.
+func BuildAuditEntry(actor string, at time.Time, before, after map[string]any) AuditEntry {
+	keySet := make(map[string]struct{}, len(before)+len(after))
+	for k := range before {
+		keySet[k] = struct{}{}
+	}
+	for k := range after {
+		keySet[k] = struct{}{}
+	}
+
+	keys := make([]string, 0, len(keySet))
+	for k := range keySet {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	changes := []FieldChange{}
+	for _, key := range keys {
+		oldVal, hasBefore := before[key]
+		newVal, hasAfter := after[key]
+		if hasBefore && hasAfter && oldVal == newVal {
+			continue
+		}
+		if !hasBefore {
+			oldVal = "missing"
+		}
+		if !hasAfter {
+			newVal = "missing"
+		}
+		if isSensitiveField(key) {
+			oldVal = "[REDACTED]"
+			newVal = "[REDACTED]"
+		}
+		changes = append(changes, FieldChange{
+			Field:    key,
+			OldValue: oldVal,
+			NewValue: newVal,
+		})
+	}
+
+	return AuditEntry{
+		Actor:   actor,
+		At:      at,
+		Changes: changes,
+	}
+}
