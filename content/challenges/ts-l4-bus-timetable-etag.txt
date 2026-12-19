@@ -1,0 +1,173 @@
+---METADATA---
+track: 6
+level: 4
+type: Build Logic
+topic: Caching
+title: ETag Conditional GET for Bus Timetable
+summary: Save mobile data on a bus timetable API. Build the ETag check so unchanged timetables answer 304 with an empty body instead of resending everything.
+editableLanguage: typescript
+editableFiles: src/timetable.ts
+
+---TASK---
+ACTION:
+BUILD
+
+REAL-LIFE STORY:
+- A city bus app runs on cheap phones with slow mobile data. Riders open the Route 42 timetable every morning.
+- Most mornings the times have not changed. Sending the full timetable again costs riders mobile data money and makes the screen load slowly.
+- header = an extra key-value line sent with an HTTP request or response, like a label on an envelope.
+- ETag = a short fingerprint of a response body, wrapped in double quotes, like `"a1b2c3d4"`. The server sends it in a header.
+- If-None-Match = the request header where the phone sends back the ETag it already saved.
+- conditional GET = a GET request that asks the server to send the data only if it changed since the saved ETag.
+- 304 Not Modified = the HTTP status that tells the phone: nothing changed, reuse your saved copy. The server sends no body, saving data.
+- Cache-Control = the response header that tells the phone how many seconds it can reuse a saved copy before checking again.
+- weak tag = an ETag starting with `W/`, like `W/"a1b2c3d4"`. A middle server (proxy) adds `W/` when it shrinks a file for slow networks, meaning the content is the same even if the bytes changed slightly.
+
+GOAL:
+- Write matchesIfNoneMatch and serveTimetable. Together they answer one question: did the timetable change since the phone's last visit?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: serveTimetable always returns 200 with the full timetable body and no caching headers, even when the phone already has the latest copy.
+- Expected: when If-None-Match matches the current ETag, serveTimetable returns 304 with an empty body and still sends ETag and Cache-Control. When the timetable changed or no tag matches, it returns 200 with the body and headers.
+
+LEARN FIRST:
+- Header names are case-insensitive = `"If-None-Match"`, `"if-none-match"`, and `"IF-NONE-MATCH"` all mean the same header. Compare lowercased keys.
+- Weak comparison for GET = strip a leading `W/` before comparing two tags, so `W/"abc"` matches `"abc"`.
+    function stripWeak(tag: string): string {
+      const trimmed = tag.trim();
+      return trimmed.startsWith("W/") ? trimmed.slice(2) : trimmed;
+    }
+    const list = 'W/"old", "abc"'.split(",").map(stripWeak);
+    console.log(list); // prints: [ '"old"', '"abc"' ]
+    console.log(list.includes('"abc"')); // prints: true
+
+BUSINESS LOGIC:
+- Compute the current ETag from the body using the readonly `fingerprint` helper, wrapped in double quotes (`"` + hash + `"`). Without quotes, browsers and proxies treat the ETag as invalid.
+- Look up `If-None-Match` case-insensitively in the request headers. Phones and middle servers often lowercase header names.
+- `If-None-Match` may contain several tags separated by commas and spaces, or `*` which matches any resource. A phone may hold more than one saved tag.
+- Treat weak tags (`W/"..."`) as matching their strong form (`"..."`) on GET. A middle server may weaken a tag when it compresses data, and the phone should still save data with a 304.
+- Reject unquoted tags from a broken client (like `abc` without quotes) or partial matches. Only an exact quoted tag (with optional `W/`) or `*` matches.
+- A 304 response must have an empty body `""`, but must still include `ETag` and `Cache-Control`. Sending the body wastes mobile data, and dropping the headers breaks the phone's cache timer.
+- When the body changes, `fingerprint` produces a new ETag, so the old tag no longer matches and the server returns 200 with the new body and new ETag.
+
+WHERE TO WORK:
+- Edit: src/timetable.ts, functions matchesIfNoneMatch and serveTimetable.
+- Reference: src/types.ts has TimetableResponse, CACHE_CONTROL, and fingerprint. Do not change it.
+
+HOW TO APPROACH THIS:
+1. Start with matchesIfNoneMatch: split the header on commas, trim each piece, and check for `*` or a match after removing `W/`.
+2. Write a small helper to read a header by name without caring about uppercase or lowercase.
+3. In serveTimetable, build the quoted ETag and the response headers (`ETag` and `Cache-Control`) once.
+4. Check matchesIfNoneMatch and return either the 304 empty-body response or the 200 full-body response.
+
+EDGE CASES TO WATCH:
+- Missing, empty, or whitespace-only `If-None-Match` header -> 200 with full body and headers.
+- Lowercase `"if-none-match"` or mixed-case header -> still found and checked.
+- `If-None-Match: "old", W/"<current>"` -> matches weak tag in a list -> 304 with `""` body.
+- Trailing comma like `"old", ` -> empty piece is ignored, does not match.
+- Unquoted tag like `a1b2c3d4` or substring like `"ab"` vs `"abc"` -> does not match -> 200 with valid quoted ETag.
+- `If-None-Match:  * ` -> matches anything -> 304 with `""` body.
+- Body changed since last request -> old ETag does not match new ETag -> 200 with new body and new ETag.
+
+FINISH CHECKLIST:
+- matchesIfNoneMatch(headerValue, currentEtag) handles comma lists, spaces, `*`, and `W/` weak tags without substring matching (tests 2, 3, 5).
+- serveTimetable(requestHeaders, body) returns 200 or 304 with quoted `ETag`, `Cache-Control`, and empty body on 304 (tests 1 to 5).
+
+HINTS:
+- Hint 1: An empty or undefined `If-None-Match` string should return false right away in matchesIfNoneMatch.
+- Hint 2: Both sides of the comparison should have any `W/` prefix stripped, or you can strip `W/` from each candidate before comparing to the strong `currentEtag`.
+- Hint 3: Build the quoted ETag and response headers first in serveTimetable. Next, look up the request header ignoring case, check for a match, and return 304 with an empty body or 200 with the full body.
+
+---FILE: src/types.ts (readonly)---
+export interface TimetableResponse {
+  status: 200 | 304;
+  headers: Record<string, string>;
+  body: string;
+}
+
+export const CACHE_CONTROL = "public, max-age=60";
+
+// fingerprint returns a short deterministic hex hash for a response body.
+export function fingerprint(text: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+---FILE: src/timetable.ts---
+import { CACHE_CONTROL, fingerprint, type TimetableResponse } from "./types";
+
+export function matchesIfNoneMatch(ifNoneMatch: string | undefined, currentEtag: string): boolean {
+  // TODO: support comma-separated tags, spaces, "*", and weak tags like W/"abc".
+  return false;
+}
+
+export function serveTimetable(requestHeaders: Record<string, string>, body: string): TimetableResponse {
+  // TODO: compute quoted ETag, check If-None-Match case-insensitively, return 304 or 200.
+  return { status: 200, headers: {}, body };
+}
+
+---TESTS---
+Input: const res = serveTimetable({}, "Route 42: 08:05, 08:25"); [res.status, res.body, Boolean(res.headers.ETag?.startsWith('"') && res.headers.ETag?.endsWith('"')), res.headers["Cache-Control"]]
+Expected: [200, "Route 42: 08:05, 08:25", true, "public, max-age=60"]
+Description: First request with no If-None-Match returns 200, the timetable body, a quoted ETag, and Cache-Control
+
+Input: const body = "Route 42: 08:05, 08:25"; const first = serveTimetable({}, body); const weak = "W/" + first.headers.ETag; const second = serveTimetable({ "if-none-match": '"stale", ' + weak }, body); [second.status, second.body, second.headers.ETag === first.headers.ETag, second.headers["Cache-Control"]]
+Expected: [304, "", true, "public, max-age=60"]
+Description: Lowercase if-none-match with a comma-separated list and a weak tag returns 304 with empty body and caching headers
+
+Input: const res = serveTimetable({ "If-None-Match": " * " }, "Route 42: 08:05"); [res.status, res.body, Boolean(res.headers.ETag), res.headers["Cache-Control"]]
+Expected: [304, "", true, "public, max-age=60"]
+Description: Wildcard * with spaces matches any resource and returns 304 with an empty body and headers
+
+Input: const first = serveTimetable({}, "Route 42: 08:05"); const next = serveTimetable({ "IF-NONE-MATCH": first.headers.ETag }, "Route 42: 08:10"); [next.status, next.body, next.headers.ETag !== first.headers.ETag]
+Expected: [200, "Route 42: 08:10", true]
+Description: When the timetable body changes, the old ETag no longer matches and 200 returns with the new body and new ETag
+
+Input: const body = "Route 42: 08:05"; const first = serveTimetable({}, body); const unquoted = first.headers.ETag.slice(1, -1); [matchesIfNoneMatch('"abc1"', '"abc"'), matchesIfNoneMatch("x" + first.headers.ETag, first.headers.ETag), serveTimetable({ "iF-nOnE-mAtCh": unquoted }, body).status]
+Expected: [false, false, 200]
+Description: Substring tags, prefixed broken tags, and unquoted tags from a broken client do not match
+
+---REFERENCE---
+import { CACHE_CONTROL, fingerprint, type TimetableResponse } from "./types";
+
+function getHeader(headers: Record<string, string>, name: string): string | undefined {
+  const target = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === target) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+function stripWeak(tag: string): string {
+  const trimmed = tag.trim();
+  return trimmed.startsWith("W/") ? trimmed.slice(2) : trimmed;
+}
+
+export function matchesIfNoneMatch(ifNoneMatch: string | undefined, currentEtag: string): boolean {
+  const target = stripWeak(currentEtag);
+  if (!ifNoneMatch || !target) return false;
+  return ifNoneMatch.split(",").some((part) => {
+    const candidate = stripWeak(part);
+    if (!candidate) return false;
+    return candidate === "*" || candidate === target;
+  });
+}
+
+export function serveTimetable(requestHeaders: Record<string, string>, body: string): TimetableResponse {
+  const etag = `"${fingerprint(body)}"`;
+  const headers: Record<string, string> = {
+    ETag: etag,
+    "Cache-Control": CACHE_CONTROL,
+  };
+  const ifNoneMatch = getHeader(requestHeaders, "If-None-Match");
+  if (matchesIfNoneMatch(ifNoneMatch, etag)) {
+    return { status: 304, headers, body: "" };
+  }
+  return { status: 200, headers, body };
+}
