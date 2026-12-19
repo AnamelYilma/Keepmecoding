@@ -1,0 +1,324 @@
+---METADATA---
+track: 9
+level: 6
+type: Fix Bug
+topic: Files & Media
+title: Fix the Chunked Video Upload in Go
+summary: Sellers in a shop app upload product videos in small pieces. Most uploads never finish, and some finish with a hole in the video. Fix the Go assembler so every finished video is complete and exact.
+editableLanguage: go
+editableFiles: upload.go
+
+---TASK---
+ACTION:
+FIX BUG
+
+REAL-LIFE STORY:
+- A shop app lets sellers film a product and upload the video from their phone.
+- The phone sends the video in pieces, so a lost signal only costs one piece.
+- Support gets two kinds of angry emails: "my upload is stuck at 99 percent" and "my video stops in the middle for buyers".
+- chunk = one piece of the video. Chunk 0 is the first piece, chunk 1 the next, and so on.
+- retry = the phone sends a chunk again, because the server's "got it" reply was lost on the way.
+- resume = after a break, the phone calls Missing and sends only the chunks the server does not have.
+
+OBJECTIVE & ARCHITECTURAL CONTEXT:
+- Fix the Assembler in upload.go. It collects chunks in any order and writes the finished video to an io.Writer.
+- The question it answers: do I have every chunk exactly once, and what are the exact bytes of the video?
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: a video whose size is not an exact multiple of the chunk size never finishes. Its last chunk is always refused.
+- Current: after a retry, WriteTo can say "done" while a chunk is still missing. The saved video has a hole.
+- Current: a second, different copy of a chunk quietly replaces the first one.
+- Expected: the last chunk is accepted when it has exactly the bytes that are left.
+- Expected: WriteTo works only when every chunk is really there.
+- Expected: a different second copy returns ErrConflict, and the first copy stays.
+
+LEARN FIRST:
+- bytes.Equal = checks if two byte slices hold the same bytes. Go does not let you compare two slices with ==. That only works against nil.
+    package main
+
+    import (
+        "bytes"
+        "fmt"
+    )
+
+    func main() {
+        a := []byte("tea")
+        b := []byte("tea")
+        fmt.Println(bytes.Equal(a, b))
+        fmt.Println(bytes.Equal(a, []byte("tee")))
+        fmt.Println(bytes.Equal(nil, []byte{}))
+    }
+    // prints: true
+    // prints: false
+    // prints: true
+
+BUSINESS LOGIC:
+- A video of total bytes is cut into chunks of chunkSize bytes. Example: 10 bytes with chunkSize 4 gives chunks of 4, 4 and 2 bytes.
+- Every chunk except the last must have exactly chunkSize bytes. The last must have exactly what is left. A wrong size means the send broke halfway.
+- Retries are normal on a phone network. The same chunk with the same bytes returns nil and changes nothing.
+- The same index with different bytes returns ErrConflict and keeps the first copy. A late, broken retry must never replace a good piece.
+- "Complete" means every index from 0 to count - 1 is stored. Counting how many times Add succeeded is not the same, because retries are counted twice.
+- WriteTo returns ErrIncomplete and writes nothing while any chunk is missing. A video with a hole must never be published to buyers.
+- Every error works with errors.Is, so the API can tell the phone what to do next.
+
+TARGET BOUNDARY:
+- Edit: upload.go, the methods sizeOf, Add and WriteTo. NewAssembler and Missing are already correct.
+- Reference: types.go has the error values and test helpers. Do not change it.
+
+FAILURE MODES & SYSTEM INVARIANTS:
+- Every stored chunk has exactly the size its index needs. So a full set of chunks is exactly the whole video.
+- A stored chunk is never replaced.
+- WriteTo writes bytes only when every index is stored, and always in index order.
+- The mutex is held for each whole method. So a chunk that arrives during WriteTo cannot change the video halfway. mutex = a lock that lets only one goroutine use the struct at a time.
+
+HOW TO APPROACH THIS:
+1. Work out the chunk sizes on paper for 10 bytes with chunkSize 4. Then read sizeOf and ask what it says for the last chunk.
+2. Follow one retry through Add: chunk 0, then chunk 0 again. Which fields change the second time, and should they?
+3. Ask where the truth about "which chunks do I have" really lives. Is it the counter, or something else in the struct?
+4. Check WriteTo last. It must trust only that truth.
+
+EDGE CASES & CONSTRAINTS:
+- 10 bytes, chunkSize 4: chunk 2 with "ij" -> nil. Chunk 2 with "ijkl" -> ErrBadSize.
+- 8 bytes, chunkSize 4: chunk 1 with 4 bytes -> nil. An even split has a full last chunk.
+- Chunk 0, then chunk 0 again, then WriteTo -> ErrIncomplete, Missing gives [1]. This is the main trap.
+- Chunk 0 as "abcd", then chunk 0 as "zzzz" -> ErrConflict, and the video still starts with "abcd".
+- Index -1 or index equal to the chunk count -> ErrBadIndex.
+- An empty chunk -> ErrBadSize.
+
+FINISH CHECKLIST:
+- sizeOf(i) returns chunkSize, or the rest of the bytes for the last chunk (tests 2, 3).
+- Add(i, data) returns nil, ErrBadIndex, ErrBadSize or ErrConflict, and never replaces a stored chunk (tests 2 to 6).
+- WriteTo(w) writes the whole video in index order, or returns ErrIncomplete and writes nothing (tests 1, 3, 4, 5).
+
+HINTS:
+- Hint 1: The first bug is in sizeOf. The other two start in Add, and one of them breaks WriteTo.
+- Hint 2: A map can tell you two things the counter cannot: is this index already stored, and how many different indexes are stored.
+- Hint 3: The order in Add is: index check, size check, "is this index already stored?", then store. WriteTo should ask the map, not a counter.
+
+---FILE: types.go (readonly)---
+package main
+
+import (
+	"bytes"
+	"errors"
+)
+
+var (
+	ErrBadIndex   = errors.New("chunk index is out of range")
+	ErrBadSize    = errors.New("chunk has the wrong size")
+	ErrConflict   = errors.New("chunk already stored with different bytes")
+	ErrIncomplete = errors.New("upload is missing chunks")
+)
+
+// Test helpers.
+
+func errIs(err, target error) bool { return errors.Is(err, target) }
+
+// written runs WriteTo into a buffer and returns the text written, the count and the error.
+func written(a *Assembler) (string, int64, error) {
+	var buf bytes.Buffer
+	n, err := a.WriteTo(&buf)
+	return buf.String(), n, err
+}
+
+// mustNew builds an Assembler for tests that always pass a valid setup.
+func mustNew(total, chunkSize int) *Assembler {
+	a, _ := NewAssembler(total, chunkSize)
+	return a
+}
+
+---FILE: upload.go---
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+)
+
+// Assembler collects the chunks of one upload, in any order.
+type Assembler struct {
+	mu        sync.Mutex
+	total     int // bytes in the whole video
+	chunkSize int
+	count     int            // number of chunks
+	chunks    map[int][]byte // chunk index -> bytes
+	received  int            // chunks accepted so far
+}
+
+// NewAssembler prepares an upload of total bytes cut into chunkSize pieces.
+func NewAssembler(total, chunkSize int) (*Assembler, error) {
+	if total < 1 || chunkSize < 1 {
+		return nil, errors.New("total and chunk size must be positive")
+	}
+	count := (total + chunkSize - 1) / chunkSize
+	return &Assembler{total: total, chunkSize: chunkSize, count: count, chunks: map[int][]byte{}}, nil
+}
+
+// sizeOf returns how many bytes chunk i must have.
+func (a *Assembler) sizeOf(i int) int {
+	return a.chunkSize
+}
+
+// Add checks one chunk and stores it.
+func (a *Assembler) Add(i int, data []byte) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if i < 0 || i >= a.count {
+		return fmt.Errorf("%w: %d", ErrBadIndex, i)
+	}
+	if len(data) != a.sizeOf(i) {
+		return fmt.Errorf("%w: chunk %d has %d bytes", ErrBadSize, i, len(data))
+	}
+	a.chunks[i] = bytes.Clone(data)
+	a.received++
+	return nil
+}
+
+// Missing lists the chunk indexes not stored yet, from small to big.
+func (a *Assembler) Missing() []int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	missing := []int{}
+	for i := 0; i < a.count; i++ {
+		if _, ok := a.chunks[i]; !ok {
+			missing = append(missing, i)
+		}
+	}
+	return missing
+}
+
+// WriteTo writes the whole video to w in chunk order.
+func (a *Assembler) WriteTo(w io.Writer) (int64, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.received < a.count {
+		return 0, fmt.Errorf("%w: have %d of %d", ErrIncomplete, a.received, a.count)
+	}
+	var n int64
+	for i := 0; i < a.count; i++ {
+		m, err := w.Write(a.chunks[i])
+		n += int64(m)
+		if err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}
+
+---TESTS---
+Input: func() any { a := mustNew(8, 4); e1 := a.Add(1, []byte("efgh")); e2 := a.Add(0, []byte("abcd")); s, n, err := written(a); return []any{e1 == nil, e2 == nil, s, n, err == nil} }()
+Expected: [true, true, "abcdefgh", 8, true]
+Description: Happy path: two full chunks arrive in reverse order and the video comes out in index order
+
+Input: func() any { a := mustNew(10, 4); e1 := a.Add(2, []byte("ijkl")); e2 := a.Add(2, []byte("ij")); e3 := a.Add(1, []byte("efg")); return []any{errIs(e1, ErrBadSize), e2 == nil, errIs(e3, ErrBadSize)} }()
+Expected: [true, true, true]
+Description: Exact boundary: the last chunk must be exactly the 2 bytes left, and a short middle chunk is refused
+
+Input: func() any { a := mustNew(10, 4); a.Add(2, []byte("ij")); a.Add(0, []byte("abcd")); a.Add(1, []byte("efgh")); s, n, err := written(a); return []any{s, n, err == nil, a.Missing()} }()
+Expected: ["abcdefghij", 10, true, []]
+Description: A 10 byte video with a short last chunk finishes, even when chunks arrive as 2, 0, 1
+
+Input: func() any { a := mustNew(8, 4); a.Add(0, []byte("abcd")); retry := a.Add(0, []byte("abcd")); s, n, err := written(a); return []any{retry == nil, s, n, errIs(err, ErrIncomplete), a.Missing()} }()
+Expected: [true, "", 0, true, [1]]
+Description: The trap: a retry of chunk 0 is fine, but it must not make a half video look complete
+
+Input: func() any { a := mustNew(8, 4); a.Add(0, []byte("abcd")); e := a.Add(0, []byte("zzzz")); a.Add(1, []byte("efgh")); s, _, _ := written(a); return []any{errIs(e, ErrConflict), s} }()
+Expected: [true, "abcdefgh"]
+Description: A different second copy of a chunk gives ErrConflict and the first copy stays in the video
+
+Input: func() any { a := mustNew(8, 4); e1 := a.Add(-1, []byte("abcd")); e2 := a.Add(2, []byte("abcd")); e3 := a.Add(0, nil); _, e4 := NewAssembler(0, 4); return []any{errIs(e1, ErrBadIndex), errIs(e2, ErrBadIndex), errIs(e3, ErrBadSize), e4 != nil, a.Missing()} }()
+Expected: [true, true, true, true, [0, 1]]
+Description: Bad indexes, an empty chunk and a zero size upload are refused, and nothing is stored
+
+---REFERENCE---
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+)
+
+// Assembler collects the chunks of one upload, in any order.
+type Assembler struct {
+	mu        sync.Mutex
+	total     int // bytes in the whole video
+	chunkSize int
+	count     int            // number of chunks
+	chunks    map[int][]byte // chunk index -> bytes
+}
+
+// NewAssembler prepares an upload of total bytes cut into chunkSize pieces.
+func NewAssembler(total, chunkSize int) (*Assembler, error) {
+	if total < 1 || chunkSize < 1 {
+		return nil, errors.New("total and chunk size must be positive")
+	}
+	count := (total + chunkSize - 1) / chunkSize
+	return &Assembler{total: total, chunkSize: chunkSize, count: count, chunks: map[int][]byte{}}, nil
+}
+
+// sizeOf returns how many bytes chunk i must have.
+func (a *Assembler) sizeOf(i int) int {
+	if i == a.count-1 {
+		return a.total - i*a.chunkSize
+	}
+	return a.chunkSize
+}
+
+// Add checks one chunk and stores it.
+func (a *Assembler) Add(i int, data []byte) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if i < 0 || i >= a.count {
+		return fmt.Errorf("%w: %d", ErrBadIndex, i)
+	}
+	if len(data) != a.sizeOf(i) {
+		return fmt.Errorf("%w: chunk %d has %d bytes", ErrBadSize, i, len(data))
+	}
+	if stored, ok := a.chunks[i]; ok {
+		// A retry with the same bytes is harmless. Different bytes must never replace a good chunk.
+		if bytes.Equal(stored, data) {
+			return nil
+		}
+		return fmt.Errorf("%w: chunk %d", ErrConflict, i)
+	}
+	a.chunks[i] = bytes.Clone(data)
+	return nil
+}
+
+// Missing lists the chunk indexes not stored yet, from small to big.
+func (a *Assembler) Missing() []int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	missing := []int{}
+	for i := 0; i < a.count; i++ {
+		if _, ok := a.chunks[i]; !ok {
+			missing = append(missing, i)
+		}
+	}
+	return missing
+}
+
+// WriteTo writes the whole video to w in chunk order.
+func (a *Assembler) WriteTo(w io.Writer) (int64, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	// The map holds only valid indexes, so its size is the number of different chunks stored.
+	if len(a.chunks) < a.count {
+		return 0, fmt.Errorf("%w: have %d of %d", ErrIncomplete, len(a.chunks), a.count)
+	}
+	var n int64
+	for i := 0; i < a.count; i++ {
+		m, err := w.Write(a.chunks[i])
+		n += int64(m)
+		if err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}
