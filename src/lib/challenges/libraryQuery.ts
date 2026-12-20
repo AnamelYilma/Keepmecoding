@@ -4,6 +4,7 @@ import { validateRawChallenge } from '@/lib/parser/challenge-validator';
 
 export type LibraryTab = 'library' | 'shared' | 'mine';
 export type LibraryVisibilityFilter = 'all' | 'built-in' | 'public' | 'private' | 'temporary';
+export type LibrarySortOption = 'newest' | 'oldest' | 'title_asc' | 'level_asc' | 'level_desc';
 
 export interface LibraryQueryParams {
   tab: LibraryTab;
@@ -13,6 +14,7 @@ export interface LibraryQueryParams {
   level?: number;
   type: string;
   visibility: LibraryVisibilityFilter;
+  sort: LibrarySortOption;
   page: number;
   limit: number;
 }
@@ -37,6 +39,7 @@ const libraryQueryInputSchema = z.object({
   level: z.string().trim().optional(),
   type: z.string().trim().max(40).optional(),
   visibility: z.enum(['all', 'built-in', 'public', 'private', 'temporary']).optional(),
+  sort: z.enum(['newest', 'oldest', 'title_asc', 'level_asc', 'level_desc']).optional(),
   page: z.string().trim().optional(),
   limit: z.string().trim().optional(),
 });
@@ -51,6 +54,7 @@ export function parseLibraryQueryParams(searchParams: URLSearchParams): LibraryQ
     level: searchParams.get('level') ?? undefined,
     type: searchParams.get('type') ?? undefined,
     visibility: searchParams.get('visibility') ?? undefined,
+    sort: searchParams.get('sort') ?? undefined,
     page: searchParams.get('page') ?? undefined,
     limit: searchParams.get('limit') ?? undefined,
   });
@@ -82,6 +86,7 @@ export function parseLibraryQueryParams(searchParams: URLSearchParams): LibraryQ
     level,
     type: data.type ?? '',
     visibility: data.visibility ?? 'all',
+    sort: data.sort ?? 'newest',
     page,
     limit,
   };
@@ -148,17 +153,59 @@ export function filterBuiltInItems(
   });
 }
 
-/** Computes pagination slices across leading built-in items and trailing database rows. */
+/** Sorts built-in challenges to match the selected library sort option. */
+export function sortBuiltInItems(
+  items: BuiltInCatalogItem[],
+  sort: LibrarySortOption
+): BuiltInCatalogItem[] {
+  const copy = [...items];
+  switch (sort) {
+    case 'oldest':
+      return copy.reverse();
+    case 'title_asc':
+      return copy.sort((a, b) => a.title.localeCompare(b.title));
+    case 'level_asc':
+      return copy.sort((a, b) => a.level - b.level || a.title.localeCompare(b.title));
+    case 'level_desc':
+      return copy.sort((a, b) => b.level - a.level || a.title.localeCompare(b.title));
+    case 'newest':
+    default:
+      return copy;
+  }
+}
+
+/** Computes pagination slices across built-in items and database rows. */
 export function computeCombinedPagination(
   builtInCount: number,
   dbCount: number,
   page: number,
-  limit: number
+  limit: number,
+  dbFirst = false
 ) {
   const totalCount = builtInCount + dbCount;
   const totalPages = Math.max(1, Math.ceil(totalCount / limit));
   const safePage = Math.min(Math.max(1, page), totalPages);
   const offset = (safePage - 1) * limit;
+
+  if (dbFirst) {
+    const dbOffset = Math.min(offset, dbCount);
+    const dbEnd = Math.min(offset + limit, dbCount);
+    const dbNeeded = dbEnd - dbOffset;
+
+    const builtInStart = Math.max(0, offset - dbCount);
+    const builtInEnd = Math.min(builtInCount, builtInStart + (limit - dbNeeded));
+
+    return {
+      page: safePage,
+      pageSize: limit,
+      totalCount,
+      totalPages,
+      builtInStart,
+      builtInEnd,
+      dbOffset,
+      dbNeeded,
+    };
+  }
 
   const builtInStart = Math.min(offset, builtInCount);
   const builtInEnd = Math.min(offset + limit, builtInCount);
