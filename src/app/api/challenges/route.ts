@@ -9,7 +9,9 @@ import {
   getBuiltInCatalogItems,
   parseLibraryQueryParams,
   sanitizePostgrestSearch,
+  sortBuiltInItems,
   type LibraryQueryParams,
+  type LibrarySortOption,
 } from '@/lib/challenges/libraryQuery';
 
 const publicColumns =
@@ -40,13 +42,43 @@ function applyDbFilters<T extends {
   return q;
 }
 
+function applyDbSort<T extends {
+  order: (col: string, opts: { ascending: boolean }) => T;
+}>(queryBuilder: T, sort: LibrarySortOption): T {
+  switch (sort) {
+    case 'oldest':
+      return queryBuilder
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true });
+    case 'title_asc':
+      return queryBuilder
+        .order('title', { ascending: true })
+        .order('created_at', { ascending: false });
+    case 'level_asc':
+      return queryBuilder
+        .order('level', { ascending: true })
+        .order('created_at', { ascending: false });
+    case 'level_desc':
+      return queryBuilder
+        .order('level', { ascending: false })
+        .order('created_at', { ascending: false });
+    case 'newest':
+    default:
+      return queryBuilder
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false });
+  }
+}
+
 export async function GET(request: NextRequest) {
   const params = parseLibraryQueryParams(new URL(request.url).searchParams);
   const allBuiltIns = getBuiltInCatalogItems();
 
   if (!isSupabaseConfigured()) {
     const filteredBuiltIns =
-      params.tab === 'library' ? filterBuiltInItems(allBuiltIns, params) : [];
+      params.tab === 'library'
+        ? sortBuiltInItems(filterBuiltInItems(allBuiltIns, params), params.sort)
+        : [];
     const paging = computeCombinedPagination(filteredBuiltIns.length, 0, params.page, params.limit);
     const items = filteredBuiltIns.slice(paging.builtInStart, paging.builtInEnd);
     return NextResponse.json({
@@ -57,6 +89,7 @@ export async function GET(request: NextRequest) {
       page: paging.page,
       pageSize: paging.pageSize,
       totalPages: paging.totalPages,
+      sort: params.sort,
       tabCounts: { library: allBuiltIns.length, shared: 0, mine: 0 },
       facets: {
         topics: Array.from(new Set(allBuiltIns.map((b) => b.topic))).sort(),
@@ -131,7 +164,11 @@ export async function GET(request: NextRequest) {
 
     // Determine built-in and DB counts for the requested tab + filters
     const filteredBuiltIns =
-      params.tab === 'library' ? filterBuiltInItems(allBuiltIns, params) : [];
+      params.tab === 'library'
+        ? sortBuiltInItems(filterBuiltInItems(allBuiltIns, params), params.sort)
+        : [];
+    // Show newest database challenges ahead of undated built-ins on the main library tab.
+    const dbFirst = params.tab === 'library' && params.sort === 'newest';
 
     const shouldSkipDb =
       (params.tab === 'library' && params.visibility === 'built-in') ||
@@ -164,7 +201,8 @@ export async function GET(request: NextRequest) {
       filteredBuiltIns.length,
       dbCount,
       params.page,
-      params.limit
+      params.limit,
+      dbFirst
     );
 
     const builtInSlice = filteredBuiltIns.slice(paging.builtInStart, paging.builtInEnd);
@@ -181,8 +219,7 @@ export async function GET(request: NextRequest) {
         rowsQuery = rowsQuery.in('id', sharedIds);
       }
 
-      rowsQuery = applyDbFilters(rowsQuery, params, searchSafe)
-        .order('created_at', { ascending: false })
+      rowsQuery = applyDbSort(applyDbFilters(rowsQuery, params, searchSafe), params.sort)
         .range(paging.dbOffset, paging.dbOffset + paging.dbNeeded - 1);
 
       const rowsRes = await rowsQuery;
@@ -316,16 +353,18 @@ export async function GET(request: NextRequest) {
       visibility: row.visibility as 'public' | 'private' | 'temporary',
       reason: typeof row.reason === 'string' ? row.reason : '',
       learningGoal: typeof row.learning_goal === 'string' ? row.learning_goal : '',
+      createdAt: typeof row.created_at === 'string' ? row.created_at : undefined,
     }));
 
     return NextResponse.json({
-      items: [...builtInSlice, ...mappedDbItems],
+      items: dbFirst ? [...mappedDbItems, ...builtInSlice] : [...builtInSlice, ...mappedDbItems],
       challenges: dbRows,
       sharedChallenges: params.tab === 'shared' ? dbRows : [],
       totalCount: paging.totalCount,
       page: paging.page,
       pageSize: paging.pageSize,
       totalPages: paging.totalPages,
+      sort: params.sort,
       tabCounts,
       facets: {
         topics: Array.from(topicSet).sort(),
