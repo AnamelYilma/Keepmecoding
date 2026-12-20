@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowLeft, ArrowRight, Lock, Timer, Globe, Share2, Pencil, Trash2, EyeOff } from 'lucide-react';
 import type { ChallengeAttempt, PublicChallengeRecord } from '@/lib/challenges/library';
+import { formatChallengeDate } from '@/lib/challenges/library';
 import type { Challenge } from '@/lib/types/challenge';
 import AppNav from '@/components/navigation/AppNav';
 import { TaskSpecificationView } from '@/components/workspace/TaskGuidePane';
@@ -303,7 +304,15 @@ export default function ChallengeDetailsPage({
             </div>
             <h1 className="mt-3 text-3xl font-semibold tracking-tight">{challenge.title}</h1>
             <p className="mt-3 max-w-3xl leading-6 text-zinc-300">{challenge.summary}</p>
-            <p className="mt-3 text-xs text-zinc-500">Created by {challenge.owner_name}</p>
+            <p className="mt-3 text-xs text-zinc-500">
+              Created by {challenge.owner_name}
+              {challenge.created_at && (
+                <>
+                  {' · '}
+                  <time dateTime={challenge.created_at}>{formatChallengeDate(challenge.created_at)}</time>
+                </>
+              )}
+            </p>
           </header>
 
           <div className="grid gap-5 py-6 lg:grid-cols-[minmax(0,1fr)_280px]">
