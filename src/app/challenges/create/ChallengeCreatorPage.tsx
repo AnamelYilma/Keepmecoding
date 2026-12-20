@@ -202,11 +202,11 @@ export default function ChallengeCreatorPage() {
         }),
       });
       const body = await readJsonSafely(response);
-      if (!response.ok || !body) {
+      if (!response.ok || !body || typeof body.id !== 'string' || !body.id) {
         throw new Error(responseErrorMessage(body, response.status, 'Could not save this challenge.'));
       }
       setSaved(true);
-      router.push(`/challenges/${String(body.id)}`);
+      router.push(`/challenges/${body.id}`);
     } catch (cause) {
       setError(humanizeClientError(cause, 'We could not save this challenge. Please try again.'));
     } finally {
