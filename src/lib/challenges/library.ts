@@ -50,6 +50,17 @@ export function isChallengeFileList(value: unknown): value is ChallengeFile[] {
   );
 }
 
+export function formatChallengeDate(iso?: string | null): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
 export function normalizeSources(value: unknown): ChallengeSource[] | null {
   if (!Array.isArray(value) || value.length > 8) return null;
   const sources: ChallengeSource[] = [];
