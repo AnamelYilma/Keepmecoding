@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { revalidatePath } from 'next/cache';
 import { createSupabaseServerClient, isSupabaseConfigured } from '@/lib/supabase/server';
+import { prepareChallenge } from '@/lib/challenges/prepare';
 import { apiErrorPayload } from '@/lib/errors';
 import {
   computeCombinedPagination,
@@ -338,6 +340,86 @@ export async function GET(request: NextRequest) {
   } catch (cause) {
     console.error('[API /api/challenges GET] Unexpected error:', cause);
     const { body, status } = apiErrorPayload(cause, 'Could not load challenges.', 503);
+    return NextResponse.json(body, { status });
+  }
+}
+
+export async function POST(request: NextRequest) {
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json({ error: 'Challenge storage is not configured.' }, { status: 503 });
+  }
+
+  try {
+    const supabase = await createSupabaseServerClient();
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return NextResponse.json({ error: 'Sign in to save a challenge.' }, { status: 401 });
+
+    let payload: Record<string, unknown>;
+    try {
+      const raw: unknown = await request.json();
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 });
+      }
+      payload = raw as Record<string, unknown>;
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 });
+    }
+
+    const prepared = prepareChallenge(payload);
+    if (!prepared.ok) {
+      return NextResponse.json(
+        { error: prepared.error, validationErrors: prepared.validationErrors },
+        { status: prepared.status }
+      );
+    }
+
+    const { reference, explanation, sources, solverChallenge, ...fields } = prepared.challenge;
+    const fullName = typeof user.user_metadata?.full_name === 'string'
+      ? user.user_metadata.full_name.trim().slice(0, 80)
+      : '';
+
+    const { data: saved, error: saveError } = await supabase
+      .from('challenges')
+      .insert({
+        owner_id: user.id,
+        owner_name: fullName || 'KeepCoding developer',
+        title: fields.title,
+        summary: fields.summary,
+        topic: fields.topic,
+        language: fields.language,
+        track: fields.track,
+        level: fields.level,
+        challenge_type: fields.challengeType,
+        visibility: fields.visibility,
+        challenge: solverChallenge,
+        reason: fields.reason,
+        learning_goal: fields.learningGoal,
+      })
+      .select('id')
+      .single();
+
+    if (saveError || !saved) {
+      const { body, status } = apiErrorPayload(saveError, 'Could not store this challenge. Please retry.');
+      return NextResponse.json(body, { status });
+    }
+
+    const { error: solutionError } = await supabase.from('challenge_solutions').insert({
+      challenge_id: saved.id,
+      reference_solution: reference,
+      author_explanation: explanation,
+      source_urls: sources,
+    });
+
+    if (solutionError) {
+      await supabase.from('challenges').delete().eq('id', saved.id).eq('owner_id', user.id);
+      const { body, status } = apiErrorPayload(solutionError, 'Could not save the reference solution. Challenge discarded.');
+      return NextResponse.json(body, { status });
+    }
+
+    revalidatePath('/challenges');
+    return NextResponse.json({ id: saved.id }, { status: 201 });
+  } catch (cause) {
+    const { body, status } = apiErrorPayload(cause, 'Could not save challenge.');
     return NextResponse.json(body, { status });
   }
 }
