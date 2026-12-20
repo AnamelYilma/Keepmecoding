@@ -13,7 +13,9 @@ import {
   getBuiltInCatalogItems,
   parseLibraryQueryParams,
   sanitizePostgrestSearch,
+  sortBuiltInItems,
 } from '../lib/challenges/libraryQuery';
+import { formatChallengeDate } from '../lib/challenges/library';
 import { historyQuerySchema, postHistoryBodySchema } from '../lib/history/schemas';
 import {
   changePasswordSchema,
@@ -136,19 +138,21 @@ function run() {
   console.log('--- Starting Library Pagination & Search Tests (M8) ---');
 
   const parsedParams = parseLibraryQueryParams(
-    new URLSearchParams('tab=mine&q=rate+limit&language=Go&level=4&page=2&limit=15')
+    new URLSearchParams('tab=mine&q=rate+limit&language=Go&level=4&sort=level_desc&page=2&limit=15')
   );
   assert.equal(parsedParams.tab, 'mine');
   assert.equal(parsedParams.q, 'rate limit');
   assert.equal(parsedParams.language, 'Go');
   assert.equal(parsedParams.level, 4);
+  assert.equal(parsedParams.sort, 'level_desc');
   assert.equal(parsedParams.page, 2);
   assert.equal(parsedParams.limit, 15);
 
-  const clampedParams = parseLibraryQueryParams(new URLSearchParams('page=-3&limit=999&level=99'));
+  const clampedParams = parseLibraryQueryParams(new URLSearchParams('page=-3&limit=999&level=99&sort=invalid'));
   assert.equal(clampedParams.page, 1, 'Clamps invalid page to 1');
   assert.equal(clampedParams.limit, 20, 'Falls back invalid limit > 50 to 20');
   assert.equal(clampedParams.level, undefined, 'Ignores out-of-range level');
+  assert.equal(clampedParams.sort, 'newest', 'Falls back invalid sort to newest');
 
   const sanitized = sanitizePostgrestSearch('auth,visibility.eq.private,(id)%_*');
   assert.ok(!sanitized.includes(',') && !sanitized.includes('(') && !sanitized.includes('%'), 'Sanitizes PostgREST operators');
@@ -186,9 +190,33 @@ function run() {
   assert.equal(page4.dbOffset, 0);
   assert.equal(page4.dbNeeded, 20);
 
+  const dbFirstPage1 = computeCombinedPagination(60, 5, 1, 20, true);
+  assert.equal(dbFirstPage1.dbOffset, 0);
+  assert.equal(dbFirstPage1.dbNeeded, 5);
+  assert.equal(dbFirstPage1.builtInStart, 0);
+  assert.equal(dbFirstPage1.builtInEnd, 15);
+
+  const dbFirstPage2 = computeCombinedPagination(60, 5, 2, 20, true);
+  assert.equal(dbFirstPage2.dbNeeded, 0);
+  assert.equal(dbFirstPage2.builtInStart, 15);
+  assert.equal(dbFirstPage2.builtInEnd, 35);
+
+  const sortedByTitle = sortBuiltInItems(builtIns, 'title_asc');
+  assert.ok(sortedByTitle[0].title.localeCompare(sortedByTitle[1].title) <= 0, 'Sorts built-ins by title ascending');
+  const sortedByLevelDesc = sortBuiltInItems(builtIns, 'level_desc');
+  assert.ok(sortedByLevelDesc[0].level >= sortedByLevelDesc[sortedByLevelDesc.length - 1].level, 'Sorts built-ins by level descending');
+  const sortedByLevelAsc = sortBuiltInItems(builtIns, 'level_asc');
+  assert.ok(sortedByLevelAsc[0].level <= sortedByLevelAsc[sortedByLevelAsc.length - 1].level, 'Sorts built-ins by level ascending');
+
+  assert.equal(formatChallengeDate(''), '');
+  assert.equal(formatChallengeDate('not-a-date'), '');
+  assert.ok(formatChallengeDate('2026-12-20T10:00:00Z').includes('2026'), 'Formats valid ISO date');
+
   const libraryRoute = read('src/app/api/challenges/route.ts');
   assert.ok(!libraryRoute.includes('.limit(200)'), 'Removed hardcoded limit(200) in /api/challenges');
   assert.ok(libraryRoute.includes('.range('), 'Uses server-side .range() pagination');
+  assert.ok(libraryRoute.includes('applyDbSort('), 'Applies server-side sort in /api/challenges');
+  assert.ok(libraryRoute.includes('createdAt: typeof row.created_at'), 'Exposes createdAt in /api/challenges items');
   assert.ok(libraryRoute.includes('export async function POST(request: NextRequest)'), 'POST handler exists in /api/challenges');
   assert.ok(libraryRoute.includes('prepareChallenge(payload)'), 'POST /api/challenges validates input with prepareChallenge');
   assert.ok(libraryRoute.includes("revalidatePath('/challenges')"), 'POST /api/challenges revalidates /challenges');
@@ -197,6 +225,8 @@ function run() {
 
   const libraryPage = read('src/app/challenges/ChallengeLibraryPage.tsx');
   assert.ok(libraryPage.includes('updateSearchParams'), 'ChallengeLibraryPage syncs filters/pagination to URL');
+  assert.ok(libraryPage.includes('Sort challenges') && libraryPage.includes('Newest first'), 'ChallengeLibraryPage renders sort control');
+  assert.ok(libraryPage.includes('formatChallengeDate'), 'ChallengeLibraryPage renders challenge date');
   assert.ok(!libraryPage.includes('\u2014'), 'No em dashes in ChallengeLibraryPage');
 
   console.log('--- Library Pagination & Search Tests (M8): All checks passed! ---');
