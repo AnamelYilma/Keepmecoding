@@ -189,6 +189,11 @@ function run() {
   const libraryRoute = read('src/app/api/challenges/route.ts');
   assert.ok(!libraryRoute.includes('.limit(200)'), 'Removed hardcoded limit(200) in /api/challenges');
   assert.ok(libraryRoute.includes('.range('), 'Uses server-side .range() pagination');
+  assert.ok(libraryRoute.includes('export async function POST(request: NextRequest)'), 'POST handler exists in /api/challenges');
+  assert.ok(libraryRoute.includes('prepareChallenge(payload)'), 'POST /api/challenges validates input with prepareChallenge');
+  assert.ok(libraryRoute.includes("revalidatePath('/challenges')"), 'POST /api/challenges revalidates /challenges');
+  assert.ok(libraryRoute.includes('const { reference, explanation, sources, solverChallenge, ...fields } = prepared.challenge'), 'POST /api/challenges strips reference solution from solver challenge');
+  assert.ok(libraryRoute.includes(".eq('owner_id', user.id)"), 'POST /api/challenges scopes cleanup delete to owner');
 
   const libraryPage = read('src/app/challenges/ChallengeLibraryPage.tsx');
   assert.ok(libraryPage.includes('updateSearchParams'), 'ChallengeLibraryPage syncs filters/pagination to URL');
