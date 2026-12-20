@@ -32,6 +32,7 @@ import AppNav from '@/components/navigation/AppNav';
 import { InviteModal } from '@/components/challenges/InviteModal';
 import { SpacedRepetitionPanel } from '@/components/challenges/SpacedRepetitionPanel';
 import { humanizeClientError, readJsonSafely, responseErrorMessage } from '@/lib/errors';
+import { formatChallengeDate } from '@/lib/challenges/library';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 
 type LibraryItem = {
@@ -47,8 +48,19 @@ type LibraryItem = {
   ownerName: string;
   reason?: string;
   learningGoal?: string;
+  createdAt?: string;
   attemptStatus?: 'In progress' | 'Completed';
 };
+
+const SORT_OPTIONS: SelectOption<string>[] = [
+  { value: 'newest', label: 'Newest first' },
+  { value: 'oldest', label: 'Oldest first' },
+  { value: 'title_asc', label: 'Name (A-Z)' },
+  { value: 'level_asc', label: 'Level (Low to High)' },
+  { value: 'level_desc', label: 'Level (High to Low)' },
+];
+
+const VALID_SORTS = new Set(SORT_OPTIONS.map((o) => o.value));
 
 type AuthorAttempt = {
   challenge_id: string;
@@ -78,6 +90,8 @@ export default function ChallengeLibraryPage({
   const level = searchParams.get('level') ?? '';
   const type = searchParams.get('type') ?? '';
   const visibility = searchParams.get('visibility') ?? 'all';
+  const rawSort = searchParams.get('sort') ?? 'newest';
+  const sort = VALID_SORTS.has(rawSort) ? rawSort : 'newest';
   const page = Math.max(1, Number(searchParams.get('page') || '1') || 1);
 
   const [queryInput, setQueryInput] = useState(urlQuery);
@@ -128,10 +142,11 @@ export default function ChallengeLibraryPage({
     if (level) next.set('level', level);
     if (type) next.set('type', type);
     if (visibility && visibility !== 'all') next.set('visibility', visibility);
+    if (sort !== 'newest') next.set('sort', sort);
     next.set('page', String(page));
     next.set('limit', '20');
     return next.toString();
-  }, [activeTab, urlQuery, topic, language, level, type, visibility, page]);
+  }, [activeTab, urlQuery, topic, language, level, type, visibility, sort, page]);
 
   const currentFetchKey = `${apiQueryString}:${refreshNonce}`;
   const loading = loadedKey !== currentFetchKey;
@@ -139,7 +154,7 @@ export default function ChallengeLibraryPage({
   function updateSearchParams(patch: Record<string, string | null>, resetPage = true) {
     const next = new URLSearchParams(searchParams.toString());
     for (const [k, v] of Object.entries(patch)) {
-      if (!v || (k === 'visibility' && v === 'all') || (k === 'tab' && v === 'library')) {
+      if (!v || (k === 'visibility' && v === 'all') || (k === 'tab' && v === 'library') || (k === 'sort' && v === 'newest')) {
         next.delete(k);
       } else {
         next.set(k, v);
@@ -533,6 +548,37 @@ export default function ChallengeLibraryPage({
             </div>
           </section>
 
+          {/* Results Count & Sort Bar */}
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3 text-xs text-zinc-400">
+              <span className="font-mono">
+                {loading
+                  ? 'Loading challenges...'
+                  : `${totalCount} ${totalCount === 1 ? 'challenge' : 'challenges'}`}
+              </span>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="text-zinc-300 underline hover:text-zinc-100 cursor-pointer"
+                >
+                  Clear filters
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-zinc-400 whitespace-nowrap">Sort by</span>
+              <div className="w-48">
+                <CustomSelect
+                  value={sort}
+                  onChange={(val) => updateSearchParams({ sort: val })}
+                  options={SORT_OPTIONS}
+                  aria-label="Sort challenges"
+                />
+              </div>
+            </div>
+          </div>
+
           {/* Status & Error Messages */}
           {statusMessage && (
             <p
@@ -754,6 +800,14 @@ export default function ChallengeLibraryPage({
                       <div className="mt-auto flex flex-wrap items-center justify-between gap-3 pt-5 border-t border-zinc-800/50">
                         <p className="text-xs text-zinc-500">
                           By <span className="text-zinc-400">{item.ownerName}</span>
+                          {item.createdAt ? (
+                            <>
+                              {' · '}
+                              <time dateTime={item.createdAt}>{formatChallengeDate(item.createdAt)}</time>
+                            </>
+                          ) : item.visibility === 'built-in' ? (
+                            ' · Built-in'
+                          ) : null}
                         </p>
                         <div className="flex flex-wrap items-center gap-2">
                           {activeTab === 'mine' && user && item.ownerId === user.id && (
