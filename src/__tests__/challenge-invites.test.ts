@@ -1,4 +1,6 @@
 // KeepCoding - Challenge Invitations & Access Control Test Suite
+import fs from 'node:fs';
+import { safeDestination } from '../lib/utils';
 import crypto from 'crypto';
 
 function generateTestInviteToken(): string {
@@ -217,7 +219,6 @@ function runInviteTestSuite() {
   console.log('[PASS] Share and invite generation permissions verified.');
 
   console.log('\n=== Step 5: Testing Safe Destination Forwarding on Auth ===');
-  const { safeDestination } = require('../lib/utils');
   if (safeDestination('/join/inv_test123') !== '/join/inv_test123') {
     throw new Error('safeDestination failed to preserve /join/inv_* route');
   }
@@ -237,7 +238,6 @@ function runInviteTestSuite() {
 
   console.log('\n=== Step 6: Anti-AI Slop & Tone Verification ===');
   // Read JoinPage, InviteModal, and ChallengeDetailsPage contents to verify no banned marketing words or em dashes
-  const fs = require('fs');
   const joinPageSrc = fs.readFileSync('src/app/join/[token]/JoinPage.tsx', 'utf-8');
   const modalSrc = fs.readFileSync('src/components/challenges/InviteModal.tsx', 'utf-8');
   const detailsSrc = fs.readFileSync('src/app/challenges/[id]/ChallengeDetailsPage.tsx', 'utf-8');
