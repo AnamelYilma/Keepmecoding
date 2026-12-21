@@ -3,30 +3,25 @@ import { ArrowRight } from 'lucide-react';
 
 export default function DeliberatePracticeCTA() {
   return (
-    <section className="bg-[#88BDA4] text-[#090A0F]">
-      <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-6 px-4 py-14 sm:px-6 sm:py-20 lg:flex-row lg:items-center">
-        <div className="space-y-2">
-          <span className="block font-mono text-[11px] font-bold uppercase tracking-[0.16em] text-[#090A0F]">
-            07 // START
-          </span>
-          <h2 className="text-3xl font-extrabold tracking-tight text-[#090A0F] sm:text-5xl">
-            One rep today.
-          </h2>
+    <section className="border-b border-border-subtle bg-surface">
+      <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-6 px-4 py-12 sm:px-6 sm:py-16 lg:flex-row lg:items-center">
+        <div>
+          <h2 className="text-3xl font-semibold text-foreground sm:text-4xl">One rep today.</h2>
+          <p className="mt-2 text-base text-secondary">Pick one drill and write the code yourself.</p>
         </div>
-
-        <div className="flex w-full flex-col items-stretch gap-3 sm:w-auto sm:flex-row sm:items-center">
+        <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row sm:items-center sm:gap-6">
           <Link
             href="/signup"
-            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full bg-[#090A0F] px-6 py-2.5 text-sm font-semibold text-[#F4F4F5] transition-colors hover:bg-[#171c29] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#090A0F] focus-visible:ring-offset-2 focus-visible:ring-offset-[#88BDA4]"
+            className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-md bg-brand-primary px-6 text-base font-semibold text-brand-primary-foreground transition-colors hover:bg-brand-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
           >
-            <span>Start Practicing</span>
-            <ArrowRight size={15} aria-hidden="true" />
+            <span>Start practicing</span>
+            <ArrowRight size={16} aria-hidden="true" />
           </Link>
           <Link
             href="/prompt"
-            className="inline-flex min-h-[44px] items-center justify-center rounded-full border-2 border-[#090A0F]/45 px-5 py-2.5 font-mono text-xs font-bold uppercase tracking-wider text-[#090A0F] transition-colors hover:border-[#090A0F] hover:bg-[#090A0F]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#090A0F]"
+            className="inline-flex min-h-[44px] items-center justify-center text-base text-foreground underline decoration-brand-primary underline-offset-4 hover:decoration-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
           >
-            Prompt Wizard
+            Or make a drill with your AI
           </Link>
         </div>
       </div>
