@@ -4,25 +4,44 @@ import { useMemo, useRef, useEffect } from 'react';
 import CodeMirror, { ReactCodeMirrorRef, EditorView, EditorState } from '@uiw/react-codemirror';
 import { Decoration } from '@codemirror/view';
 import { RangeSetBuilder } from '@codemirror/state';
-import { indentUnit } from '@codemirror/language';
-import { oneDark } from '@codemirror/theme-one-dark';
+import { indentUnit, HighlightStyle, syntaxHighlighting } from '@codemirror/language';
+import { color, oneDarkHighlightStyle, oneDarkTheme } from '@codemirror/theme-one-dark';
 import { Lock, FileCode, FileText } from 'lucide-react';
 import { ChallengeFile, LineFeedbackItem } from '@/lib/types/challenge';
 import { getFileExtension, getLanguageExtension } from '@/lib/editor/languages';
 import { createLanguageIntelligence } from '@/lib/editor/languageIntelligence';
+
+// Preserve One Dark's syntax rules and lift only the low-contrast foregrounds.
+const syntaxColors = new Map([
+  [color.stone, 'var(--text-secondary)'],
+  [color.coral, 'var(--editor-name)'],
+  [color.violet, 'var(--editor-keyword)'],
+]);
+const editorTheme = [
+  oneDarkTheme,
+  EditorView.theme({
+    '&': { backgroundColor: 'var(--editor-background)' },
+    '.cm-scroller': { fontFamily: 'var(--font-geist-mono), monospace !important' },
+    '.cm-gutters, .cm-gutters .cm-gutterElement': { color: 'var(--text-secondary)' },
+  }),
+  syntaxHighlighting(HighlightStyle.define(oneDarkHighlightStyle.specs.map((spec) => {
+    const replacement = 'color' in spec && syntaxColors.get(spec.color);
+    return replacement ? { ...spec, color: replacement } : spec;
+  }))),
+];
 
 // Indent unit per file extension, matching the starter code style. Anything else uses 2 spaces.
 const INDENT_BY_EXT: Record<string, string> = { py: '    ', rs: '    ', php: '    ', go: '\t' };
 
 const goodLineDecoration = Decoration.line({
   attributes: {
-    style: 'background-color: rgba(16, 185, 129, 0.14); border-left: 2px solid #34d399;',
+    style: 'text-decoration: underline var(--status-pass);',
   },
 });
 
 const issueLineDecoration = Decoration.line({
   attributes: {
-    style: 'background-color: rgba(244, 63, 94, 0.14); border-left: 2px solid #fb7185;',
+    style: 'text-decoration: underline wavy var(--status-fail);',
   },
 });
 
@@ -134,14 +153,14 @@ export function CodeEditor({
   const HeaderIcon = file.isAnswerFile ? FileText : FileCode;
 
   return (
-    <div className="flex flex-col flex-1 min-h-0 bg-[#12151e] border border-white/12 rounded-xl overflow-hidden shadow-lg">
+    <div className="group/editor flex flex-col flex-1 min-h-0 bg-surface border border-border-subtle rounded-xl overflow-hidden ">
       {/* File Header Bar */}
-      <div className="flex items-center justify-between px-4 py-2 bg-[#090A0F] border-b border-white/12 text-xs shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <HeaderIcon className="w-4 h-4 text-[#88BDA4] shrink-0" aria-hidden="true" />
-          <span className="font-mono font-medium text-zinc-100 truncate">{file.path}</span>
+      <div className="flex items-center justify-between px-4 py-2 bg-canvas border-b border-border-subtle text-xs shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <HeaderIcon className="w-4 h-4 text-brand-primary shrink-0" aria-hidden="true" />
+          <span className="font-mono font-medium text-foreground truncate">{file.path}</span>
           {isDirty && (
-            <span className="text-[10px] px-2 py-0.5 rounded bg-[#241d13] text-amber-400 border border-amber-500/40 font-mono font-medium shrink-0" aria-label="Modified">
+            <span className="text-xs text-status-warn shrink-0" aria-label="Modified">
               Modified
             </span>
           )}
@@ -149,14 +168,14 @@ export function CodeEditor({
 
         <div className="flex items-center gap-2 shrink-0">
           {activeFileFeedback.length > 0 && (
-            <div className="hidden sm:flex items-center gap-1.5 font-mono text-[10px]">
+            <div className="hidden sm:flex items-center gap-1 font-mono text-xs">
               {goodCount > 0 && (
-                <span className="px-2 py-0.5 rounded border border-emerald-500/35 text-emerald-400 bg-[#0b1511]">
+                <span className="text-status-pass">
                   {goodCount} good
                 </span>
               )}
               {issueCount > 0 && (
-                <span className="px-2 py-0.5 rounded border border-rose-500/35 text-rose-400 bg-[#160d11]">
+                <span className="text-status-fail">
                   {issueCount} issue
                 </span>
               )}
@@ -167,14 +186,14 @@ export function CodeEditor({
             <span
               title="Read-only reference file. You can view and copy this code."
               aria-label="Read-only reference file"
-              className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300 font-mono px-2 py-0.5 rounded bg-[#181d2a] border border-white/10"
+              className="inline-flex items-center gap-1 text-xs text-foreground font-mono"
             >
-              <Lock className="w-3 h-3 text-zinc-400" aria-hidden="true" />
+              <Lock className="w-3 h-3 text-secondary" aria-hidden="true" />
               <span>Read-only</span>
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1.5 text-[11px] text-zinc-200 font-mono px-2 py-0.5 rounded bg-[#181d2a] border border-white/10">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#88BDA4]" />
+            <span className="inline-flex items-center gap-1 text-xs text-foreground font-mono">
+              <span className="w-1.5 h-1.5 rounded-lg bg-brand-primary" />
               <span>Editable</span>
             </span>
           )}
@@ -182,13 +201,13 @@ export function CodeEditor({
       </div>
 
       {/* CodeMirror Workspace */}
-      <div className="flex-1 overflow-auto font-mono text-[13px] bg-[#090A0F]">
+      <div className="flex-1 min-h-0 overflow-auto font-mono text-sm bg-canvas">
         <CodeMirror
           key={file.path}
           ref={editorRef}
           value={file.content}
           height="100%"
-          theme={oneDark}
+          theme={editorTheme}
           extensions={extensions}
           readOnly={!file.isEditable}
           editable={file.isEditable}
@@ -226,6 +245,7 @@ export function CodeEditor({
           className="h-full"
         />
       </div>
+      <p className="hidden group-focus-within/editor:block px-3 py-1 text-xs text-secondary">Press Esc then Tab to leave the editor</p>
     </div>
   );
 }
