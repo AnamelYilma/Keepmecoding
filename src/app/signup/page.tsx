@@ -18,7 +18,7 @@ async function SignUpContent({ searchParams }: { searchParams: Promise<{ next?: 
 
   return (
     <AuthFrame mode="signup">
-      <Suspense fallback={<div className="text-sm text-zinc-400">Loading form...</div>}>
+      <Suspense fallback={<p role="status" className="text-sm text-secondary">Loading the form…</p>}>
         <AuthForm mode="signup" />
       </Suspense>
     </AuthFrame>
@@ -27,7 +27,7 @@ async function SignUpContent({ searchParams }: { searchParams: Promise<{ next?: 
 
 export default function SignUpPage({ searchParams }: { searchParams: Promise<{ next?: string }> }) {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-[#090A0F]" />}>
+    <Suspense fallback={<div className="min-h-dvh bg-canvas" role="status" aria-label="Loading" />}>
       <SignUpContent searchParams={searchParams} />
     </Suspense>
   );
