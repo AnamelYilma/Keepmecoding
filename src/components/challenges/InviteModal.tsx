@@ -1,5 +1,6 @@
 'use client';
 
+import { copyText } from '@/lib/clipboard';
 import { useCallback, useEffect, useState } from 'react';
 import { Check, Copy, Loader2, Share2, Shield, Trash2, UserMinus, Users, X } from 'lucide-react';
 import { humanizeClientError, readJsonSafely, responseErrorMessage } from '@/lib/errors';
@@ -144,12 +145,12 @@ export function InviteModal({
 
   const handleCopy = async (value = shareableUrl) => {
     if (!value) return;
-    try {
-      await navigator.clipboard.writeText(value);
+    if (await copyText(value)) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setError('Could not copy link to clipboard.');
+    } else {
+      setCopied(false);
+      setError('Your browser blocked copying. Select the link above and copy it yourself.');
     }
   };
 
@@ -161,7 +162,7 @@ export function InviteModal({
     try {
       await navigator.share({
         title: `KeepCoding: ${challengeTitle}`,
-        text: `Take on this ${visibility} coding challenge on KeepCoding!`,
+        text: `Practice this coding challenge on KeepCoding: ${challengeTitle}`,
         url: shareableUrl,
       });
     } catch {
@@ -228,24 +229,24 @@ export function InviteModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="invite-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-canvas/80 "
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-zinc-800 bg-[#12151e] p-6 shadow-2xl space-y-5"
+        className="w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-2xl border border-border-subtle bg-surface p-6 space-y-5"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-[#88BDA4] shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-surface border border-border-subtle flex items-center justify-center text-brand-primary shrink-0">
               <Share2 size={20} aria-hidden="true" />
             </div>
             <div>
-              <h2 id="invite-modal-title" className="text-base font-semibold text-zinc-100">
+              <h2 id="invite-modal-title" className="text-base font-semibold text-foreground">
                 {isPublic ? 'Share Challenge' : 'Invite Developers'}
               </h2>
-              <p className="text-xs text-zinc-400 mt-0.5 truncate max-w-xs sm:max-w-sm">
+              <p className="text-xs text-secondary mt-0.5 truncate max-w-xs sm:max-w-sm">
                 {challengeTitle}
               </p>
             </div>
@@ -253,7 +254,7 @@ export function InviteModal({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-200 hover:bg-white/5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#88BDA4]"
+            className="-m-2 inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-foreground hover:text-foreground hover:bg-surface-hover transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-primary"
             aria-label="Close modal"
           >
             <X size={18} aria-hidden="true" />
@@ -261,16 +262,16 @@ export function InviteModal({
         </div>
 
         {/* Visibility context badge */}
-        <div className="flex items-center gap-2 p-3 rounded-xl bg-zinc-950 border border-zinc-800 text-xs">
-          <Shield size={15} className={visibility === 'private' ? 'text-amber-400' : 'text-emerald-400'} aria-hidden="true" />
-          <p className="text-zinc-300 leading-relaxed">
+        <div className="flex items-center gap-2 p-3 rounded-xl bg-canvas border border-border-subtle text-xs">
+          <Shield size={15} className={visibility === 'private' ? 'text-status-warn' : 'text-status-pass'} aria-hidden="true" />
+          <p className="text-foreground leading-relaxed">
             {visibility === 'private' ? (
               <>
-                <strong className="text-amber-400 font-medium">Private challenge:</strong> Only developers who accept an active invite link have access.
+                <strong className="text-status-warn font-medium">Private:</strong> Only people who open an active invite link and sign in can open it.
               </>
             ) : (
               <>
-                <strong className="text-emerald-400 font-medium">Public challenge:</strong> Anyone with this link can practice and submit solutions.
+                <strong className="text-status-pass font-medium">Public:</strong> Anyone with this link can practice it after signing in.
               </>
             )}
           </p>
@@ -278,7 +279,7 @@ export function InviteModal({
 
         {/* Link Generator Box */}
         <div className="space-y-2">
-          <label className="text-xs font-mono font-medium text-zinc-300 uppercase tracking-wider block">
+          <label className="text-sm font-medium text-foreground block">
             {isPublic ? 'Shareable Link' : 'Shareable Invite Link'}
           </label>
           <div className="flex items-center gap-2">
@@ -288,11 +289,11 @@ export function InviteModal({
                 readOnly
                 value={loading && !shareableUrl ? 'Generating unique invite link...' : shareableUrl}
                 placeholder={canManageInvites && !shareableUrl ? 'Choose an expiration below to create a new link' : ''}
-                className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-xs text-zinc-200 font-mono outline-none focus:border-[#88BDA4]/60 select-all"
+                className="w-full rounded-xl border border-control bg-canvas px-4 py-2 text-xs text-foreground font-mono outline-none focus:border-brand-primary select-all"
               />
               {loading && (
                 <div className="absolute right-3 top-2.5">
-                  <Loader2 size={16} className="animate-spin text-[#88BDA4]" aria-hidden="true" />
+                  <Loader2 size={16} className="animate-spin text-brand-primary" aria-hidden="true" />
                 </div>
               )}
             </div>
@@ -300,16 +301,16 @@ export function InviteModal({
               type="button"
               onClick={() => void handleCopy()}
               disabled={!shareableUrl}
-              className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl font-semibold text-xs transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+              className={`inline-flex items-center gap-1 px-4 py-2 rounded-xl font-semibold text-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                 copied
-                  ? 'bg-emerald-500 text-zinc-950'
-                  : 'bg-[#88BDA4] hover:bg-[#9cd1b8] text-zinc-950 active:scale-95'
+                  ? 'bg-status-pass text-brand-primary-foreground'
+                  : 'bg-brand-primary hover:bg-brand-primary-hover text-brand-primary-foreground active:scale-95'
               }`}
             >
               {copied ? (
                 <>
                   <Check size={14} aria-hidden="true" />
-                  <span>Copied!</span>
+                  <span>Copied</span>
                 </>
               ) : (
                 <>
@@ -323,9 +324,9 @@ export function InviteModal({
 
         {/* Expiration Settings (author only) */}
         {canManageInvites && (
-          <div className="pt-2 border-t border-zinc-800/80 flex items-center justify-between text-xs text-zinc-400">
+          <div className="pt-2 border-t border-border-subtle flex items-center justify-between text-xs text-secondary">
             <span className="font-medium">Link Expiration:</span>
-            <div className="inline-flex rounded-lg bg-zinc-950 p-1 border border-zinc-800">
+            <div className="inline-flex rounded-lg bg-canvas p-1 border border-border-subtle">
               {[
                 { label: 'Never', value: 0 },
                 { label: '7 days', value: 7 },
@@ -338,10 +339,10 @@ export function InviteModal({
                     setLoading(true);
                     setExpiresInDays(opt.value);
                   }}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                  className={`px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                     expiresInDays === opt.value
-                      ? 'bg-zinc-800 text-zinc-100 shadow-sm'
-                      : 'text-zinc-400 hover:text-zinc-200'
+                      ? 'bg-selected text-foreground '
+                      : 'text-secondary hover:text-foreground'
                   }`}
                 >
                   {opt.label}
@@ -352,47 +353,47 @@ export function InviteModal({
         )}
 
         {statusMessage && (
-          <p role="status" aria-live="polite" className="text-xs text-emerald-400 bg-zinc-950 border border-emerald-500/30 p-2.5 rounded-xl">
+          <p role="status" aria-live="polite" className="text-xs text-status-pass bg-canvas border border-border-subtle p-2 rounded-xl">
             {statusMessage}
           </p>
         )}
 
         {error && (
-          <p role="alert" className="text-xs text-rose-400 bg-zinc-950 border border-rose-500/30 p-2.5 rounded-xl">
+          <p role="alert" className="text-xs text-status-fail bg-canvas border border-border-subtle p-2 rounded-xl">
             {error}
           </p>
         )}
 
         {/* Author Invite & Member Management */}
         {canManageInvites && (
-          <div className="space-y-4 pt-3 border-t border-zinc-800">
+          <div className="space-y-4 pt-3 border-t border-border-subtle">
             {/* Active Invite Links */}
             <section className="space-y-2">
               <div className="flex items-center justify-between">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 font-mono">
+                <h3 className="text-sm font-semibold text-foreground">
                   Active invite links ({activeInvites.length})
                 </h3>
-                {loadingManagement && <Loader2 size={13} className="animate-spin text-zinc-400" aria-hidden="true" />}
+                {loadingManagement && <Loader2 size={13} className="animate-spin text-secondary" aria-hidden="true" />}
               </div>
               {!loadingManagement && activeInvites.length === 0 ? (
-                <p className="text-xs text-zinc-500">No active invite links.</p>
+                <p className="text-xs text-secondary">No active invite links.</p>
               ) : (
-                <ul className="divide-y divide-zinc-800 rounded-xl border border-zinc-800 bg-zinc-950">
+                <ul className="divide-y divide-border-subtle rounded-xl border border-border-subtle bg-canvas">
                   {activeInvites.map((inv) => (
                     <li key={inv.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
                       <div className="min-w-0">
-                        <p className="font-mono text-zinc-200 truncate">{inv.token.slice(0, 14)}...</p>
-                        <p className="text-[11px] text-zinc-500">
+                        <p className="font-mono text-foreground truncate">{inv.token.slice(0, 14)}...</p>
+                        <p className="text-xs text-secondary">
                           Uses: {inv.uses_count}{inv.max_uses ? ` / ${inv.max_uses}` : ''}
                           {' · '}
                           {inv.expires_at ? `Expires ${new Date(inv.expires_at).toLocaleDateString()}` : 'No expiry'}
                         </p>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
                           onClick={() => void handleCopy(`${origin}/join/${inv.token}`)}
-                          className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300 hover:border-zinc-700 hover:text-zinc-100 cursor-pointer"
+                          className="rounded-md border border-border-subtle bg-surface px-2 py-1 text-xs text-foreground hover:border-control hover:text-foreground cursor-pointer"
                         >
                           Copy
                         </button>
@@ -400,7 +401,7 @@ export function InviteModal({
                           type="button"
                           onClick={() => void handleRevokeInvite(inv)}
                           disabled={revokingId === inv.id}
-                          className="inline-flex items-center gap-1 rounded-md border border-rose-500/30 bg-zinc-900 px-2 py-1 text-[11px] text-rose-400 hover:bg-zinc-800 disabled:opacity-50 cursor-pointer"
+                          className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface px-2 py-1 text-xs text-status-fail hover:bg-surface-hover disabled:opacity-50 cursor-pointer"
                         >
                           <Trash2 size={11} aria-hidden="true" />
                           <span>{revokingId === inv.id ? 'Revoking...' : 'Revoke'}</span>
@@ -414,19 +415,19 @@ export function InviteModal({
 
             {/* Enrolled Members */}
             <section className="space-y-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 font-mono flex items-center gap-1.5">
+              <h3 className="text-sm font-semibold text-foreground flex items-center gap-1">
                 <Users size={13} aria-hidden="true" />
                 <span>Members with access ({members.length})</span>
               </h3>
               {!loadingManagement && members.length === 0 ? (
-                <p className="text-xs text-zinc-500">No members have joined yet.</p>
+                <p className="text-xs text-secondary">No members have joined yet.</p>
               ) : (
-                <ul className="divide-y divide-zinc-800 rounded-xl border border-zinc-800 bg-zinc-950">
+                <ul className="divide-y divide-border-subtle rounded-xl border border-border-subtle bg-canvas">
                   {members.map((member) => (
                     <li key={member.access_id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
                       <div className="min-w-0">
-                        <p className="text-zinc-200 font-medium truncate">{member.member_name}</p>
-                        <p className="text-[11px] text-zinc-500">
+                        <p className="text-foreground font-medium truncate">{member.member_name}</p>
+                        <p className="text-xs text-secondary">
                           Joined {new Date(member.granted_at).toLocaleDateString()}
                         </p>
                       </div>
@@ -434,7 +435,7 @@ export function InviteModal({
                         type="button"
                         onClick={() => void handleRemoveMember(member)}
                         disabled={removingUserId === member.user_id}
-                        className="inline-flex items-center gap-1 rounded-md border border-rose-500/30 bg-zinc-900 px-2.5 py-1 text-[11px] text-rose-400 hover:bg-zinc-800 disabled:opacity-50 cursor-pointer shrink-0"
+                        className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface px-2 py-1 text-xs text-status-fail hover:bg-surface-hover disabled:opacity-50 cursor-pointer shrink-0"
                       >
                         <UserMinus size={11} aria-hidden="true" />
                         <span>{removingUserId === member.user_id ? 'Removing...' : 'Remove'}</span>
@@ -453,7 +454,7 @@ export function InviteModal({
             <button
               type="button"
               onClick={() => void handleNativeShare()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-xs font-medium text-zinc-300 hover:text-zinc-100 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-control bg-surface hover:bg-surface-hover text-xs font-medium text-foreground hover:text-foreground transition-colors cursor-pointer"
             >
               <Share2 size={13} aria-hidden="true" />
               <span>Share Via Device</span>
@@ -463,7 +464,7 @@ export function InviteModal({
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 transition-colors cursor-pointer"
+            className="px-4 py-2 rounded-xl bg-selected hover:bg-surface-hover text-xs font-medium text-foreground transition-colors cursor-pointer"
           >
             Done
           </button>
