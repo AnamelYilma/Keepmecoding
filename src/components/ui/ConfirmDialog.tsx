@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useLayoutEffect, useState, useRef } from 'react';
 import { AlertTriangle, Loader2, X } from 'lucide-react';
 
 interface ConfirmDialogProps {
@@ -32,43 +32,46 @@ function ConfirmDialogInner({
 }: Omit<ConfirmDialogProps, 'isOpen'>) {
   const [typed, setTyped] = useState('');
 
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !loading) {
-        onCancel();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [loading, onCancel]);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
 
   const keywordSatisfied = !confirmKeyword || typed.trim() === confirmKeyword;
 
   return (
-    <div
+    <dialog
+      ref={dialogRef}
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
       aria-describedby="confirm-dialog-desc"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
-      onClick={() => !loading && onCancel()}
+      className="m-auto w-full max-w-md rounded-2xl bg-surface text-foreground backdrop:bg-canvas/80"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!loading) onCancel();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !loading) onCancel();
+      }}
     >
       <div
-        className="w-full max-w-md rounded-2xl border border-zinc-800 bg-[#12151e] p-6 shadow-2xl space-y-4"
-        onClick={(e) => e.stopPropagation()}
+        className="rounded-2xl border border-border-subtle p-6 space-y-4"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
             <div
               className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
                 destructive
-                  ? 'bg-zinc-900 border-rose-500/30 text-rose-400'
-                  : 'bg-zinc-900 border-zinc-700 text-zinc-300'
+                  ? 'bg-surface border-border-subtle text-status-fail'
+                  : 'bg-surface border-control text-foreground'
               }`}
             >
               <AlertTriangle size={18} aria-hidden="true" />
             </div>
-            <h2 id="confirm-dialog-title" className="text-base font-semibold text-zinc-100">
+            <h2 id="confirm-dialog-title" className="text-base font-semibold text-foreground">
               {title}
             </h2>
           </div>
@@ -76,21 +79,21 @@ function ConfirmDialogInner({
             type="button"
             onClick={() => !loading && onCancel()}
             disabled={loading}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-200 hover:bg-white/5 transition-colors disabled:opacity-50"
+            className="p-1 rounded-lg text-secondary hover:text-foreground hover:bg-surface-hover transition-colors disabled:opacity-50"
             aria-label="Close confirmation dialog"
           >
             <X size={16} aria-hidden="true" />
           </button>
         </div>
 
-        <p id="confirm-dialog-desc" className="text-xs leading-relaxed text-zinc-300">
+        <p id="confirm-dialog-desc" className="text-xs leading-relaxed text-foreground">
           {description}
         </p>
 
         {confirmKeyword && (
-          <div className="space-y-1.5">
-            <label htmlFor="confirm-keyword-input" className="block text-xs text-zinc-400">
-              Type <span className="font-mono font-semibold text-zinc-100">{confirmKeyword}</span> to confirm:
+          <div className="space-y-1">
+            <label htmlFor="confirm-keyword-input" className="block text-xs text-secondary">
+              Type <span className="font-mono font-semibold text-foreground">{confirmKeyword}</span> to confirm:
             </label>
             <input
               id="confirm-keyword-input"
@@ -99,24 +102,24 @@ function ConfirmDialogInner({
               onChange={(e) => setTyped(e.target.value)}
               disabled={loading}
               autoComplete="off"
-              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs font-mono text-zinc-100 focus:border-zinc-500 focus:outline-none"
+              className="w-full rounded-lg border border-control bg-canvas px-3 py-2 text-base font-mono text-foreground focus:border-border-subtle focus:outline-none"
               placeholder={confirmKeyword}
             />
           </div>
         )}
 
         {error && (
-          <p className="rounded-lg border border-rose-500/30 bg-zinc-950 px-3 py-2 text-xs text-rose-400" role="alert">
+          <p className="rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-xs text-status-fail" role="alert">
             {error}
           </p>
         )}
 
-        <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-800">
+        <div className="flex items-center justify-end gap-2 pt-2 border-t border-border-subtle">
           <button
             type="button"
             onClick={() => !loading && onCancel()}
             disabled={loading}
-            className="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50 cursor-pointer"
+            className="rounded-lg border border-control bg-surface px-4 py-2 text-xs font-medium text-foreground hover:bg-surface-hover hover:text-foreground disabled:opacity-50 cursor-pointer"
           >
             {cancelLabel}
           </button>
@@ -124,10 +127,10 @@ function ConfirmDialogInner({
             type="button"
             onClick={() => void onConfirm()}
             disabled={loading || !keywordSatisfied}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
+            className={`inline-flex items-center gap-1 rounded-lg px-4 py-2 text-xs font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
               destructive
-                ? 'bg-rose-600 hover:bg-rose-500 text-white'
-                : 'bg-[#88BDA4] hover:bg-[#9cd1b8] text-zinc-950'
+                ? 'bg-surface-elevated hover:bg-surface-hover border border-status-fail text-status-fail'
+                : 'bg-brand-primary hover:bg-brand-primary-hover text-brand-primary-foreground'
             }`}
           >
             {loading && <Loader2 size={13} className="animate-spin" aria-hidden="true" />}
@@ -135,7 +138,7 @@ function ConfirmDialogInner({
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }
 
