@@ -79,7 +79,8 @@ assert(resultModalContent.includes('XCircle'), 'ResultModal has XCircle icon');
 // Verify WorkspaceHeader has Submit to Judge and breadcrumbs
 const headerContent = fs.readFileSync(path.join(projectRoot, 'src/components/workspace/WorkspaceHeader.tsx'), 'utf8');
 assert(headerContent.includes('Submit to Judge'), 'WorkspaceHeader has Submit to Judge button');
-assert(headerContent.includes('rounded-full'), 'WorkspaceHeader uses rounded-full pill buttons');
+assert(headerContent.includes('rounded-lg') && !headerContent.includes('rounded-full'), 'WorkspaceHeader uses consistent rectangular actions');
+assert(headerContent.includes('min-h-11') && headerContent.includes('min-w-11'), 'Compact header buttons retain touch targets');
 
 // Verify StudioFlowPipeline is a lean, fast-scan step flow text box
 const pipelineContent = fs.readFileSync(path.join(projectRoot, 'src/components/home/StudioFlowPipeline.tsx'), 'utf8');
@@ -91,7 +92,7 @@ assert(pipelineContent.includes('5. Load &amp; practice') || pipelineContent.inc
 
 // Verify MasterPromptCard header is minimal without useless filler text or extra buttons
 const promptCardContent = fs.readFileSync(path.join(projectRoot, 'src/components/home/MasterPromptCard.tsx'), 'utf8');
-assert(promptCardContent.includes('Configure Practice Prompt'), 'MasterPromptCard includes title');
+assert(/<h2[^>]*>\s*Configure (?:your )?practice prompt\s*<\/h2>/i.test(promptCardContent), 'MasterPromptCard labels the configuration step with a heading');
 assert(!promptCardContent.includes('Select your focus track and difficulty level'), 'MasterPromptCard removed useless filler subtext');
 assert(!promptCardContent.includes('Skip to Paste'), 'MasterPromptCard removed useless Skip to Paste button');
 
@@ -114,6 +115,8 @@ assert(!symbolOutlineContent.includes('sourceFiles'), 'SymbolOutline shows symbo
 assert(symbolOutlineContent.includes('aria-expanded={isOpen}'), 'SymbolOutline header is toggleable with aria-expanded');
 
 const workspaceLayoutContent = fs.readFileSync(path.join(projectRoot, 'src/components/workspace/WorkspaceLayout.tsx'), 'utf8');
+assert(workspaceLayoutContent.includes('lg:grid-cols-12') && !workspaceLayoutContent.includes('md:grid-cols-12'), 'Tablet widths use workspace tabs until the three panes fit');
+assert(workspaceLayoutContent.includes('lg:hidden') && workspaceLayoutContent.includes('Mobile workspace view'), 'Mobile tab switcher stays available below desktop');
 assert(workspaceLayoutContent.includes('files={files}') && workspaceLayoutContent.includes('onSelectFile(path)'), 'WorkspaceLayout passes all files and selection handler to FileList');
 assert(workspaceLayoutContent.includes('isAnswerFile={activeFile.isAnswerFile}'), 'WorkspaceLayout scopes SymbolOutline to the active file');
 assert(workspaceLayoutContent.includes('aria-label="Resize plan and notes panel"'), 'WorkspaceLayout includes accessible resize handle for Plan & Notes');
