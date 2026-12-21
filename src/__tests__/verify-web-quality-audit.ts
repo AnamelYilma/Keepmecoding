@@ -40,21 +40,24 @@ function getContrastRatio(hex1: string, hex2: string): number {
 // --------------------------------------------------------------------------
 console.log('\n--- 1. WCAG 2.2 AA Contrast Compliance Verification ---');
 
-const bgCanvas = '#090A0F';
-const bgSurface = '#11131A';
-
-const paletteTokens: Record<string, string> = {
-  white: '#ffffff',
-  zinc100: '#f4f4f5',
-  zinc200: '#e4e4e7',
-  zinc300: '#d4d4d8',
-  zinc400: '#a1a1aa',
-  brandMint: '#88bda4',
-  brandMintHover: '#9cd1b8',
-  emerald400: '#34d399',
-  rose400: '#fb7185',
-  amber400: '#fbbf24',
-};
+const globalsCss = fs.readFileSync(path.join(projectRoot, 'src/app/globals.css'), 'utf8');
+function token(name: string): string {
+  const value = globalsCss.match(new RegExp('--' + name + ': *(#[a-fA-F0-9]{6});'))?.[1];
+  if (!value) throw new Error('Missing color token ' + name);
+  return value;
+}
+const bgCanvas = token('bg-canvas');
+const bgSurface = token('bg-surface');
+assert(getContrastRatio(token('text-secondary'), token('bg-selected')) >= 4.5,
+  'Readable secondary text in selected rows');
+const paletteTokens = Object.fromEntries([
+  'foreground', 'text-secondary', 'brand-primary', 'brand-primary-hover',
+  'status-pass', 'status-fail', 'status-warn',
+].map(name => [name, token(name)]));
+for (const name of ['brand-primary', 'brand-primary-hover']) {
+  assert(getContrastRatio(token(name), token('brand-primary-foreground')) >= 4.5,
+    'Readable button text on ' + name);
+}
 
 // Assert every token meets or exceeds 4.5:1 against canvas and surface
 for (const [name, hex] of Object.entries(paletteTokens)) {
@@ -75,8 +78,8 @@ for (const [name, hex] of Object.entries(paletteTokens)) {
 const authCssPath = path.join(projectRoot, 'src/app/auth/auth.css');
 const authCss = fs.readFileSync(authCssPath, 'utf8');
 assert(
-  authCss.includes('--auth-text-muted: #a1a1aa'),
-  'auth.css sets --auth-text-muted to high-contrast #a1a1aa (7.7:1 contrast)'
+  authCss.includes('--auth-text-muted: var(--text-secondary)'),
+  'auth.css uses the tested secondary text color'
 );
 
 // --------------------------------------------------------------------------
@@ -84,8 +87,6 @@ assert(
 // --------------------------------------------------------------------------
 console.log('\n--- 2. Keyboard Navigation Focus Rings & Vestibular Protection ---');
 
-const globalsCssPath = path.join(projectRoot, 'src/app/globals.css');
-const globalsCss = fs.readFileSync(globalsCssPath, 'utf8');
 
 // Global focus-visible outline
 assert(
