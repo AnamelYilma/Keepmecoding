@@ -1,6 +1,6 @@
 'use client';
 
-import { ArrowLeft, RotateCcw, ShieldCheck, Loader2, Share2, Play, Flag } from 'lucide-react';
+import { ArrowLeft, RotateCcw, Send, Loader2, Share2, Play, Flag } from 'lucide-react';
 import { ChallengeMetadata } from '@/lib/types/challenge';
 
 interface WorkspaceHeaderProps {
@@ -31,51 +31,44 @@ export function WorkspaceHeader({
   onShare,
 }: WorkspaceHeaderProps) {
   return (
-    <header className="border-b border-white/8 bg-[#090A0F]/90 backdrop-blur-md sticky top-0 z-40 px-3 sm:px-4 h-14 flex items-center justify-between gap-2">
+    <header className="border-b border-border-subtle bg-canvas sticky top-0 z-40 px-3 lg:px-4 min-h-14 shrink-0 py-1 flex items-center justify-between gap-2">
       <h1 className="sr-only">
         KeepCoding Workspace - Track {metadata.track}: Level {metadata.level} {metadata.type}
       </h1>
 
-      {/* Left: Setup Back Button and Breadcrumb Chips */}
+      {/* Challenge context */}
       <div className="flex items-center gap-2 sm:gap-3 min-w-0">
         <button
           type="button"
           onClick={onBack}
           aria-label={backLabel}
-          className="inline-flex items-center justify-center gap-1.5 min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 sm:px-3.5 sm:py-1.5 rounded-full bg-[#11131A] hover:bg-[#171a24] text-zinc-300 hover:text-white border border-white/10 text-xs font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] shrink-0"
+          className="inline-flex items-center justify-center gap-1 min-h-11 min-w-11 lg:min-h-9 lg:min-w-9 lg:px-4 sm:py-2 rounded-lg bg-surface hover:bg-surface-hover text-foreground hover:underline border border-border-subtle text-xs font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary shrink-0"
         >
-          <ArrowLeft className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
-          <span className="hidden sm:inline">{backLabel}</span>
+          <ArrowLeft className="w-3.5 h-3.5 text-secondary" aria-hidden="true" />
+          <span className="hidden lg:inline">{backLabel}</span>
         </button>
 
-        <div className="h-4 w-[1px] bg-white/10 shrink-0" />
-
-        <div className="flex items-center gap-1.5 text-xs font-mono text-zinc-400 overflow-hidden whitespace-nowrap">
-          <span className="text-zinc-200 font-semibold">Track {metadata.track}</span>
-          <span className="text-zinc-600">/</span>
-          <span className="text-[#88BDA4] font-semibold">Level {metadata.level}</span>
-          <span className="text-zinc-600 hidden sm:inline-flex">/</span>
-          <span className="text-zinc-300 hidden sm:inline-flex">{metadata.type}</span>
-          {metadata.editableLanguage && (
-            <>
-              <span className="text-zinc-600 hidden md:inline-flex">/</span>
-              <span className="text-zinc-400 hidden md:inline-flex">{metadata.editableLanguage}</span>
-            </>
-          )}
+        <div className="hidden sm:inline-flex flex-col min-w-0">
+          <p className="text-sm font-medium text-foreground [overflow-wrap:anywhere]">
+            {metadata.title || metadata.type}
+          </p>
+          <p className="text-xs text-secondary">
+            Track {metadata.track} · Level {metadata.level} <span className="hidden md:inline-flex">· {metadata.editableLanguage}</span>
+          </p>
         </div>
       </div>
 
       {/* Right: Actions */}
-      <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+      <div className="flex items-center gap-1 sm:gap-2 shrink-0">
         {onShare && (
           <button
             type="button"
             onClick={onShare}
             aria-label="Share this challenge"
-            className="inline-flex items-center justify-center gap-1.5 min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 sm:px-3 sm:py-1.5 rounded-full text-xs font-semibold text-zinc-300 hover:text-white bg-[#11131A] hover:bg-[#171a24] border border-white/10 hover:border-zinc-500 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+            className="inline-flex items-center justify-center gap-1 min-h-11 min-w-11 lg:min-h-9 lg:min-w-9 lg:px-3 sm:py-2 rounded-lg text-xs font-semibold text-foreground hover:underline bg-surface hover:bg-surface-hover border border-border-subtle hover:border-control cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
             title="Share this challenge"
           >
-            <Share2 className="w-3.5 h-3.5 text-[#88BDA4]" aria-hidden="true" />
+            <Share2 className="w-3.5 h-3.5 text-secondary" aria-hidden="true" />
             <span className="hidden lg:inline">Share</span>
           </button>
         )}
@@ -87,7 +80,7 @@ export function WorkspaceHeader({
             disabled={isJudging}
             aria-label="Reset all files"
             title="Reset all files to the starter code"
-            className="inline-flex items-center justify-center gap-1.5 min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 sm:px-3 sm:py-1.5 rounded-full text-xs font-medium text-zinc-400 hover:text-zinc-100 bg-[#11131A] hover:bg-[#171a24] border border-white/10 transition-all cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+            className="inline-flex items-center justify-center gap-1 min-h-11 min-w-11 lg:min-h-9 lg:min-w-9 lg:px-3 sm:py-2 rounded-lg text-xs font-medium text-secondary hover:text-foreground bg-surface hover:bg-surface-hover border border-border-subtle cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
           >
             <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
             <span className="hidden lg:inline">Reset</span>
@@ -101,10 +94,10 @@ export function WorkspaceHeader({
             disabled={isRunningLocal || isJudging}
             aria-label="Run local tests"
             title="Run tests and see console logs locally without AI"
-            className="inline-flex items-center justify-center gap-1.5 min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 sm:px-3.5 sm:py-1.5 rounded-full text-xs font-semibold text-zinc-100 bg-[#11131A] hover:bg-[#181d2a] border border-white/15 hover:border-[#88BDA4]/50 transition-all cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+            className="inline-flex items-center justify-center gap-1 min-h-11 min-w-11 lg:min-h-9 lg:min-w-9 lg:px-4 sm:py-2 rounded-lg text-xs font-semibold text-foreground bg-surface hover:bg-surface-hover border border-border-subtle hover:border-control cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
           >
-            <Play className="w-3.5 h-3.5 text-[#88BDA4]" aria-hidden="true" />
-            <span className="hidden sm:inline">{isRunningLocal ? 'Running...' : 'Run Tests'}</span>
+            <Play className="w-3.5 h-3.5 text-brand-primary" aria-hidden="true" />
+            <span className="hidden lg:inline">{isRunningLocal ? 'Running...' : 'Run Tests'}</span>
           </button>
         )}
 
@@ -115,10 +108,10 @@ export function WorkspaceHeader({
             disabled={isJudging}
             aria-label="Give up and learn solution"
             title="Stuck? Unlock step-by-step guide, solution varieties, and schedule a retry"
-            className="inline-flex items-center justify-center gap-1.5 min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 sm:px-3 sm:py-1.5 rounded-full text-xs font-medium text-zinc-300 hover:text-rose-300 bg-[#11131A] hover:bg-[#1a1317] border border-white/10 hover:border-rose-500/40 transition-all cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+            className="inline-flex items-center justify-center gap-1 min-h-11 min-w-11 lg:min-h-9 lg:min-w-9 lg:px-3 sm:py-2 rounded-lg text-xs font-medium text-foreground hover:text-status-fail bg-surface hover:bg-surface-hover border border-border-subtle hover:border-control cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
           >
             <Flag className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden md:inline">Give Up</span>
+            <span className="hidden lg:inline">Give Up</span>
           </button>
         )}
 
@@ -126,19 +119,19 @@ export function WorkspaceHeader({
           type="button"
           onClick={onSubmit}
           disabled={isJudging}
-          className="inline-flex items-center gap-2 px-3.5 min-h-11 sm:min-h-0 sm:px-4 sm:py-2 rounded-full bg-[#88BDA4] hover:bg-[#9cd1b8] text-[#090A0F] font-semibold text-xs tracking-wide shadow-md shadow-[#88BDA4]/20 disabled:opacity-40 disabled:pointer-events-none active:scale-[0.98] transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
-          title="Submit solution for AI judge dry-run evaluation"
+          className="inline-flex items-center gap-1 px-2 min-h-11 lg:min-h-9 lg:px-4 sm:py-2 rounded-lg bg-brand-primary hover:bg-brand-primary-hover text-brand-primary-foreground font-semibold text-xs disabled:opacity-40 disabled:pointer-events-none active:scale-[0.98] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
+          title="Submit solution for feedback"
         >
           {isJudging ? (
             <>
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#090A0F]" aria-hidden="true" />
-              <span>Evaluating...</span>
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-primary-foreground" aria-hidden="true" />
+              <span className="hidden sm:inline">Evaluating...</span><span className="sm:hidden">Checking</span>
             </>
           ) : (
             <>
-              <ShieldCheck className="w-3.5 h-3.5 text-[#090A0F]" aria-hidden="true" />
-              <span className="sm:hidden">Submit</span>
-              <span className="hidden sm:inline">Submit to Judge</span>
+              <Send className="w-3.5 h-3.5 text-brand-primary-foreground" aria-hidden="true" />
+              <span className="lg:hidden">Submit</span>
+              <span className="hidden lg:inline">Submit to Judge</span>
             </>
           )}
         </button>
