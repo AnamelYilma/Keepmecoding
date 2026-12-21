@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect } from 'react';
-import { X, Layers, Terminal, ShieldCheck, ArrowRight, BookOpen } from 'lucide-react';
+import { useLayoutEffect, useRef } from 'react';
+import { X, ArrowRight } from 'lucide-react';
 
 interface HowItWorksModalProps {
   isOpen: boolean;
@@ -9,122 +9,91 @@ interface HowItWorksModalProps {
   onStartPractice: () => void;
 }
 
+const STEPS = [
+  {
+    title: 'Copy a prompt',
+    body: 'Pick a track, a level from 1 to 12, a challenge type and a language. Copy the prompt and send it in any AI chat you use.',
+  },
+  {
+    title: 'Paste the reply and solve it',
+    body: 'Paste the whole AI reply, or load a built-in sample. Read the task, then write the solution yourself in the editor.',
+  },
+  {
+    title: 'Check your work',
+    body: 'Run the tests in the editor, then submit. The judge runs on the server and explains which checks passed or failed.',
+  },
+];
+
 export function HowItWorksModal({ isOpen, onClose, onStartPractice }: HowItWorksModalProps) {
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isOpen) {
-        onClose();
-      }
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!isOpen || !dialog) return;
+    const opener = document.activeElement;
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      if (opener instanceof HTMLElement) opener.focus({ preventScroll: true });
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      {/* Backdrop */}
-      <div
-        className="fixed inset-0 bg-black/80 backdrop-blur-sm transition-opacity"
-        onClick={onClose}
-        aria-hidden="true"
-      />
-
-      {/* Modal Dialog */}
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="how-it-works-title"
-        className="relative w-full max-w-xl bg-[#11131A] border border-white/10 rounded-2xl shadow-2xl p-6 sm:p-7 space-y-6 z-10 overflow-hidden"
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between pb-4 border-b border-white/8">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-[#090A0F] border border-white/10 flex items-center justify-center text-[#88BDA4] shadow-sm">
-              <BookOpen className="w-4 h-4" aria-hidden="true" />
-            </div>
-            <div>
-              <h2 id="how-it-works-title" className="text-sm font-semibold text-zinc-100">
-                How KeepCoding Works
-              </h2>
-              <p className="text-[11px] text-zinc-400 font-mono">
-                Deliberate hands-on practice workflow
-              </p>
-            </div>
-          </div>
-
+    <dialog
+      ref={dialogRef}
+      aria-labelledby="how-it-works-title"
+      onCancel={onClose}
+      onClick={event => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+      className="m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-xl overflow-y-auto rounded-xl border border-border-subtle bg-surface text-foreground backdrop:bg-canvas/80"
+    >
+      <div className="p-5 sm:p-7">
+        <div className="flex items-start justify-between gap-4 border-b border-border-subtle pb-4">
+          <h2 id="how-it-works-title" className="text-base font-semibold text-foreground">
+            How KeepCoding works
+          </h2>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-full text-zinc-400 hover:text-zinc-200 hover:bg-white/5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+            className="-m-2 inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-foreground hover:bg-surface-elevated hover:text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
             aria-label="Close dialog"
           >
-            <X className="w-4 h-4" aria-hidden="true" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
-        {/* 3 Step Cards */}
-        <div className="space-y-3">
-          {/* Step 1 */}
-          <div className="p-4 rounded-xl bg-[#090A0F] border border-white/8 space-y-1.5">
-            <div className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
-              <div className="w-6 h-6 rounded-lg bg-[#11131A] border border-white/10 flex items-center justify-center text-[#88BDA4]">
-                <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+        <ol className="mt-5 space-y-4">
+          {STEPS.map((step, index) => (
+            <li key={step.title} className="flex gap-3">
+              <span className="mt-0.5 font-mono text-sm text-secondary" aria-hidden="true">
+                {index + 1}.
+              </span>
+              <div>
+                <p className="text-sm font-semibold text-foreground">{step.title}</p>
+                <p className="mt-1 text-sm leading-relaxed text-foreground">{step.body}</p>
               </div>
-              <span>1. Configure and Copy Master Prompt</span>
-            </div>
-            <p className="text-xs text-zinc-400 leading-relaxed pl-8">
-              Choose your practice track and difficulty tier (Levels 1 to 12). Copy the prompt text and send it to your external AI of choice (Claude, ChatGPT, DeepSeek, or local LLM) to generate a structured practice challenge.
-            </p>
-          </div>
+            </li>
+          ))}
+        </ol>
 
-          {/* Step 2 */}
-          <div className="p-4 rounded-xl bg-[#090A0F] border border-white/8 space-y-1.5">
-            <div className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
-              <div className="w-6 h-6 rounded-lg bg-[#11131A] border border-white/10 flex items-center justify-center text-[#88BDA4]">
-                <Terminal className="w-3.5 h-3.5" aria-hidden="true" />
-              </div>
-              <span>2. Solve in the Isolated Workspace</span>
-            </div>
-            <p className="text-xs text-zinc-400 leading-relaxed pl-8">
-              Paste the tagged response or click Launch Sample Demo. Review task objectives, constraints, and locked companion files, then write your solution by hand in the in-browser multi-file editor.
-            </p>
-          </div>
-
-          {/* Step 3 */}
-          <div className="p-4 rounded-xl bg-[#090A0F] border border-white/8 space-y-1.5">
-            <div className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
-              <div className="w-6 h-6 rounded-lg bg-[#11131A] border border-white/10 flex items-center justify-center text-[#88BDA4]">
-                <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-              </div>
-              <span>3. Evaluate with the Private AI Judge</span>
-            </div>
-            <p className="text-xs text-zinc-400 leading-relaxed pl-8">
-              Submit your code for instant automated grading. The server-side judge verifies your logic against tests and specifications, returning a clear PASS/FAIL breakdown and intuition tips with zero secret leakage.
-            </p>
-          </div>
-        </div>
-
-        {/* Footer Actions */}
-        <div className="pt-2 flex items-center justify-between border-t border-white/8">
-          <span className="text-[11px] text-zinc-400 font-mono">
-            No registration or credit card required
-          </span>
-
+        <div className="mt-6 flex flex-col-reverse gap-3 border-t border-border-subtle pt-4 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-sm text-foreground">You need to be signed in to practice.</p>
           <button
             type="button"
             onClick={() => {
               onClose();
               onStartPractice();
             }}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#88BDA4] hover:bg-[#9cd1b8] text-[#090A0F] font-semibold text-xs tracking-wide transition-all shadow-md shadow-[#88BDA4]/15 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-brand-primary px-5 text-sm font-semibold text-brand-primary-foreground transition-colors hover:bg-brand-primary-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
           >
-            <span>Start Practice</span>
-            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Start with step 1</span>
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }
