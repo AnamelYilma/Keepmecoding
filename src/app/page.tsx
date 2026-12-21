@@ -17,7 +17,7 @@ import { SAMPLE_CHALLENGES } from '@/lib/sample-challenges';
 export const metadata: Metadata = {
   title: 'KeepCoding | Code By Hand',
   description:
-    'Isolated multi-file coding drills with zero autocomplete across 10 engineering tracks and 5 languages.',
+    'Short multi-file coding drills you solve by hand, checked by tests. 10 tracks and 5 languages, with no AI suggestions in the editor.',
 };
 
 async function SignedInRedirect() {
@@ -30,15 +30,15 @@ async function SignedInRedirect() {
 
 export default function HomePage() {
   return (
-    <div className="min-h-screen bg-[#090A0F] text-[#F4F4F5] flex flex-col font-sans selection:bg-[#88BDA4]/25" id="top">
+    <div className="flex min-h-dvh flex-col bg-canvas font-sans text-foreground" id="top">
       <Suspense fallback={null}>
         <SignedInRedirect />
       </Suspense>
       <MarketingNav />
       <main className="flex-1">
         <HeroSection />
-        <ValuePillars />
         <StudioFeatureSection />
+        <ValuePillars />
         <PromptCreatorSection />
         <McpFeatureSection />
         <InvitesFeatureSection />
