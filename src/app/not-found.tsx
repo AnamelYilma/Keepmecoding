@@ -1,35 +1,31 @@
 import Link from 'next/link';
-import { ArrowLeft, Compass } from 'lucide-react';
+import { ArrowLeft } from 'lucide-react';
 
 export default function NotFound() {
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center px-4 py-16 font-sans">
-      <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900/70 p-8 text-center shadow-xl">
-        <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full border border-zinc-700 bg-zinc-800/80 text-[#88bda4]">
-          <Compass size={22} aria-hidden="true" />
-        </div>
-        <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
-          We could not find that page
-        </h1>
-        <p className="mt-2.5 text-sm leading-6 text-zinc-400">
-          The link may have been mistyped, moved, or removed. Please check the address or head back to your challenges.
+    <main className="flex min-h-dvh items-center justify-center bg-canvas px-4 py-16 font-sans text-foreground">
+      <div className="w-full max-w-md">
+        <p className="font-mono text-sm text-secondary">404</p>
+        <h1 className="mt-2 text-2xl font-semibold">We could not find that page</h1>
+        <p className="mt-3 text-base leading-relaxed text-secondary">
+          The link may be mistyped, or the page was moved or removed. Check the address, or use one of these links.
         </p>
-        <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:justify-center">
+        <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-6">
           <Link
             href="/challenges"
-            className="inline-flex items-center justify-center rounded-full bg-[#88bda4] px-5 py-2.5 text-sm font-medium text-zinc-950 transition-colors hover:bg-[#9cd1b8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88bda4]"
+            className="inline-flex min-h-[44px] items-center justify-center rounded-md bg-brand-primary px-5 text-base font-semibold text-brand-primary-foreground transition-colors hover:bg-brand-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
           >
             Browse challenges
           </Link>
           <Link
             href="/"
-            className="inline-flex items-center justify-center gap-2 rounded-full border border-zinc-700 bg-zinc-900 px-5 py-2.5 text-sm font-medium text-zinc-200 transition-colors hover:border-zinc-600 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400"
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 text-base text-foreground underline decoration-brand-primary underline-offset-4 hover:decoration-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
           >
-            <ArrowLeft size={15} aria-hidden="true" />
-            Go home
+            <ArrowLeft size={16} aria-hidden="true" />
+            <span>KeepCoding home</span>
           </Link>
         </div>
       </div>
-    </div>
+    </main>
   );
 }
