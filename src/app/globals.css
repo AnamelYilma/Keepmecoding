@@ -123,3 +123,40 @@ body {
   }
 }
 
+.practice-hero-title {
+  margin-top: 1.25rem;
+  font-size: clamp(2.75rem, 12.7vw, 5rem);
+  font-weight: 600;
+  line-height: 0.98;
+  letter-spacing: -0.065em;
+}
+
+.practice-hero-scene {
+  position: relative;
+  z-index: -1;
+  height: min(92vw, 30rem);
+  mask-image: linear-gradient(to bottom, transparent, black 22%);
+}
+
+@media (min-width: 48rem) {
+  .practice-hero-title {
+    font-size: clamp(5rem, 8.5vw, 7.5rem);
+    max-width: 4.4em;
+  }
+
+  .practice-hero-scene {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: 61%;
+    height: auto;
+    mask-image: linear-gradient(to right, transparent, black 38%);
+  }
+}
+
+@media (min-width: 94rem) {
+  .practice-hero-scene {
+    right: calc(50% - 52rem);
+    width: 60rem;
+    mask-image: linear-gradient(to right, transparent, black 36%, black 78%, transparent);
+  }
+}
