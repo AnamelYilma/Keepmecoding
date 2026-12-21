@@ -42,6 +42,11 @@ export default function SmartPopover({
     maxHeight,
   });
 
+  const [anchor, setAnchor] = React.useState<HTMLElement | null>(null);
+  React.useLayoutEffect(() => {
+    triggerRef.current = anchor;
+  }, [anchor, triggerRef]);
+
   const alignClass =
     align === 'right'
       ? 'right-0'
@@ -59,9 +64,7 @@ export default function SmartPopover({
       {trigger({
         isOpen,
         toggle,
-        ref: (node: HTMLElement | null) => {
-          triggerRef.current = node;
-        },
+        ref: setAnchor,
         'aria-expanded': isOpen,
         'aria-haspopup': 'true',
       })}
@@ -70,7 +73,7 @@ export default function SmartPopover({
         <div
           ref={popoverRef}
           style={{ maxHeight: `${calculatedMaxHeight}px` }}
-          className={`absolute ${alignClass} ${positionClass} z-50 w-72 overflow-y-auto rounded-xl border border-zinc-800 bg-zinc-900 p-3 shadow-2xl transition-all duration-150 ease-out focus:outline-none ${className}`}
+          className={`absolute ${alignClass} ${positionClass} z-50 w-72 overflow-y-auto rounded-xl border border-border-subtle bg-surface p-3 duration-150 ease-out focus:outline-none ${className}`}
           role="region"
         >
           {children({ close, placement })}
