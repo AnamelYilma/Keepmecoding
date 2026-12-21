@@ -40,17 +40,17 @@ function JudgingStatus({ onCancel }: { onCancel?: () => void }) {
   }, []);
 
   return (
-    <div className="flex items-center gap-3 px-3 sm:px-4 py-0.5 sm:py-1.5 bg-[#090A0F] border-b border-white/8 text-xs shrink-0">
-      <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-400 shrink-0" aria-hidden="true" />
-      <p role="status" className="flex-1 min-w-0 text-zinc-300 leading-snug">
+    <div className="flex items-center gap-3 px-3 sm:px-4 py-0.5 sm:py-2 bg-canvas border-b border-border-subtle text-xs shrink-0">
+      <Loader2 className="w-3.5 h-3.5 animate-spin text-secondary shrink-0" aria-hidden="true" />
+      <p role="status" className="flex-1 min-w-0 text-foreground leading-snug">
         {judgeStage(seconds)}
       </p>
-      <span className="font-mono tabular-nums text-zinc-400 shrink-0">{seconds}s</span>
+      <span className="font-mono tabular-nums text-secondary shrink-0">{seconds}s</span>
       {onCancel && (
         <button
           type="button"
           onClick={onCancel}
-          className="inline-flex items-center justify-center min-h-11 sm:min-h-8 px-3.5 rounded-full text-xs font-medium text-zinc-200 hover:text-white bg-[#11131A] hover:bg-[#171a24] border border-white/10 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+          className="inline-flex items-center justify-center min-h-11 sm:min-h-8 px-4 rounded-lg text-xs font-medium text-foreground hover:underline bg-surface hover:bg-surface-hover border border-border-subtle transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
         >
           Cancel
         </button>
@@ -127,6 +127,13 @@ export function WorkspaceLayout({
   onShare,
 }: WorkspaceLayoutProps) {
   const [mobileTab, setMobileTab] = useState<'editor' | 'task' | 'files'>('editor');
+  const [lastResult, setLastResult] = useState(judgeResult);
+  // A hidden task pane would leave phone users in the editor after submission.
+  if (lastResult !== judgeResult) {
+    setLastResult(judgeResult);
+    if (judgeResult && rightTab === 'feedback') setMobileTab('task');
+  }
+
   const [targetJump, setTargetJump] = useState<EditorLineJump | null>(null);
   const jumpSeqRef = useRef(0);
   // null keeps the default grid proportions until the user resizes.
@@ -210,17 +217,12 @@ export function WorkspaceLayout({
       stored = null;
       storedPlan = null;
     }
-    if (storedOutline === false) {
-      queueMicrotask(() => {
-        if (!cancelled) setOutlineOpen(false);
-      });
-    }
     const sync = () => {
       const row = rowRef.current;
       if (row && row.clientWidth > 0) {
         const handle = handleRef.current?.offsetWidth ?? 0;
         setMaxWidth(maxTaskPanelWidth(row.clientWidth, handle));
-        setDefaultWidth(Math.round(row.clientWidth * (window.innerWidth >= 1024 ? 0.3 : 1 / 3)));
+        setDefaultWidth(clampTaskPanelWidth(row.clientWidth * 0.32, row.clientWidth, handle));
         setTaskWidth((w) => (w === null ? w : clampTaskPanelWidth(w, row.clientWidth, handle)));
       }
       const aside = sidebarRef.current;
@@ -230,18 +232,13 @@ export function WorkspaceLayout({
         setPlanHeight((h) => (h === null ? h : clampPlanPanelHeight(h, aside.clientHeight, pHandle)));
       }
     };
-    if (stored !== null && rowRef.current && rowRef.current.clientWidth > 0) {
-      setTaskWidth(clampTaskPanelWidth(stored, rowRef.current.clientWidth, handleRef.current?.offsetWidth ?? 0));
-    }
-    if (storedPlan !== null) {
-      const asideHeight = sidebarRef.current?.clientHeight ?? 0;
-      setPlanHeight(
-        asideHeight > 0
-          ? clampPlanPanelHeight(storedPlan, asideHeight, planHandleRef.current?.offsetHeight ?? 0)
-          : Math.max(PLAN_PANEL_MIN, Math.round(storedPlan))
-      );
-    }
-    sync();
+    queueMicrotask(() => {
+      if (cancelled) return;
+      if (storedOutline === false) setOutlineOpen(false);
+      if (stored !== null) setTaskWidth(stored);
+      if (storedPlan !== null) setPlanHeight(Math.max(PLAN_PANEL_MIN, Math.round(storedPlan)));
+      sync();
+    });
     window.addEventListener('resize', sync);
     return () => {
       cancelled = true;
@@ -368,7 +365,7 @@ export function WorkspaceLayout({
 
   return (
     <div
-      className="fixed inset-x-0 top-0 flex flex-col h-dvh bg-[#090A0F] text-zinc-100 overflow-hidden"
+      className="workspace fixed inset-x-0 top-0 flex flex-col h-dvh bg-canvas text-foreground overflow-hidden"
       style={viewport ? { height: viewport.height, top: viewport.top } : undefined}
     >
       {/* Top Header */}
@@ -380,7 +377,10 @@ export function WorkspaceLayout({
         backLabel={backLabel}
         onBack={onBack}
         onResetAll={onResetAll}
-        onRunTests={() => onRunTests()}
+        onRunTests={() => {
+          setMobileTab('editor');
+          onRunTests();
+        }}
         onGiveUp={onGiveUp}
         onSubmit={onSubmit}
         onShare={onShare}
@@ -388,18 +388,21 @@ export function WorkspaceLayout({
 
       {isJudging && <JudgingStatus onCancel={onCancelJudge} />}
 
-      {/* Mobile Tab Switcher (< md) */}
-      <div className="md:hidden flex items-center justify-center px-2 py-1 bg-[#090A0F] border-b border-white/8 shrink-0">
-        <div className="inline-flex items-center gap-1 p-0.5 rounded-full bg-[#11131A] border border-white/10" role="tablist" aria-label="Mobile workspace view">
+      <p className="sm:hidden px-3 pt-1 text-center text-sm font-medium text-foreground [overflow-wrap:anywhere]">
+        {challenge.metadata.title || challenge.metadata.type}
+      </p>
+      {/* Mobile Tab Switcher (below desktop) */}
+      <div className="lg:hidden flex items-center justify-center px-2 py-1 bg-canvas border-b border-border-subtle shrink-0">
+        <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-surface border border-border-subtle" role="tablist" aria-label="Mobile workspace view">
           <button
             type="button"
             role="tab"
             aria-selected={mobileTab === 'editor'}
             onClick={() => setMobileTab('editor')}
-            className={`inline-flex items-center gap-1.5 px-3.5 min-h-11 rounded-full text-xs font-semibold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
+            className={`inline-flex items-center gap-1 px-2 min-h-11 rounded-lg text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
               mobileTab === 'editor'
-                ? 'bg-[#88BDA4] text-[#090A0F] shadow-sm'
-                : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
+                ? 'bg-selected text-foreground underline underline-offset-4'
+                : 'text-secondary hover:text-foreground hover:bg-surface-hover'
             }`}
           >
             <FileCode size={13} aria-hidden="true" />
@@ -410,10 +413,10 @@ export function WorkspaceLayout({
             role="tab"
             aria-selected={mobileTab === 'task'}
             onClick={() => setMobileTab('task')}
-            className={`inline-flex items-center gap-1.5 px-3.5 min-h-11 rounded-full text-xs font-semibold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
+            className={`inline-flex items-center gap-1 px-2 min-h-11 rounded-lg text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
               mobileTab === 'task'
-                ? 'bg-[#88BDA4] text-[#090A0F] shadow-sm'
-                : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
+                ? 'bg-selected text-foreground underline underline-offset-4'
+                : 'text-secondary hover:text-foreground hover:bg-surface-hover'
             }`}
           >
             <BookOpen size={13} aria-hidden="true" />
@@ -424,10 +427,10 @@ export function WorkspaceLayout({
             role="tab"
             aria-selected={mobileTab === 'files'}
             onClick={() => setMobileTab('files')}
-            className={`inline-flex items-center gap-1.5 px-3.5 min-h-11 rounded-full text-xs font-semibold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
+            className={`inline-flex items-center gap-1 px-2 min-h-11 rounded-lg text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
               mobileTab === 'files'
-                ? 'bg-[#88BDA4] text-[#090A0F] shadow-sm'
-                : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
+                ? 'bg-selected text-foreground underline underline-offset-4'
+                : 'text-secondary hover:text-foreground hover:bg-surface-hover'
             }`}
           >
             <Layers size={13} aria-hidden="true" />
@@ -437,19 +440,19 @@ export function WorkspaceLayout({
       </div>
 
       {/* 3-Column Body Landmark */}
-      <main aria-label="Hands-on coding workspace" className="flex-1 flex flex-col md:grid md:grid-cols-12 gap-2 sm:gap-3 p-2 sm:p-3 overflow-hidden min-h-0">
+      <main aria-label="Hands-on coding workspace" className="flex-1 flex flex-col lg:grid lg:grid-cols-12 gap-2 sm:gap-3 p-2 sm:p-3 overflow-hidden min-h-0">
         {/* Left Column: 3 distinct cards (Files, Outline, Plan & Notes) */}
         <aside
           ref={sidebarRef}
           aria-label="Files, symbols, and plan pad"
           className={`${
             mobileTab === 'files' ? 'flex flex-1' : 'hidden'
-          } md:flex md:col-span-3 lg:col-span-2 flex-col h-full overflow-hidden min-h-0`}
+          } lg:flex lg:col-span-3 xl:col-span-2 flex-col h-full overflow-hidden min-h-0`}
         >
           <div
             className={`${
               outlineOpen ? 'shrink max-h-[38%]' : 'flex-1'
-            } flex flex-col min-h-0 bg-[#12151e] border border-white/12 rounded-xl overflow-hidden shadow-lg mb-2`}
+            } flex flex-col min-h-0 bg-surface border border-border-subtle rounded-xl overflow-hidden mb-2`}
           >
             <FileList
               files={files}
@@ -486,12 +489,12 @@ export function WorkspaceLayout({
             onKeyDown={onPlanHandleKeyDown}
             onDoubleClick={() => applyPlanHeight(null)}
             title="Drag to resize plan panel. Double-click to reset."
-            className="shrink-0 h-2.5 sm:h-3 cursor-row-resize touch-none flex items-center justify-center group rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+            className="shrink-0 h-2.5 sm:h-3 cursor-row-resize touch-none flex items-center justify-center group rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
           >
             <span
               aria-hidden="true"
-              className={`w-10 h-0.5 rounded-full transition-colors ${
-                isPlanResizing ? 'bg-[#88BDA4]' : 'bg-white/15 group-hover:bg-white/35'
+              className={`w-10 h-0.5 rounded-lg transition-colors ${
+                isPlanResizing ? 'bg-brand-primary' : 'bg-surface-elevated group-hover:bg-surface-hover'
               }`}
             />
           </div>
@@ -512,11 +515,11 @@ export function WorkspaceLayout({
         </aside>
 
         {/* Center + Right Columns */}
-        <div ref={rowRef} className="contents md:flex md:col-span-9 lg:col-span-10 min-w-0 min-h-0 h-full">
+        <div ref={rowRef} className="contents lg:flex lg:col-span-9 xl:col-span-10 min-w-0 min-h-0 h-full">
           <div
             className={`${
               mobileTab === 'editor' ? 'flex flex-1' : 'hidden'
-            } md:flex md:flex-1 md:min-w-0 flex-col h-full min-h-0 ${isResizing ? 'pointer-events-none' : ''}`}
+            } lg:flex lg:flex-1 lg:min-w-0 flex-col h-full min-h-0 ${isResizing ? 'pointer-events-none' : ''}`}
           >
             <CodeEditor
               file={activeFile}
@@ -553,12 +556,12 @@ export function WorkspaceLayout({
             onKeyDown={onHandleKeyDown}
             onDoubleClick={() => applyWidth(null)}
             title="Drag to resize. Double-click to reset."
-            className="hidden md:flex w-2 sm:w-3 shrink-0 cursor-col-resize touch-none items-center justify-center group rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+            className="hidden lg:flex w-2 sm:w-3 shrink-0 cursor-col-resize touch-none items-center justify-center group rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
           >
             <span
               aria-hidden="true"
-              className={`h-10 w-0.5 rounded-full transition-colors ${
-                isResizing ? 'bg-[#88BDA4]' : 'bg-white/15 group-hover:bg-white/35'
+              className={`h-10 w-0.5 rounded-lg transition-colors ${
+                isResizing ? 'bg-brand-primary' : 'bg-surface-elevated group-hover:bg-surface-hover'
               }`}
             />
           </div>
@@ -570,8 +573,8 @@ export function WorkspaceLayout({
             style={taskWidth === null ? undefined : ({ '--task-w': `${taskWidth}px` } as React.CSSProperties)}
             className={`${
               mobileTab === 'task' ? 'flex flex-1' : 'hidden'
-            } md:flex md:flex-none ${
-              taskWidth === null ? 'md:basis-1/3 lg:basis-[30%]' : 'md:basis-(--task-w)'
+            } lg:flex lg:flex-none ${
+              taskWidth === null ? 'lg:basis-[max(260px,32%)]' : 'lg:basis-(--task-w)'
             } min-w-0 flex-col h-full min-h-0`}
           >
             <TaskGuidePane
