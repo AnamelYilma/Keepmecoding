@@ -1,75 +1,54 @@
 import Link from 'next/link';
 import { ArrowRight } from 'lucide-react';
 
+// Each step links to the place where that step happens.
 const STEPS = [
   {
-    num: '01',
-    title: 'Pick',
-    note: '60 drills, custom prompt, or MCP.',
+    title: 'Pick a drill',
+    note: 'Choose one of the 60 built-in drills, or make your own with any AI chat.',
     href: '/challenges',
-    cta: 'Library',
-    featured: false,
+    cta: 'Open the library',
   },
   {
-    num: '02',
-    title: 'Write',
-    note: 'Locked specs. Zero AI fill.',
+    title: 'Write the code yourself',
+    note: 'The task, types and tests are locked. You edit the solution files, with no AI suggestions.',
     href: '/prompt',
-    cta: 'Prompt Wizard',
-    featured: true,
+    cta: 'Make a drill with your AI',
   },
   {
-    num: '03',
-    title: 'Pass',
-    note: 'Judge unlocks the reference.',
-    href: '/settings/agents',
-    cta: 'MCP Agents',
-    featured: false,
+    title: 'Check your work',
+    note: 'Run the tests, then submit for feedback. After you pass, you can read the reference solution.',
+    href: '#studio',
+    cta: 'See the editor preview',
   },
 ];
 
 export default function ValuePillars() {
   return (
-    <section
-      id="how"
-      className="scroll-mt-20 border-b border-white/[0.14] bg-[#121722]"
-    >
+    <section id="how" className="scroll-mt-20 border-b border-border-subtle bg-canvas">
       <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16">
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] uppercase tracking-[0.16em] text-zinc-300">
-          <span className="text-[#88BDA4]">01 // THE LOOP</span>
-          <span>PRIVATE INVITES · ZERO AUTOCOMPLETE</span>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-          {STEPS.map((step) => (
-            <div
-              key={step.num}
-              className={`flex flex-col justify-between gap-6 rounded-xl border p-6 transition-colors ${
-                step.featured
-                  ? 'border-[#88BDA4]/55 bg-[#11241f]'
-                  : 'border-white/[0.14] bg-[#181f2e] hover:border-white/[0.26]'
-              }`}
+        <h2 className="text-2xl font-semibold text-foreground sm:text-3xl">How a practice session works</h2>
+        <ol className="mt-8 border-t border-border-subtle">
+          {STEPS.map((step, index) => (
+            <li
+              key={step.title}
+              className="grid gap-2 border-b border-border-subtle py-5 md:grid-cols-[3rem_14rem_1fr_auto] md:items-baseline md:gap-6"
             >
-              <div className="space-y-3">
-                <span className="inline-block rounded border border-[#88BDA4]/35 bg-[#0d141c] px-2 py-0.5 font-mono text-xs font-bold text-[#88BDA4]">
-                  {step.num}
-                </span>
-                <h2 className="text-2xl font-extrabold tracking-tight text-[#F4F4F5]">
-                  {step.title}
-                </h2>
-                <p className="text-sm text-zinc-200">{step.note}</p>
-              </div>
-
+              <span className="font-mono text-sm text-secondary tabular-nums" aria-hidden="true">
+                {index + 1}
+              </span>
+              <h3 className="text-lg font-medium text-foreground">{step.title}</h3>
+              <p className="text-base leading-relaxed text-secondary">{step.note}</p>
               <Link
                 href={step.href}
-                className="inline-flex min-h-[36px] items-center gap-1.5 self-start rounded font-mono text-xs font-semibold text-[#88BDA4] transition-colors hover:text-[#9cd1b8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+                className="inline-flex min-h-[44px] items-center gap-1.5 self-start text-sm text-foreground underline decoration-brand-primary underline-offset-4 hover:decoration-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary md:self-auto"
               >
                 <span>{step.cta}</span>
-                <ArrowRight size={13} aria-hidden="true" />
+                <ArrowRight size={14} aria-hidden="true" />
               </Link>
-            </div>
+            </li>
           ))}
-        </div>
+        </ol>
       </div>
     </section>
   );
