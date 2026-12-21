@@ -22,7 +22,7 @@ function authError(error: unknown, fallback: string) {
 }
 
 function configurationError(): AuthActionResult | null {
-  return isSupabaseConfigured() ? null : { error: 'Account setup is not connected yet. Add the Supabase settings to enable this.' };
+  return isSupabaseConfigured() ? null : { error: 'Accounts are temporarily unavailable. Please try again later.' };
 }
 
 export async function signInAction(_previousState: AuthActionResult, formData: FormData): Promise<AuthActionResult> {
