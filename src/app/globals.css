@@ -1,19 +1,25 @@
 @import "tailwindcss";
 
 :root {
-  --background: #090a0f;
+  --background: var(--bg-canvas);
   --foreground: #f4f4f5;
-  --bg-canvas: #090a0f;
-  --bg-surface: #12151e;
-  --bg-surface-elevated: #181d2a;
-  --bg-surface-hover: #222738;
-  --border-subtle: rgba(255, 255, 255, 0.12);
-  --border-active: rgba(136, 189, 164, 0.45);
+  --text-secondary: #a1a1aa;
+  --bg-canvas: #09090b;
+  --bg-surface: #18181b;
+  --bg-surface-elevated: #27272a;
+  --bg-surface-hover: #303033;
+  --bg-selected: #343438;
+  --border-subtle: #3f3f46;
+  --border-control: #85858f;
+  --border-active: var(--brand-primary);
+  --editor-background: #282c34;
+  --editor-name: #f29aa1;
+  --editor-keyword: #dfa0ed;
   --brand-primary: #88bda4;
   --brand-primary-foreground: #090a0f;
   --brand-primary-hover: #9cd1b8;
   --brand-glow: #a3d5bf;
-  --brand-muted: rgba(136, 189, 164, 0.14);
+  --brand-muted: var(--bg-selected);
   --status-pass: #34d399;
   --status-fail: #fb7185;
   --status-warn: #fbbf24;
@@ -26,6 +32,9 @@
 }
 
 @theme inline {
+  --color-secondary: var(--text-secondary);
+  --color-selected: var(--bg-selected);
+  --color-control: var(--border-control);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-canvas: var(--bg-canvas);
@@ -49,9 +58,12 @@
 body {
   background-color: var(--background);
   color: var(--foreground);
-  font-family: var(--font-sans), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  overflow-x: hidden;
-  selection-background-color: rgba(136, 189, 164, 0.25);
+  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+::selection {
+  background: var(--brand-primary);
+  color: var(--brand-primary-foreground);
 }
 
 /* Accessible keyboard navigation focus ring (WCAG 2.2 AA) */
@@ -60,212 +72,43 @@ body {
   outline-offset: 2px;
 }
 
-/* Custom High-Visibility Slider for Dark Themes */
-input[type="range"].custom-slider {
-  -webkit-appearance: none;
-  appearance: none;
-  height: 8px;
-  background: #1f2430;
-  border-radius: 9999px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  outline: none;
-  cursor: pointer;
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.6);
-}
 
-input[type="range"].custom-slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: #88BDA4;
-  border: 3px solid #090A0F;
-  box-shadow: 0 0 0 2px rgba(136, 189, 164, 0.6), 0 2px 6px rgba(0, 0, 0, 0.5);
-  cursor: pointer;
-  transition: transform 0.1s ease, background-color 0.15s ease;
-}
-
-input[type="range"].custom-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.15);
-  background: #9cd1b8;
-}
-
-input[type="range"].custom-slider::-moz-range-thumb {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: #88BDA4;
-  border: 3px solid #090A0F;
-  box-shadow: 0 0 0 2px rgba(136, 189, 164, 0.6), 0 2px 6px rgba(0, 0, 0, 0.5);
-  cursor: pointer;
-}
-html {
+* {
   scrollbar-width: thin;
-  scrollbar-color: #232838 #090a0f;
+  scrollbar-color: var(--border-control) transparent;
 }
 
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-::-webkit-scrollbar-track {
-  background: #090a0f;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #232838;
-  border-radius: 999px;
-  border: 2px solid #090a0f;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: var(--brand-primary);
-}
-
-/* Ambient glow & mesh background primitives */
-.ambient-glow {
-  position: absolute;
-  pointer-events: none;
-  border-radius: 9999px;
-  filter: blur(80px);
-  opacity: 0.45;
-  transition: opacity 0.5s ease;
-}
-
-.ambient-glow-mint {
-  background: radial-gradient(circle, rgba(136, 189, 164, 0.22) 0%, transparent 70%);
-}
-
-.ambient-glow-obsidian {
-  background: radial-gradient(circle, rgba(23, 26, 36, 0.6) 0%, transparent 70%);
-}
-
-/* Card glass & hairline border styling with high contrast */
-.glass-card {
-  background: #12151f;
-  border: 1px solid rgba(255, 255, 255, 0.11);
-  border-radius: var(--radius-xl);
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
-  transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
-}
-
-.glass-card:hover {
-  border-color: rgba(136, 189, 164, 0.35);
-  box-shadow: 0 12px 30px -10px rgba(0, 0, 0, 0.6), 0 0 20px -5px rgba(136, 189, 164, 0.15);
-}
-
-/* Subtle spotlight interaction for container frames */
-.spotlight-card {
-  position: relative;
-  background: #12151e;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: var(--radius-2xl);
-  transition: border-color 0.25s ease, box-shadow 0.25s ease, transform 0.2s ease;
-}
-
-.spotlight-card:hover {
-  border-color: rgba(136, 189, 164, 0.4);
-  box-shadow: 0 16px 40px -12px rgba(0, 0, 0, 0.7), 0 0 24px -6px rgba(136, 189, 164, 0.15);
-}
-
-/* Modern pill CTA */
-.btn-primary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  padding: 0.75rem 1.35rem;
-  min-height: 44px;
-  background-color: var(--brand-primary);
-  color: var(--brand-primary-foreground);
-  font-weight: 600;
-  font-size: 0.875rem;
-  border-radius: var(--radius-full);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  box-shadow: 0 2px 10px rgba(136, 189, 164, 0.25);
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-  cursor: pointer;
-}
-
-.btn-primary:hover {
-  background-color: var(--brand-primary-hover);
-  transform: translateY(-1px);
-  box-shadow: 0 4px 20px rgba(136, 189, 164, 0.4);
-}
-
+.btn-primary,
 .btn-secondary {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.5rem;
-  padding: 0.75rem 1.35rem;
+  gap: 8px;
   min-height: 44px;
-  background-color: #161924;
-  color: #f4f4f5;
-  font-weight: 500;
-  font-size: 0.875rem;
-  border-radius: var(--radius-full);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  padding: 8px 16px;
+  border-radius: var(--radius-md);
   cursor: pointer;
 }
 
-.btn-secondary:hover {
-  background-color: #1e2332;
-  border-color: rgba(255, 255, 255, 0.25);
-  color: #ffffff;
-  transform: translateY(-1px);
+.btn-primary {
+  background: var(--brand-primary);
+  color: var(--brand-primary-foreground);
 }
 
-/* Kinetic drift animations for ambient atmosphere */
-@keyframes ambientDrift {
-  0%, 100% {
-    transform: translate3d(0, 0, 0) scale(1);
+.btn-primary:hover { background: var(--brand-primary-hover); }
+.btn-secondary { background: var(--bg-surface-elevated); }
+.btn-secondary:hover { background: var(--bg-surface-hover); }
+
+/* Legacy decoration must not enlarge the document while callers migrate. */
+.ambient-glow { display: none; }
+
+@media (pointer: coarse), (max-width: 1023px) {
+  .workspace button,
+  .app-navigation :is(button, a, summary),
+  dialog button {
+    min-height: 44px;
+    min-width: 44px;
   }
-  50% {
-    transform: translate3d(24px, -18px, 0) scale(1.05);
-  }
-}
-
-.animate-ambient-drift {
-  animation: ambientDrift 18s ease-in-out infinite;
-}
-
-.animate-ambient-drift-reverse {
-  animation: ambientDrift 24s ease-in-out infinite reverse;
-}
-
-/* Subtle dot grid pattern */
-.bg-grid-subtle {
-  background-size: 32px 32px;
-  background-image: radial-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1px);
-}
-
-/* Sleek dark scrollbars */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.15) transparent;
-}
-
-::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.15);
-  border-radius: 9999px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.28);
 }
 
 /* Vestibular comfort: reduced motion support */
