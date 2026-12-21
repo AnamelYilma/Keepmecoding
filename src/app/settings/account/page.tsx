@@ -31,7 +31,7 @@ async function AccountSettingsContent() {
 
 export default function AccountSettingsRoute() {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-zinc-950" />}>
+    <Suspense fallback={<div className="min-h-dvh bg-canvas" role="status" aria-label="Loading" />}>
       <AccountSettingsContent />
     </Suspense>
   );
