@@ -140,29 +140,29 @@ export function ChallengeEditModal({
   }
 
   const inputClass =
-    'w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none';
+    'w-full rounded-lg border border-control bg-canvas px-3 py-2 text-sm text-foreground placeholder:text-secondary focus:border-border-subtle focus:outline-none';
 
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="edit-challenge-title"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-canvas/80 "
       onClick={() => !saving && onClose()}
     >
       <div
-        className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl border border-zinc-800 bg-[#12151e] shadow-2xl overflow-hidden"
+        className="w-full max-w-2xl max-h-[90dvh] flex flex-col rounded-2xl border border-border-subtle bg-surface overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-800">
-          <h2 id="edit-challenge-title" className="text-base font-semibold text-zinc-100">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-border-subtle">
+          <h2 id="edit-challenge-title" className="text-base font-semibold text-foreground">
             Edit Challenge
           </h2>
           <button
             type="button"
             onClick={onClose}
             disabled={saving}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-200 hover:bg-white/5 disabled:opacity-50"
+            className="p-1 rounded-lg text-secondary hover:text-foreground hover:bg-surface-hover disabled:opacity-50"
             aria-label="Close edit modal"
           >
             <X size={16} aria-hidden="true" />
@@ -171,13 +171,13 @@ export function ChallengeEditModal({
 
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-4">
           {error && (
-            <p className="rounded-lg border border-rose-500/30 bg-zinc-950 px-3 py-2 text-xs text-rose-400" role="alert">
+            <p className="rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-xs text-status-fail" role="alert">
               {error}
             </p>
           )}
 
           <div>
-            <label htmlFor="edit-title" className="mb-1.5 block text-xs font-medium text-zinc-300">
+            <label htmlFor="edit-title" className="mb-1 block text-xs font-medium text-foreground">
               Title
             </label>
             <input
@@ -193,7 +193,7 @@ export function ChallengeEditModal({
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <label htmlFor="edit-topic" className="mb-1.5 block text-xs font-medium text-zinc-300">
+              <label htmlFor="edit-topic" className="mb-1 block text-xs font-medium text-foreground">
                 Topic
               </label>
               <input
@@ -207,7 +207,7 @@ export function ChallengeEditModal({
               />
             </div>
             <div>
-              <span className="mb-1.5 block text-xs font-medium text-zinc-300">Visibility</span>
+              <span className="mb-1 block text-xs font-medium text-foreground">Visibility</span>
               <CustomSelect
                 value={visibility}
                 onChange={setVisibility}
@@ -218,7 +218,7 @@ export function ChallengeEditModal({
           </div>
 
           <div>
-            <label htmlFor="edit-summary" className="mb-1.5 block text-xs font-medium text-zinc-300">
+            <label htmlFor="edit-summary" className="mb-1 block text-xs font-medium text-foreground">
               Summary
             </label>
             <textarea
@@ -234,7 +234,7 @@ export function ChallengeEditModal({
           </div>
 
           <div>
-            <label htmlFor="edit-reason" className="mb-1.5 block text-xs font-medium text-zinc-300">
+            <label htmlFor="edit-reason" className="mb-1 block text-xs font-medium text-foreground">
               Why this problem matters (optional)
             </label>
             <textarea
@@ -248,7 +248,7 @@ export function ChallengeEditModal({
           </div>
 
           <div>
-            <label htmlFor="edit-goal" className="mb-1.5 block text-xs font-medium text-zinc-300">
+            <label htmlFor="edit-goal" className="mb-1 block text-xs font-medium text-foreground">
               Practice goal (optional)
             </label>
             <textarea
@@ -262,9 +262,9 @@ export function ChallengeEditModal({
           </div>
 
           <div>
-            <label htmlFor="edit-explanation" className="mb-1.5 flex items-center justify-between text-xs font-medium text-zinc-300">
+            <label htmlFor="edit-explanation" className="mb-1 flex items-center justify-between text-xs font-medium text-foreground">
               <span>Author explanation (unlocked after pass)</span>
-              {loadingSolution && <span className="text-[11px] text-zinc-500">Loading...</span>}
+              {loadingSolution && <span className="text-xs text-secondary">Loading...</span>}
             </label>
             <textarea
               id="edit-explanation"
@@ -277,7 +277,7 @@ export function ChallengeEditModal({
           </div>
 
           <div>
-            <label htmlFor="edit-sources" className="mb-1.5 block text-xs font-medium text-zinc-300">
+            <label htmlFor="edit-sources" className="mb-1 block text-xs font-medium text-foreground">
               Reference links (one per line: Label | https://...)
             </label>
             <textarea
@@ -290,19 +290,19 @@ export function ChallengeEditModal({
             />
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-3 border-t border-zinc-800">
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-border-subtle">
             <button
               type="button"
               onClick={onClose}
               disabled={saving}
-              className="rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800 disabled:opacity-50 cursor-pointer"
+              className="rounded-lg border border-control bg-surface px-4 py-2 text-xs font-medium text-foreground hover:bg-surface-hover disabled:opacity-50 cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#88BDA4] hover:bg-[#9cd1b8] px-4 py-2 text-xs font-semibold text-zinc-950 disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-lg bg-brand-primary hover:bg-brand-primary-hover px-4 py-2 text-xs font-semibold text-brand-primary-foreground disabled:opacity-50 cursor-pointer"
             >
               {saving ? <Loader2 size={13} className="animate-spin" aria-hidden="true" /> : <Save size={13} aria-hidden="true" />}
               <span>{saving ? 'Saving...' : 'Save changes'}</span>
