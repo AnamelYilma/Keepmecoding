@@ -22,7 +22,7 @@ async function ChallengeCreatorContent() {
 
 export default function ChallengeCreatorRoute() {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-zinc-950" />}>
+    <Suspense fallback={<div className="min-h-dvh bg-canvas" />}>
       <ChallengeCreatorContent />
     </Suspense>
   );
