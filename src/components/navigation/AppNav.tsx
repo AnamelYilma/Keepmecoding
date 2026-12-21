@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -19,6 +19,10 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
   const router = useRouter();
   const [clientUser, setClientUser] = useState<AppNavProps['user']>(undefined);
   const [signedOutUserId, setSignedOutUserId] = useState<string | null>(null);
+  const moreRef = useRef<HTMLDetailsElement>(null);
+  const closeMore = () => {
+    if (moreRef.current) moreRef.current.open = false;
+  };
   const currentTab = searchParams.get('tab');
 
   const candidateUser = initialUser !== undefined ? initialUser : (clientUser ?? null);
@@ -82,14 +86,21 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
   const isAgentsActive = pathname === '/settings/agents';
   const isAccountActive = pathname === '/settings/account';
 
+  const mobileLinks = [
+    ['/challenges', 'Library', isHomeActive],
+    ['/challenges?tab=mine', 'Mine', isMineActive],
+    ['/challenges/create', 'Create', isCreateActive],
+    ['/history', 'History', isHistoryActive],
+  ] as const;
+
   return (
-    <header className="sticky top-0 z-30 w-full border-b border-zinc-800 bg-zinc-950/90 backdrop-blur-md">
+    <header className="app-navigation sticky top-0 z-30 w-full border-b border-border-subtle bg-canvas">
       <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-4 sm:px-6">
         {/* Brand / Logo */}
         <div className="flex items-center gap-6">
           <Link
             href="/challenges"
-            className="flex items-center gap-2.5 transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-400 rounded-md p-1"
+            className="flex items-center gap-2 transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-primary rounded-md p-1"
             aria-label="KeepCoding home"
           >
             <div className="relative h-7 w-7 overflow-hidden rounded-lg">
@@ -103,51 +114,43 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
               />
             </div>
             <div className="flex flex-col">
-              <span className="text-sm font-semibold tracking-tight text-zinc-100">KeepCoding</span>
+              <span className="text-sm font-semibold tracking-tight text-foreground">KeepCoding</span>
             </div>
           </Link>
 
           {/* Navigation Links */}
-          <nav className="hidden items-center gap-1 sm:flex" aria-label="Main navigation">
+          <nav className="hidden items-center gap-1 lg:flex" aria-label="Main navigation">
             <Link
               href="/challenges"
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              aria-current={isHomeActive ? 'page' : undefined}
+              className={`rounded-md px-3 py-2 text-xs font-medium transition-colors ${
                 isHomeActive
-                  ? 'bg-zinc-800 text-zinc-100'
-                  : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
+                  ? 'bg-selected text-foreground'
+                  : 'text-secondary hover:bg-surface-hover hover:text-foreground'
               }`}
             >
-              Home
+              Library
             </Link>
 
             <Link
               href="/challenges?tab=mine"
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              aria-current={isMineActive ? 'page' : undefined}
+              className={`rounded-md px-3 py-2 text-xs font-medium transition-colors ${
                 isMineActive
-                  ? 'bg-zinc-800 text-zinc-100'
-                  : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
+                  ? 'bg-selected text-foreground'
+                  : 'text-secondary hover:bg-surface-hover hover:text-foreground'
               }`}
             >
-              My Challenges
-            </Link>
-
-            <Link
-              href="/challenges/create"
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                isCreateActive
-                  ? 'bg-zinc-800 text-zinc-100'
-                  : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
-              }`}
-            >
-              Create
+              My challenges
             </Link>
 
             <Link
               href="/history"
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              aria-current={isHistoryActive ? 'page' : undefined}
+              className={`rounded-md px-3 py-2 text-xs font-medium transition-colors ${
                 isHistoryActive
-                  ? 'bg-zinc-800 text-zinc-100'
-                  : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
+                  ? 'bg-selected text-foreground'
+                  : 'text-secondary hover:bg-surface-hover hover:text-foreground'
               }`}
             >
               History
@@ -155,10 +158,11 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
 
             <Link
               href="/settings/agents"
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              aria-current={isAgentsActive ? 'page' : undefined}
+              className={`rounded-md px-3 py-2 text-xs font-medium transition-colors ${
                 isAgentsActive
-                  ? 'bg-zinc-800 text-zinc-100'
-                  : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
+                  ? 'bg-selected text-foreground'
+                  : 'text-secondary hover:bg-surface-hover hover:text-foreground'
               }`}
             >
               AI agents
@@ -168,33 +172,36 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
 
         {/* Right side: User profile & Actions */}
         <div className="flex items-center gap-3">
-          <Link
-            href="/challenges/create"
-            className="hidden items-center gap-1.5 rounded-lg bg-[#88BDA4] px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-[#9cd1b8] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-400 sm:inline-flex"
-          >
-            <Plus size={14} aria-hidden="true" />
-            <span>Create challenge</span>
-          </Link>
+          {pathname !== '/challenges' && (
+            <Link
+              href="/challenges/create"
+              aria-current={isCreateActive ? "page" : undefined}
+              className="hidden items-center gap-1 rounded-lg bg-brand-primary px-3 py-2 text-xs font-semibold text-brand-primary-foreground hover:bg-brand-primary-hover transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-primary lg:inline-flex"
+            >
+              <Plus size={14} aria-hidden="true" />
+              <span>Create challenge</span>
+            </Link>
+          )}
 
           {currentUser ? (
             <div className="flex items-center gap-2">
               <Link
                 href="/settings/account"
-                className={`flex items-center gap-2 rounded-lg border px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-400 ${
+                className={`flex items-center gap-2 rounded-lg border px-2 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-primary ${
                   isAccountActive
-                    ? 'border-zinc-700 bg-zinc-800 text-zinc-100'
-                    : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
+                    ? 'border-control bg-selected text-foreground'
+                    : 'border-border-subtle bg-surface text-foreground hover:border-control hover:text-foreground'
                 }`}
                 title="Account settings"
               >
-                <User size={13} className="text-zinc-500" aria-hidden="true" />
-                <span className="max-w-[120px] truncate font-medium text-zinc-200">{currentUser.name}</span>
+                <User size={13} className="text-secondary" aria-hidden="true" />
+                <span className="max-w-[120px] truncate font-medium text-foreground">{currentUser.name}</span>
               </Link>
               <button
                 type="button"
                 onClick={() => void handleSignOut()}
                 title="Sign out"
-                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-400"
+                className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-surface p-1 text-secondary hover:border-control hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-primary"
                 aria-label="Sign out"
               >
                 <LogOut size={14} aria-hidden="true" />
@@ -204,13 +211,13 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
             <div className="flex items-center gap-2">
               <Link
                 href="/login"
-                className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:border-zinc-700 hover:text-zinc-100"
+                className="inline-flex items-center rounded-lg border border-border-subtle bg-surface px-3 py-2 text-xs font-medium text-foreground hover:border-control hover:text-foreground"
               >
                 Log in
               </Link>
               <Link
                 href="/signup"
-                className="rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-white"
+                className="inline-flex items-center rounded-lg bg-foreground px-3 py-2 text-xs font-semibold text-brand-primary-foreground hover:bg-secondary"
               >
                 Sign up
               </Link>
@@ -219,45 +226,35 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
         </div>
       </div>
 
-      {/* Mobile navigation row */}
-      <div className="flex border-t border-zinc-800/80 px-4 py-2 sm:hidden justify-around text-xs">
-        <Link
-          href="/challenges"
-          className={`px-2 py-1 ${isHomeActive ? 'text-zinc-100 font-semibold' : 'text-zinc-400'}`}
+      <nav aria-label="Practice navigation" className="flex justify-around border-t border-border-subtle text-xs lg:hidden">
+        {mobileLinks.filter(([href]) => pathname !== '/challenges' || href !== '/challenges/create').map(([href, label, active]) => (
+          <Link key={href} href={href} aria-current={active ? 'page' : undefined}
+            className="inline-flex items-center justify-center px-2 text-secondary hover:text-foreground aria-[current=page]:text-foreground aria-[current=page]:underline underline-offset-4">
+            {label}
+          </Link>
+        ))}
+        <details
+          ref={moreRef}
+          className="relative"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.currentTarget.open = false;
+              event.currentTarget.querySelector('summary')?.focus();
+            }
+          }}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+          }}
         >
-          Home
-        </Link>
-        <Link
-          href="/challenges?tab=mine"
-          className={`px-2 py-1 ${isMineActive ? 'text-zinc-100 font-semibold' : 'text-zinc-400'}`}
-        >
-          My Challenges
-        </Link>
-        <Link
-          href="/challenges/create"
-          className={`px-2 py-1 ${isCreateActive ? 'text-zinc-100 font-semibold' : 'text-zinc-400'}`}
-        >
-          Create
-        </Link>
-        <Link
-          href="/history"
-          className={`px-2 py-1 ${isHistoryActive ? 'text-zinc-100 font-semibold' : 'text-zinc-400'}`}
-        >
-          History
-        </Link>
-        <Link
-          href="/settings/agents"
-          className={`px-2 py-1 ${isAgentsActive ? 'text-zinc-100 font-semibold' : 'text-zinc-400'}`}
-        >
-          AI agents
-        </Link>
-        <Link
-          href="/settings/account"
-          className={`px-2 py-1 ${isAccountActive ? 'text-zinc-100 font-semibold' : 'text-zinc-400'}`}
-        >
-          Account
-        </Link>
-      </div>
+          <summary className="flex items-center justify-center px-2 cursor-pointer">
+            {isAgentsActive ? 'AI agents' : isAccountActive ? 'Account' : 'More'}
+          </summary>
+          <div className="absolute right-0 top-full z-10 w-40 rounded-lg border border-control bg-surface-elevated p-1">
+            <Link className="flex items-center px-3 hover:bg-surface-hover" onClick={closeMore} href="/settings/agents" aria-current={isAgentsActive ? 'page' : undefined}>AI agents</Link>
+            <Link className="flex items-center px-3 hover:bg-surface-hover" onClick={closeMore} href="/settings/account" aria-current={isAccountActive ? 'page' : undefined}>Account</Link>
+          </div>
+        </details>
+      </nav>
     </header>
   );
 }
@@ -265,7 +262,7 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
 export default function AppNav(props: AppNavProps) {
   return (
     <Suspense fallback={
-      <header className="sticky top-0 z-30 h-14 w-full border-b border-zinc-800 bg-zinc-950/90" />
+      <header className="sticky top-0 z-30 h-14 w-full border-b border-border-subtle bg-canvas" />
     }>
       <AppNavInner {...props} />
     </Suspense>
