@@ -31,7 +31,7 @@ async function ChallengeDetailsContent({ params }: { params: Promise<{ id: strin
 
 export default function ChallengeDetailsRoute({ params }: { params: Promise<{ id: string }> }) {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-[#090A0F]" />}>
+    <Suspense fallback={<div className="min-h-dvh bg-canvas" />}>
       <ChallengeDetailsContent params={params} />
     </Suspense>
   );
