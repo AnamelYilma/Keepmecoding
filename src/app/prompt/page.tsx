@@ -22,7 +22,7 @@ async function PromptContent() {
 
 export default function PromptRoute() {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-zinc-950" />}>
+    <Suspense fallback={<div className="min-h-dvh bg-canvas" />}>
       <PromptContent />
     </Suspense>
   );
