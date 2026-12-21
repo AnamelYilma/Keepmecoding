@@ -40,46 +40,46 @@ export function ConsolePanel({
   return (
     <section
       aria-label="Test runner and debug console"
-      className="mt-2 rounded-xl bg-[#0e1118] border border-white/12 overflow-hidden shrink-0 shadow-lg"
+      className="mt-2 rounded-xl bg-surface border border-border-subtle overflow-hidden shrink-0 "
     >
       {/* Bar Header */}
-      <div className="flex items-center justify-between gap-2 px-3 py-2 bg-[#090A0F] border-b border-white/10 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-1 px-2 py-1 bg-canvas border-b border-border-subtle text-xs">
         <button
           type="button"
           onClick={onToggleOpen}
           aria-expanded={isOpen}
-          className="inline-flex items-center gap-2 text-zinc-200 hover:text-white font-mono text-[11px] font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] rounded px-1 py-0.5"
+          className="inline-flex items-center gap-2 text-foreground hover:underline font-mono text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary rounded px-1 py-0.5"
         >
-          <Terminal className="w-3.5 h-3.5 text-[#88BDA4]" aria-hidden="true" />
-          <span>Local Check &amp; Console</span>
+          <Terminal className="w-3.5 h-3.5 text-brand-primary" aria-hidden="true" />
+          <span>Console</span>
           {isOpen ? (
-            <ChevronDown className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
+            <ChevronDown className="w-3.5 h-3.5 text-secondary" aria-hidden="true" />
           ) : (
-            <ChevronUp className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
+            <ChevronUp className="w-3.5 h-3.5 text-secondary" aria-hidden="true" />
           )}
         </button>
 
         <div className="flex items-center gap-2">
-          {report && (
-            <div className="flex items-center gap-2 font-mono text-[11px]">
+          {report && !isRunning && (
+            <div className="flex items-center gap-2 font-mono text-xs">
               {report.mode === 'executed' ? (
                 <span
-                  className={`px-2 py-0.5 rounded-full border ${
+                  className={`tabular-nums ${
                     failed > 0
-                      ? 'text-rose-400 border-rose-500/30 bg-[#181016]'
+                      ? 'text-status-fail'
                       : totalRunnable > 0 && passed === totalRunnable
-                      ? 'text-emerald-400 border-emerald-500/30 bg-[#0d1814]'
-                      : 'text-zinc-300 border-white/15 bg-[#11131A]'
+                      ? 'text-status-pass'
+                      : 'text-foreground'
                   }`}
                 >
                   {passed}/{totalRunnable || report.tests.length} passed
                 </span>
               ) : (
-                <span className="px-2 py-0.5 rounded-full border border-amber-500/30 text-amber-400 bg-[#18140d]">
+                <span className="text-status-warn">
                   Static Check
                 </span>
               )}
-              <span className="text-zinc-400 hidden sm:inline">{report.durationMs}ms</span>
+              <span className="text-secondary hidden sm:inline">{report.durationMs}ms</span>
             </div>
           )}
 
@@ -87,9 +87,9 @@ export function ConsolePanel({
             type="button"
             onClick={() => onRunTests()}
             disabled={isRunning}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#171b26] hover:bg-[#1f2534] border border-white/15 text-[11px] font-medium text-zinc-100 transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border-subtle text-xs font-medium text-foreground transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
           >
-            <Play className="w-3 h-3 text-[#88BDA4]" aria-hidden="true" />
+            <Play className="w-3 h-3 text-brand-primary" aria-hidden="true" />
             <span>{isRunning ? 'Running...' : 'Run'}</span>
           </button>
 
@@ -98,7 +98,7 @@ export function ConsolePanel({
               type="button"
               onClick={onToggleOpen}
               aria-label="Close console"
-              className="p-1 rounded text-zinc-400 hover:text-zinc-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+              className="p-1 rounded text-secondary hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
             >
               <X className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
@@ -111,16 +111,16 @@ export function ConsolePanel({
         <div className="p-3 space-y-3 max-h-64 overflow-y-auto text-xs">
           {/* Sub-tabs */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex items-center gap-1 p-0.5 rounded-full bg-[#090A0F] border border-white/10" role="tablist">
+            <div className="inline-flex flex-wrap items-center gap-1 p-0.5 rounded-md bg-canvas border border-border-subtle" role="tablist">
               <button
                 type="button"
                 role="tab"
                 aria-selected={activeTab === 'tests'}
                 onClick={() => setActiveTab('tests')}
-                className={`px-3 py-1 rounded-full text-[11px] font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
+                className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
                   activeTab === 'tests'
-                    ? 'bg-[#88BDA4] text-[#090A0F] font-semibold'
-                    : 'text-zinc-400 hover:text-zinc-200'
+                    ? 'bg-selected text-foreground underline underline-offset-4'
+                    : 'text-secondary hover:text-foreground'
                 }`}
               >
                 Test Results ({report?.tests.length ?? 0})
@@ -130,10 +130,10 @@ export function ConsolePanel({
                 role="tab"
                 aria-selected={activeTab === 'logs'}
                 onClick={() => setActiveTab('logs')}
-                className={`px-3 py-1 rounded-full text-[11px] font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
+                className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
                   activeTab === 'logs'
-                    ? 'bg-[#88BDA4] text-[#090A0F] font-semibold'
-                    : 'text-zinc-400 hover:text-zinc-200'
+                    ? 'bg-selected text-foreground underline underline-offset-4'
+                    : 'text-secondary hover:text-foreground'
                 }`}
               >
                 Logs &amp; Diagnostics ({(report?.logs.length ?? 0) + (report?.diagnostics.length ?? 0)})
@@ -141,14 +141,16 @@ export function ConsolePanel({
             </div>
           </div>
 
-          {!report ? (
-            <p className="text-zinc-400 font-mono text-[11px] py-2">
+          {isRunning ? (
+            <p role="status" className="text-secondary">Running tests…</p>
+          ) : !report ? (
+            <p className="text-secondary font-mono text-xs py-2">
               Click Run to check your code locally and view test outputs or debug logs without calling the AI judge.
             </p>
           ) : activeTab === 'tests' ? (
             <div className="space-y-2">
               {report.diagnostics.filter((d) => d.severity === 'error').length > 0 && (
-                <div className="p-2.5 rounded-lg bg-[#181016] border border-rose-500/30 space-y-1">
+                <div className="p-2 rounded-lg bg-surface border border-border-subtle space-y-1">
                   {report.diagnostics
                     .filter((d) => d.severity === 'error')
                     .map((diag, idx) => (
@@ -156,9 +158,9 @@ export function ConsolePanel({
                         key={idx}
                         type="button"
                         onClick={() => onJumpToLine?.(diag.line)}
-                        className="w-full text-left flex items-start gap-2 text-[11px] font-mono text-rose-300 hover:text-rose-200 cursor-pointer"
+                        className="w-full text-left flex items-start gap-2 text-xs font-mono text-status-fail hover:text-status-fail cursor-pointer"
                       >
-                        <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
+                        <AlertCircle className="w-3.5 h-3.5 text-status-fail shrink-0 mt-0.5" aria-hidden="true" />
                         <span>
                           {diag.file}:{diag.line} - {diag.message}
                         </span>
@@ -170,70 +172,64 @@ export function ConsolePanel({
               {report.tests.map((test) => (
                 <div
                   key={test.index}
-                  className={`p-2.5 rounded-lg border space-y-1.5 ${
-                    test.passed === true
-                      ? 'bg-[#0b1310] border-emerald-500/30'
-                      : test.passed === false
-                      ? 'bg-[#160d11] border-rose-500/30'
-                      : 'bg-[#090A0F] border-white/10'
-                  }`}
+                  className="py-2 border-t border-border-subtle space-y-1"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       {test.passed === true ? (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                        <CheckCircle2 className="w-3.5 h-3.5 text-status-pass shrink-0" aria-hidden="true" />
                       ) : test.passed === false ? (
-                        <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" aria-hidden="true" />
+                        <XCircle className="w-3.5 h-3.5 text-status-fail shrink-0" aria-hidden="true" />
                       ) : (
-                        <AlertCircle className="w-3.5 h-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
+                        <AlertCircle className="w-3.5 h-3.5 text-secondary shrink-0" aria-hidden="true" />
                       )}
-                      <span className="font-sans text-xs font-medium text-zinc-100 truncate">
+                      <span className="font-sans text-xs font-medium text-foreground [overflow-wrap:anywhere]">
                         {test.description}
                       </span>
                     </div>
                     <span
-                      className={`font-mono text-[10px] font-bold px-2 py-0.5 rounded-full border shrink-0 ${
+                      className={`font-mono text-xs font-semibold shrink-0 ${
                         test.passed === true
-                          ? 'text-emerald-400 border-emerald-500/30'
+                          ? 'text-status-pass'
                           : test.passed === false
-                          ? 'text-rose-400 border-rose-500/30'
-                          : 'text-zinc-400 border-zinc-700'
+                          ? 'text-status-fail'
+                          : 'text-secondary'
                       }`}
                     >
-                      {test.passed === true ? 'PASS' : test.passed === false ? 'FAIL' : 'CHECK'}
+                      {test.passed === true ? 'Pass' : test.passed === false ? 'Fail' : 'Check'}
                     </span>
                   </div>
 
                   {test.input && (
-                    <div className="font-mono text-[11px] text-zinc-300">
-                      <span className="text-zinc-400">Input: </span>
+                    <div className="font-mono text-xs text-foreground">
+                      <span className="text-secondary">Input: </span>
                       <span>{test.input}</span>
                     </div>
                   )}
 
-                  <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px]">
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs">
                     {test.expected && (
-                      <div className="text-[#88BDA4]">
-                        <span className="text-zinc-400">Expected: </span>
+                      <div className="text-brand-primary">
+                        <span className="text-secondary">Expected: </span>
                         <span>{test.expected}</span>
                       </div>
                     )}
                     {test.actual !== undefined && (
-                      <div className={test.passed ? 'text-emerald-400' : 'text-rose-400'}>
-                        <span className="text-zinc-400">Actual: </span>
+                      <div className={test.passed ? 'text-status-pass' : 'text-status-fail'}>
+                        <span className="text-secondary">Actual: </span>
                         <span>{test.actual}</span>
                       </div>
                     )}
                   </div>
 
                   {test.error && (
-                    <div className="font-mono text-[11px] text-rose-400">
+                    <div className="font-mono text-xs text-status-fail">
                       Error: {test.error}
                     </div>
                   )}
 
                   {test.logs.length > 0 && (
-                    <div className="pt-1 border-t border-white/5 space-y-0.5 font-mono text-[11px] text-zinc-300">
+                    <div className="pt-1 border-t border-border-subtle space-y-0.5 font-mono text-xs text-foreground">
                       {test.logs.map((entry, lIdx) => (
                         <div key={lIdx}>[log] {entry.text}</div>
                       ))}
@@ -243,7 +239,7 @@ export function ConsolePanel({
               ))}
             </div>
           ) : (
-            <div className="space-y-2 font-mono text-[11px]">
+            <div className="space-y-2 font-mono text-xs">
               {report.diagnostics.map((diag, idx) => (
                 <button
                   key={`diag-${idx}`}
@@ -251,8 +247,8 @@ export function ConsolePanel({
                   onClick={() => onJumpToLine?.(diag.line)}
                   className={`w-full text-left p-2 rounded-lg border flex items-start gap-2 cursor-pointer ${
                     diag.severity === 'error'
-                      ? 'bg-[#160d11] border-rose-500/30 text-rose-300'
-                      : 'bg-[#16130b] border-amber-500/30 text-amber-300'
+                      ? 'bg-surface border-border-subtle text-status-fail'
+                      : 'bg-surface border-border-subtle text-status-warn'
                   }`}
                 >
                   <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
@@ -263,20 +259,20 @@ export function ConsolePanel({
               ))}
 
               {report.logs.length === 0 && report.diagnostics.length === 0 ? (
-                <p className="text-zinc-400 py-2">
+                <p className="text-secondary py-2">
                   No console.log output or warnings. Add console.log(...) in your code or run a quick expression below.
                 </p>
               ) : (
-                <div className="p-2.5 rounded-lg bg-[#090A0F] border border-white/10 space-y-1">
+                <div className="p-2 rounded-lg bg-canvas border border-border-subtle space-y-1">
                   {report.logs.map((entry, idx) => (
                     <div
                       key={idx}
                       className={
                         entry.level === 'error'
-                          ? 'text-rose-400'
+                          ? 'text-status-fail'
                           : entry.level === 'warn'
-                          ? 'text-amber-400'
-                          : 'text-zinc-200'
+                          ? 'text-status-warn'
+                          : 'text-foreground'
                       }
                     >
                       [{entry.level}] {entry.text}
@@ -294,7 +290,7 @@ export function ConsolePanel({
                 e.preventDefault();
                 if (scratchExpr.trim()) onRunTests(scratchExpr.trim());
               }}
-              className="pt-2 border-t border-white/8 space-y-1.5"
+              className="pt-2 border-t border-border-subtle space-y-1"
             >
               <div className="flex items-center gap-2">
                 <input
@@ -303,23 +299,23 @@ export function ConsolePanel({
                   onChange={(e) => setScratchExpr(e.target.value)}
                   aria-label="Quick debug expression"
                   placeholder="Debug expression, e.g. console.log('test'); isTokenExpired(0, 100)"
-                  className="flex-1 rounded-lg bg-[#090A0F] border border-white/12 px-2.5 py-1.5 text-[11px] font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+                  className="flex-1 rounded-lg bg-canvas border border-border-subtle px-2 py-2 text-xs font-mono text-foreground placeholder:text-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
                 />
                 <button
                   type="submit"
                   disabled={isRunning || !scratchExpr.trim()}
-                  className="px-3 py-1.5 rounded-lg bg-[#181d2a] hover:bg-[#22293a] border border-white/12 text-[11px] font-mono text-zinc-200 cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+                  className="px-3 py-2 rounded-lg bg-surface-elevated hover:bg-surface-hover border border-border-subtle text-xs font-mono text-foreground cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
                 >
                   Eval
                 </button>
               </div>
               {report?.scratchResult && (
-                <div className="px-2.5 py-1.5 rounded-lg bg-[#090A0F] border border-white/8 font-mono text-[11px]">
-                  <span className="text-zinc-400">&gt; {report.scratchResult.expression} =&gt; </span>
+                <div className="px-2 py-2 rounded-lg bg-canvas border border-border-subtle font-mono text-xs">
+                  <span className="text-secondary">&gt; {report.scratchResult.expression} =&gt; </span>
                   {report.scratchResult.error ? (
-                    <span className="text-rose-400">{report.scratchResult.error}</span>
+                    <span className="text-status-fail">{report.scratchResult.error}</span>
                   ) : (
-                    <span className="text-emerald-400">{report.scratchResult.output}</span>
+                    <span className="text-status-pass">{report.scratchResult.output}</span>
                   )}
                 </div>
               )}
