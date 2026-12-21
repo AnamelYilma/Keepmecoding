@@ -16,7 +16,7 @@ async function ForgotPasswordContent() {
 
   return (
     <AuthFrame mode="reset">
-      <Suspense fallback={<div className="text-sm text-zinc-400">Loading form...</div>}>
+      <Suspense fallback={<p role="status" className="text-sm text-secondary">Loading the form…</p>}>
         <AuthForm mode="forgot" />
       </Suspense>
     </AuthFrame>
@@ -25,7 +25,7 @@ async function ForgotPasswordContent() {
 
 export default function ForgotPasswordPage() {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-[#090A0F]" />}>
+    <Suspense fallback={<div className="min-h-dvh bg-canvas" role="status" aria-label="Loading" />}>
       <ForgotPasswordContent />
     </Suspense>
   );
