@@ -6,7 +6,6 @@ import {
   ArrowRight,
   ChevronLeft,
   ChevronRight,
-  History as HistoryIcon,
   Trash2,
 } from 'lucide-react';
 import AppNav from '@/components/navigation/AppNav';
@@ -40,7 +39,8 @@ export default function HistoryPage({
     uniqueTracks: [],
   });
   const [languages, setLanguages] = useState<string[]>([]);
-  const [source, setSource] = useState<'account' | 'local'>('account');
+  // null until the first load finishes, so the page never claims a source it has not confirmed.
+  const [source, setSource] = useState<'account' | 'local' | null>(null);
   const [verdict, setVerdict] = useState('');
   const [language, setLanguage] = useState('');
   const [page, setPage] = useState(1);
@@ -51,6 +51,10 @@ export default function HistoryPage({
   const [clearing, setClearing] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState('');
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const hasFilters = Boolean(verdict || language);
+  // A signed-in user only gets browser-saved records when the account request failed.
+  const syncFailed = source === 'local' && Boolean(initialUser);
 
   const loadHistory = useCallback(async () => {
     const res = await fetchAccountHistory({
@@ -90,7 +94,26 @@ export default function HistoryPage({
     return () => {
       active = false;
     };
-  }, [page, verdict, language, initialUser?.id]);
+  }, [page, verdict, language, initialUser?.id, reloadNonce]);
+
+  function changeFilter(update: () => void) {
+    setLoading(true);
+    setPage(1);
+    update();
+  }
+
+  function clearFilters() {
+    changeFilter(() => {
+      setVerdict('');
+      setLanguage('');
+    });
+  }
+
+  function retrySync() {
+    setLoading(true);
+    setStatusMessage('');
+    setReloadNonce((n) => n + 1);
+  }
 
   const languageOptions = useMemo<SelectOption[]>(
     () => [{ value: '', label: 'All languages' }, ...languages.map((l) => ({ value: l, label: l }))],
@@ -122,31 +145,28 @@ export default function HistoryPage({
   }
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans">
+    <div className="min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
       <AppNav user={initialUser} />
 
       <main className="flex-1">
         <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
-          <header className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800 pb-6">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-[#88BDA4]">
-                <HistoryIcon size={18} aria-hidden="true" />
-              </div>
-              <div>
-                <h1 className="text-2xl font-semibold tracking-tight">Practice History</h1>
-                <p className="mt-0.5 text-xs text-zinc-400">
+          <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border-subtle pb-6">
+            <div>
+              <h1 className="text-2xl font-semibold tracking-tight">Practice history</h1>
+              {source && !syncFailed && (
+                <p className="mt-1 text-sm text-foreground">
                   {source === 'account'
-                    ? 'Synced to your KeepCoding account.'
-                    : 'Showing local browser history (sign in to sync across devices).'}
+                    ? 'Saved to your account.'
+                    : 'Saved in this browser only. Sign in to keep it across devices.'}
                 </p>
-              </div>
+              )}
             </div>
 
             {stats.total > 0 && (
               <button
                 type="button"
                 onClick={() => setClearOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-zinc-900 px-3 py-2 text-xs font-medium text-rose-400 hover:bg-zinc-800 cursor-pointer"
+                className="inline-flex min-h-11 md:min-h-9 items-center gap-1 rounded-lg border border-border-subtle bg-surface px-3 text-sm font-medium text-status-fail hover:bg-surface-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
               >
                 <Trash2 size={13} aria-hidden="true" />
                 <span>Clear history</span>
@@ -154,51 +174,53 @@ export default function HistoryPage({
             )}
           </header>
 
-          {/* Summary Stats */}
-          <section className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-3" aria-label="Practice summary">
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-4">
-              <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">Total sessions</span>
-              <p className="mt-1 text-2xl font-semibold font-mono text-zinc-100">{stats.total}</p>
-            </div>
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-4">
-              <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">Pass rate</span>
-              <p className="mt-1 text-2xl font-semibold font-mono text-emerald-400">{stats.passRate}%</p>
-            </div>
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-4">
-              <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">Tracks practiced</span>
-              <p className="mt-1 text-2xl font-semibold font-mono text-zinc-100">
-                {stats.uniqueTracks.length} / 10
+          {syncFailed && !loading && (
+            <div role="alert" className="mt-6 flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-sm text-foreground">
+                Could not load your account history. Showing only what this browser saved.
               </p>
+              <button
+                type="button"
+                onClick={retrySync}
+                className="inline-flex min-h-11 md:min-h-9 shrink-0 items-center justify-center rounded-lg border border-control bg-canvas px-3 text-sm font-medium text-foreground hover:bg-selected cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
+              >
+                Try again
+              </button>
             </div>
-          </section>
+          )}
 
-          {/* Filters */}
-          <section className="mt-5 grid gap-3 sm:grid-cols-2 rounded-xl border border-zinc-800 bg-zinc-900 p-4">
-            <CustomSelect
-              value={verdict}
-              onChange={(val) => {
-                setPage(1);
-                setVerdict(val);
-              }}
-              options={VERDICT_OPTIONS}
-              aria-label="Filter by verdict"
-            />
-            <CustomSelect
-              value={language}
-              onChange={(val) => {
-                setPage(1);
-                setLanguage(val);
-              }}
-              options={languageOptions}
-              aria-label="Filter by language"
-            />
-          </section>
+          {stats.total > 0 && (
+            <>
+              <p className="mt-6 text-sm text-foreground" aria-label="Practice summary">
+                <span className="font-mono text-foreground">{stats.total}</span> {stats.total === 1 ? 'session' : 'sessions'}
+                <span className="mx-2 text-secondary" aria-hidden="true">·</span>
+                <span className="font-mono text-foreground">{stats.passRate}%</span> passed
+                <span className="mx-2 text-secondary" aria-hidden="true">·</span>
+                <span className="font-mono text-foreground">{stats.uniqueTracks.length}</span> of 10 tracks practiced
+              </p>
+
+              <section className="mt-4 grid gap-3 sm:grid-cols-2" aria-label="Filter history">
+                <CustomSelect
+                  value={verdict}
+                  onChange={(val) => changeFilter(() => setVerdict(val))}
+                  options={VERDICT_OPTIONS}
+                  aria-label="Filter by verdict"
+                />
+                <CustomSelect
+                  value={language}
+                  onChange={(val) => changeFilter(() => setLanguage(val))}
+                  options={languageOptions}
+                  aria-label="Filter by language"
+                />
+              </section>
+            </>
+          )}
 
           {statusMessage && (
             <p
               role="status"
               aria-live="polite"
-              className="mt-4 rounded-lg border border-emerald-500/30 bg-zinc-900 px-4 py-2.5 text-xs text-emerald-400"
+              className="mt-4 rounded-lg border border-border-subtle bg-surface px-4 py-2 text-xs text-status-pass"
             >
               {statusMessage}
             </p>
@@ -206,25 +228,35 @@ export default function HistoryPage({
 
           {/* Records */}
           {loading ? (
-            <p className="py-12 text-center text-sm text-zinc-400">Loading history...</p>
+            <p role="status" className="py-12 text-center text-sm text-foreground">Loading history…</p>
+          ) : records.length === 0 && hasFilters ? (
+            <div className="mt-6 rounded-xl border border-border-subtle bg-surface p-8 text-center">
+              <h2 className="font-medium text-foreground">No sessions match these filters</h2>
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="mt-4 inline-flex min-h-11 md:min-h-9 items-center rounded-lg border border-control bg-canvas px-4 text-sm font-medium text-foreground hover:bg-selected cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
+              >
+                Clear filters
+              </button>
+            </div>
           ) : records.length === 0 ? (
-            <div className="mt-6 rounded-xl border border-zinc-800 bg-zinc-900 p-8 text-center">
-              <HistoryIcon className="mx-auto text-zinc-500" size={24} aria-hidden="true" />
-              <h2 className="mt-3 font-medium text-zinc-200">No practice history yet</h2>
-              <p className="mt-1 text-sm text-zinc-400">
-                Complete a challenge in the Studio workspace to record your progress.
+            <div className="mt-6 rounded-xl border border-border-subtle bg-surface p-8 text-center">
+              <h2 className="font-medium text-foreground">No practice history yet</h2>
+              <p className="mt-1 text-sm text-foreground">
+                Submit a solution in the editor and the result is listed here.
               </p>
               <Link
                 href="/challenges"
-                className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[#88BDA4] px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-[#9cd1b8]"
+                className="mt-4 inline-flex min-h-11 md:min-h-9 items-center gap-1 rounded-lg bg-brand-primary px-4 text-sm font-semibold text-brand-primary-foreground hover:bg-brand-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
               >
                 <span>Browse challenges</span>
-                <ArrowRight size={13} aria-hidden="true" />
+                <ArrowRight size={14} aria-hidden="true" />
               </Link>
             </div>
           ) : (
             <>
-              <ul className="mt-5 space-y-2.5">
+              <ul className="mt-5 space-y-2">
                 {records.map((record) => {
                   const isPass = record.verdict === 'PASS';
                   const isPartial = record.verdict === 'PARTIAL';
@@ -237,29 +269,29 @@ export default function HistoryPage({
                   return (
                     <li
                       key={record.id}
-                      className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-zinc-800 bg-zinc-900 p-4"
+                      className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-border-subtle bg-surface p-4"
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2 text-xs">
                           <span
-                            className={`text-[10px] font-mono px-2 py-0.5 rounded border font-semibold ${
+                            className={`text-xs font-mono px-2 py-0.5 rounded border font-semibold ${
                               isPass
-                                ? 'bg-zinc-950 border-emerald-500/30 text-emerald-400'
+                                ? 'bg-canvas border-border-subtle text-status-pass'
                                 : isPartial
-                                ? 'bg-zinc-950 border-amber-500/30 text-amber-400'
-                                : 'bg-zinc-950 border-rose-500/30 text-rose-400'
+                                ? 'bg-canvas border-border-subtle text-status-warn'
+                                : 'bg-canvas border-border-subtle text-status-fail'
                             }`}
                           >
                             {record.verdict}
                           </span>
-                          <span className="font-mono text-zinc-400">
+                          <span className="font-mono text-secondary">
                             Track {record.track} · Level {record.level}
                           </span>
-                          <span className="font-mono text-zinc-500">{record.language}</span>
-                          <span className="font-mono text-zinc-500">{record.type}</span>
+                          <span className="font-mono text-secondary">{record.language}</span>
+                          <span className="font-mono text-secondary">{record.type}</span>
                         </div>
-                        <p className="text-sm font-medium text-zinc-100 truncate">{record.taskTitle}</p>
-                        <p className="text-[11px] font-mono text-zinc-500">
+                        <p className="text-sm font-medium text-foreground truncate">{record.taskTitle}</p>
+                        <p className="text-xs font-mono text-secondary">
                           {new Date(record.timestamp).toLocaleString()}
                         </p>
                       </div>
@@ -268,7 +300,7 @@ export default function HistoryPage({
                         {challengeHref && (
                           <Link
                             href={challengeHref}
-                            className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+                            className="inline-flex min-h-11 md:min-h-8 items-center gap-1 rounded-lg border border-control bg-canvas px-3 text-xs font-medium text-foreground hover:bg-selected focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
                           >
                             <span>Open</span>
                             <ArrowRight size={12} aria-hidden="true" />
@@ -279,7 +311,7 @@ export default function HistoryPage({
                             type="button"
                             onClick={() => void handleDeleteOne(record.id)}
                             disabled={deletingId === record.id}
-                            className="rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 text-zinc-400 hover:border-rose-500/30 hover:text-rose-400 disabled:opacity-50 cursor-pointer"
+                            className="inline-flex min-h-11 min-w-11 md:min-h-8 md:min-w-8 items-center justify-center rounded-lg border border-border-subtle bg-canvas text-foreground hover:border-border-subtle hover:text-status-fail disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
                             title="Delete history entry"
                             aria-label="Delete history entry"
                           >
@@ -295,27 +327,27 @@ export default function HistoryPage({
               {totalPages > 1 && (
                 <nav
                   aria-label="History pagination"
-                  className="mt-5 flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-3 text-xs text-zinc-400"
+                  className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-subtle bg-surface px-4 py-3 text-xs text-foreground"
                 >
                   <span className="font-mono">{totalCount} total sessions</span>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
                       disabled={page <= 1}
-                      onClick={() => setPage((p) => Math.max(1, p - 1))}
-                      className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 cursor-pointer"
+                      onClick={() => { setLoading(true); setPage((p) => Math.max(1, p - 1)); }}
+                      className="inline-flex min-h-11 md:min-h-8 items-center gap-1 rounded-lg border border-control bg-canvas px-3 text-foreground hover:bg-selected disabled:opacity-40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
                     >
                       <ChevronLeft size={14} aria-hidden="true" />
                       <span>Previous</span>
                     </button>
-                    <span className="font-mono text-zinc-300">
+                    <span className="font-mono text-foreground">
                       Page {page} of {totalPages}
                     </span>
                     <button
                       type="button"
                       disabled={page >= totalPages}
-                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                      className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 cursor-pointer"
+                      onClick={() => { setLoading(true); setPage((p) => Math.min(totalPages, p + 1)); }}
+                      className="inline-flex min-h-11 md:min-h-8 items-center gap-1 rounded-lg border border-control bg-canvas px-3 text-foreground hover:bg-selected disabled:opacity-40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
                     >
                       <span>Next</span>
                       <ChevronRight size={14} aria-hidden="true" />
