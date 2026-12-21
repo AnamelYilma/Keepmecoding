@@ -101,6 +101,61 @@ export function sanitizePostgrestSearch(query: string): string {
     .slice(0, 100);
 }
 
+const SUMMARY_MAX_LENGTH = 220;
+
+/** Removes list markers and collapses whitespace in one summary candidate. */
+function cleanSummaryText(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim())
+    .filter(Boolean)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Shortens text to the length limit on a word boundary. */
+function limitLength(text: string): string {
+  if (text.length <= SUMMARY_MAX_LENGTH) return text;
+  const cut = text.slice(0, SUMMARY_MAX_LENGTH);
+  const lastSpace = cut.lastIndexOf(' ');
+  return `${(lastSpace > 0 ? cut.slice(0, lastSpace) : cut).replace(/[,;:]$/, '')}…`;
+}
+
+/** Keeps the first sentence of a GOAL block, then applies the length limit. */
+function firstSentence(text: string): string {
+  const match = text.match(/^.+?[.!?](?=\s|$)/);
+  return limitLength(match ? match[0] : text);
+}
+
+/**
+ * Builds the library summary for a built-in challenge.
+ * Uses the authored metadata summary when present, otherwise the first sentence of the GOAL block.
+ * Returns an empty string when neither exists, so the UI can omit the line instead of showing a label.
+ */
+export function extractBuiltInSummary(task: string, authoredSummary?: string): string {
+  const authored = cleanSummaryText(authoredSummary ?? '');
+  if (authored) return limitLength(authored);
+
+  const lines = task.split('\n');
+  const goalIndex = lines.findIndex((line) => /^\s*GOAL\s*:/i.test(line));
+  if (goalIndex === -1) return '';
+
+  const inline = lines[goalIndex].replace(/^\s*GOAL\s*:/i, '');
+  const body: string[] = [inline];
+  for (let i = goalIndex + 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    // Next section heading such as "CURRENT VS EXPECTED BEHAVIOR:" ends the GOAL block.
+    if (/^\s*[A-Z][A-Z0-9 /&()-]*:\s*$/.test(line) || /^\s*[A-Z][A-Z0-9 /&()-]{2,}:\s/.test(line)) break;
+    // A blank line after content also ends it.
+    if (!line.trim() && body.some((b) => b.trim())) break;
+    body.push(line);
+  }
+
+  const goal = cleanSummaryText(body.join('\n'));
+  return goal ? firstSentence(goal) : '';
+}
+
 let cachedBuiltIns: BuiltInCatalogItem[] | null = null;
 
 /** Returns cached metadata for all 60 built-in curriculum challenges. */
@@ -114,9 +169,7 @@ export function getBuiltInCatalogItems(): BuiltInCatalogItem[] {
       {
         id: `builtin:${sample.id}`,
         title: sample.label.replace(/^Track \d+ \(Level \d+\) - /, ''),
-        summary:
-          parsed.task.split('\n').filter(Boolean)[0]?.slice(0, 220) ||
-          'Built-in KeepCoding challenge.',
+        summary: extractBuiltInSummary(parsed.task, parsed.metadata.summary),
         topic: `Track ${sample.track}`,
         language: sample.language,
         level: sample.level,
