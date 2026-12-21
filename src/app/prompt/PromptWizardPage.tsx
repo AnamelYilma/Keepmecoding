@@ -1,26 +1,28 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
-import {
-  BookOpen,
-  History,
-  Layers,
-  Terminal,
-  ArrowRight,
-  Copy,
-  Check,
-  CheckCircle2,
-  ExternalLink,
-} from 'lucide-react';
+import { ArrowLeft, ArrowRight, BookOpen, History } from 'lucide-react';
 import { MasterPromptCard } from '@/components/home/MasterPromptCard';
 import { PasteChallengeBox } from '@/components/home/PasteChallengeBox';
 import { HistoryDrawer } from '@/components/home/HistoryDrawer';
 import { HowItWorksModal } from '@/components/home/HowItWorksModal';
 import { getHistory } from '@/lib/storage/history';
 import { Challenge } from '@/lib/types/challenge';
+
+// Studio opens only with a challenge in this tab's session; without one it sends people to the library.
+function readHasStudioSession(): boolean {
+  try {
+    return Boolean(
+      sessionStorage.getItem('active_workspace_challenge') || sessionStorage.getItem('pending_challenge')
+    );
+  } catch {
+    return false;
+  }
+}
+const noopSubscribe = () => () => {};
 
 export function PromptWizardPage() {
   const router = useRouter();
@@ -31,6 +33,7 @@ export function PromptWizardPage() {
     type: 'Fix Bug',
     language: 'TypeScript',
   });
+  const hasStudioSession = useSyncExternalStore(noopSubscribe, readHasStudioSession, () => false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isHowItWorksOpen, setIsHowItWorksOpen] = useState(false);
   const [historyCount, setHistoryCount] = useState<number>(() => {
@@ -51,19 +54,17 @@ export function PromptWizardPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#090A0F] text-zinc-100 relative selection:bg-[#88BDA4]/20 selection:text-[#88BDA4]">
-      {/* Ambient background mint glow */}
-      <div className="ambient-glow ambient-glow-mint top-[-120px] left-1/2 -translate-x-1/2 w-[720px] h-[340px] opacity-20 pointer-events-none" />
+    <div className="min-h-dvh bg-canvas text-foreground relative selection:bg-selected selection:text-brand-primary">
 
       {/* Header */}
-      <header className="border-b border-white/8 bg-[#090A0F]/85 backdrop-blur-md sticky top-0 z-40">
+      <header className="border-b border-border-subtle bg-canvas/90 sticky top-0 z-40">
         <div className="mx-auto flex h-16 max-w-5xl items-center justify-between px-4 sm:px-6">
           <Link
             href="/prompt"
-            className="group flex items-center gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] rounded-lg"
+            className="group flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary rounded-lg"
             aria-label="KeepCoding Prompt Wizard home"
           >
-            <div className="relative w-8 h-8 rounded-lg overflow-hidden flex items-center justify-center group-hover:scale-105 transition-transform shrink-0">
+            <div className="relative w-8 h-8 rounded-lg overflow-hidden flex items-center justify-center shrink-0">
               <Image
                 src="/logo2nd.png"
                 alt="KeepCoding logo"
@@ -74,46 +75,45 @@ export function PromptWizardPage() {
               />
             </div>
             <div className="flex flex-col justify-center">
-              <span className="text-sm sm:text-base font-bold text-[#F4F4F5] tracking-tight leading-none group-hover:text-white transition-colors">
+              <span className="text-sm sm:text-base font-semibold text-foreground tracking-tight leading-none group-hover:text-foreground transition-colors">
                 KeepCoding
-              </span>
-              <span className="text-[9px] font-mono tracking-widest text-[#88BDA4] mt-1 leading-none">
-                ZERO-AI GYM
               </span>
             </div>
           </Link>
 
-          <nav className="flex items-center gap-2 text-xs" aria-label="Prompt navigation">
+          <nav className="flex items-center gap-1 text-xs sm:gap-2" aria-label="Prompt navigation">
             <Link
               href="/"
-              className="hidden sm:inline-flex rounded-full px-3.5 py-1.5 text-zinc-400 border border-transparent hover:border-white/10 hover:bg-white/5 hover:text-zinc-100 transition-all font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+              className="hidden sm:inline-flex rounded-lg px-4 py-2 text-secondary border border-transparent hover:border-border-subtle hover:bg-surface-elevated hover:text-foreground font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
             >
               Home
             </Link>
             <Link
-              href="/studio"
-              className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-zinc-300 border border-white/10 bg-[#11131A] hover:border-white/20 hover:bg-[#171a24] hover:text-white transition-all font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+              href={hasStudioSession ? '/studio' : '/challenges'}
+              className="inline-flex min-h-11 items-center gap-1 rounded-lg px-3 sm:px-4 text-foreground border border-border-subtle bg-surface hover:border-border-subtle hover:bg-surface hover:text-foreground font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary sm:min-h-9"
             >
-              <span>Direct Studio</span>
-              <ArrowRight className="h-3 w-3 text-zinc-400" aria-hidden="true" />
+              <span className="whitespace-nowrap">{hasStudioSession ? 'Resume Studio' : 'Choose a drill'}</span>
+              <ArrowRight className="h-3 w-3 text-secondary" aria-hidden="true" />
             </Link>
             <button
               type="button"
               onClick={() => setIsHowItWorksOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-zinc-400 border border-transparent hover:border-white/10 hover:bg-white/5 hover:text-zinc-100 transition-all font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+              aria-label="Guide"
+              className="inline-flex min-h-11 min-w-11 justify-center items-center gap-1 rounded-lg px-3 text-foreground border border-transparent hover:border-border-subtle hover:bg-surface-elevated hover:text-foreground font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary sm:min-h-9"
             >
-              <BookOpen className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
-              <span>Guide</span>
+              <BookOpen className="h-3.5 w-3.5 text-secondary" aria-hidden="true" />
+              <span className="hidden sm:inline">Guide</span>
             </button>
             <button
               type="button"
               onClick={() => setIsHistoryOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#11131A] px-3.5 py-1.5 text-zinc-300 hover:border-white/20 hover:bg-[#171a24] hover:text-zinc-100 transition-all font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+              aria-label={historyCount > 0 ? `History, ${historyCount} saved` : 'History'}
+              className="inline-flex min-h-11 min-w-11 justify-center items-center gap-1 rounded-lg border border-border-subtle bg-surface px-3 text-foreground hover:border-border-subtle sm:min-h-9 hover:bg-surface hover:text-foreground font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
             >
-              <History className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+              <History className="h-3.5 w-3.5 text-secondary" aria-hidden="true" />
               <span className="hidden sm:inline">History</span>
               {historyCount > 0 && (
-                <span className="ml-1 rounded-full bg-[#88BDA4]/15 px-1.5 py-0.2 font-mono text-[10px] text-[#88BDA4] border border-[#88BDA4]/20">
+                <span className="ml-1 rounded-lg bg-selected px-1 py-0.2 font-mono text-xs text-brand-primary border border-brand-primary">
                   {historyCount}
                 </span>
               )}
@@ -123,83 +123,83 @@ export function PromptWizardPage() {
       </header>
 
       {/* Main Container */}
-      <main className="mx-auto flex w-full max-w-4xl flex-col space-y-8 px-4 py-10 sm:px-6 relative z-10">
+      <main className="mx-auto flex w-full max-w-4xl flex-col space-y-6 px-4 py-6 sm:space-y-8 sm:px-6 sm:py-10 relative z-10">
         {/* Intro */}
-        <div className="text-center space-y-3">
-          <div className="inline-flex items-center gap-1.5 rounded-full border border-[#88BDA4]/25 bg-[#88BDA4]/10 px-3 py-1 font-mono text-[11px] font-medium uppercase tracking-[0.18em] text-[#88BDA4]">
-            Prompting &amp; Onboarding Loop
-          </div>
-          <h1 className="text-3xl font-semibold tracking-tight text-zinc-100 sm:text-4xl">
-            Generate your challenge prompt.
+        <div className="space-y-2 sm:text-center">
+          <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-4xl">
+            Generate your challenge prompt
           </h1>
-          <p className="mx-auto max-w-xl text-sm leading-relaxed text-zinc-400">
-            Follow the 3-step loop: configure and copy the master prompt, pass it to your favorite LLM, then paste the challenge back to enter your coding workspace.
+          <p className="mx-auto max-w-xl text-sm leading-relaxed text-foreground">
+            Copy a prompt, send it to any AI chat, then paste the reply here to open it in the editor.
           </p>
         </div>
 
         {/* 3-Step Wizard Navigation Indicator */}
-        <div className="grid grid-cols-3 gap-2 sm:gap-3 bg-[#11131A] border border-white/10 p-1.5 rounded-2xl shadow-xl">
+        <div className="grid grid-cols-3 gap-2 sm:gap-3 bg-surface border border-border-subtle p-1 rounded-2xl ">
           {/* Step 1 */}
           <button
             type="button"
             onClick={() => setActiveStep(1)}
-            className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
+            aria-current={activeStep === 1 ? 'step' : undefined}
+            className={`flex min-h-11 items-center justify-center gap-2 px-2 py-2 rounded-xl text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
               activeStep === 1
-                ? 'bg-[#88BDA4] text-[#090A0F] shadow-sm'
-                : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
+                ? 'bg-brand-primary text-brand-primary-foreground '
+                : 'text-secondary hover:text-foreground hover:bg-surface-elevated'
             }`}
           >
             <span
-              className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-bold ${
-                activeStep === 1 ? 'bg-[#090A0F] text-[#88BDA4]' : 'bg-white/10 text-zinc-300'
+              className={`w-5 h-5 rounded-lg flex items-center justify-center text-xs font-semibold ${
+                activeStep === 1 ? 'bg-canvas text-brand-primary' : 'bg-surface-elevated text-foreground'
               }`}
             >
               1
             </span>
             <span className="hidden sm:inline">Configure Prompt</span>
-            <span className="sm:hidden">1. Prompt</span>
+            <span className="sm:hidden">Prompt</span>
           </button>
 
           {/* Step 2 */}
           <button
             type="button"
             onClick={() => setActiveStep(2)}
-            className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
+            aria-current={activeStep === 2 ? 'step' : undefined}
+            className={`flex min-h-11 items-center justify-center gap-2 px-2 py-2 rounded-xl text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
               activeStep === 2
-                ? 'bg-[#88BDA4] text-[#090A0F] shadow-sm'
-                : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
+                ? 'bg-brand-primary text-brand-primary-foreground '
+                : 'text-secondary hover:text-foreground hover:bg-surface-elevated'
             }`}
           >
             <span
-              className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-bold ${
-                activeStep === 2 ? 'bg-[#090A0F] text-[#88BDA4]' : 'bg-white/10 text-zinc-300'
+              className={`w-5 h-5 rounded-lg flex items-center justify-center text-xs font-semibold ${
+                activeStep === 2 ? 'bg-canvas text-brand-primary' : 'bg-surface-elevated text-foreground'
               }`}
             >
               2
             </span>
-            <span className="hidden sm:inline">Copy to External AI</span>
-            <span className="sm:hidden">2. AI Copy</span>
+            <span className="hidden sm:inline">Send to your AI</span>
+            <span className="sm:hidden">Send</span>
           </button>
 
           {/* Step 3 */}
           <button
             type="button"
             onClick={() => setActiveStep(3)}
-            className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
+            aria-current={activeStep === 3 ? 'step' : undefined}
+            className={`flex min-h-11 items-center justify-center gap-2 px-2 py-2 rounded-xl text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
               activeStep === 3
-                ? 'bg-[#88BDA4] text-[#090A0F] shadow-sm'
-                : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
+                ? 'bg-brand-primary text-brand-primary-foreground '
+                : 'text-secondary hover:text-foreground hover:bg-surface-elevated'
             }`}
           >
             <span
-              className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-bold ${
-                activeStep === 3 ? 'bg-[#090A0F] text-[#88BDA4]' : 'bg-white/10 text-zinc-300'
+              className={`w-5 h-5 rounded-lg flex items-center justify-center text-xs font-semibold ${
+                activeStep === 3 ? 'bg-canvas text-brand-primary' : 'bg-surface-elevated text-foreground'
               }`}
             >
               3
             </span>
-            <span className="hidden sm:inline">Paste &amp; Start Workspace</span>
-            <span className="sm:hidden">3. Paste</span>
+            <span className="hidden sm:inline">Paste and practice</span>
+            <span className="sm:hidden">Paste</span>
           </button>
         </div>
 
@@ -212,83 +212,56 @@ export function PromptWizardPage() {
               selectedType={promptOptions.type}
               selectedLanguage={promptOptions.language}
               onOptionsChange={setPromptOptions}
-              onGoToWorkspace={() => setActiveStep(2)}
-              nextStepLabel="Next: External AI Guidance"
             />
             <div className="flex justify-end">
               <button
                 type="button"
                 onClick={() => setActiveStep(2)}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#11131A] hover:bg-[#171a24] text-zinc-200 hover:text-white border border-white/10 text-xs font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+                className="inline-flex min-h-11 items-center gap-2 px-5 rounded-lg bg-surface hover:bg-surface text-foreground border border-border-subtle hover:border-border-subtle text-sm font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
               >
-                <span>Continue to Step 2 (External AI Guidance)</span>
-                <ArrowRight className="w-4 h-4 text-[#88BDA4]" aria-hidden="true" />
+                <span>Next: send it to your AI</span>
+                <ArrowRight className="w-4 h-4 text-brand-primary" aria-hidden="true" />
               </button>
             </div>
           </div>
         )}
 
         {activeStep === 2 && (
-          <div className="bg-[#11131A]/90 backdrop-blur-md border border-white/8 rounded-2xl p-6 sm:p-8 space-y-6 shadow-xl">
-            <div className="space-y-2 border-b border-white/8 pb-5">
-              <div className="inline-flex items-center gap-2 text-xs font-mono text-[#88BDA4] bg-[#88BDA4]/10 border border-[#88BDA4]/25 px-2.5 py-0.5 rounded-full">
-                Step 2 Guidance
-              </div>
-              <h2 className="text-xl font-bold tracking-tight text-zinc-100">
-                Send prompt to your external AI model
-              </h2>
-              <p className="text-xs text-zinc-400 leading-relaxed">
-                KeepCoding is BYOM (Bring Your Own Model). You can use any leading conversational AI tool:
+          <div className="bg-surface border border-border-subtle rounded-2xl p-5 sm:p-8 space-y-5">
+            <div className="space-y-1">
+              <h2 className="text-xl font-semibold tracking-tight text-foreground">Send the prompt to your AI</h2>
+              <p className="text-sm text-foreground leading-relaxed">
+                Use any AI chat you already have. KeepCoding does not send the prompt for you.
               </p>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="p-4 rounded-xl bg-[#090A0F] border border-white/8 space-y-2">
-                <div className="font-semibold text-xs text-zinc-200">Claude (Anthropic)</div>
-                <div className="text-[11px] text-zinc-400 leading-relaxed">
-                  Excellent at strict schema compliance and realistic edge case bugs.
-                </div>
-              </div>
-              <div className="p-4 rounded-xl bg-[#090A0F] border border-white/8 space-y-2">
-                <div className="font-semibold text-xs text-zinc-200">ChatGPT (OpenAI)</div>
-                <div className="text-[11px] text-zinc-400 leading-relaxed">
-                  Great algorithmic challenge variations and clear test assertions.
-                </div>
-              </div>
-              <div className="p-4 rounded-xl bg-[#090A0F] border border-white/8 space-y-2">
-                <div className="font-semibold text-xs text-zinc-200">Gemini (Google)</div>
-                <div className="text-[11px] text-zinc-400 leading-relaxed">
-                  Fast response times and high adherence to multi-file templates.
-                </div>
-              </div>
-            </div>
+            <ol className="list-decimal space-y-3 pl-5 text-sm leading-relaxed text-foreground marker:text-secondary">
+              <li>Open a new chat in your AI tool.</li>
+              <li>Paste the prompt you copied and send it.</li>
+              <li>
+                Copy the whole reply, including the{' '}
+                <code className="font-mono text-brand-primary">---METADATA---</code>,{' '}
+                <code className="font-mono text-brand-primary">---TASK---</code> and file blocks.
+              </li>
+            </ol>
 
-            <div className="p-4 rounded-xl bg-[#090A0F] border border-[#88BDA4]/25 space-y-2 text-xs text-zinc-300">
-              <div className="font-medium text-[#88BDA4] flex items-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 text-[#88BDA4]" aria-hidden="true" />
-                <span>What to do with the response:</span>
-              </div>
-              <p className="text-zinc-400 text-xs leading-relaxed">
-                Copy the entire AI reply (including the <code className="text-[#88BDA4] font-mono">---METADATA---</code>, <code className="text-[#88BDA4] font-mono">---TASK---</code>, and file blocks), then proceed to Step 3 to paste it into the editor.
-              </p>
-            </div>
-
-            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-3 border-t border-white/8">
+            <div className="flex flex-col-reverse gap-3 border-t border-border-subtle pt-4 sm:flex-row sm:items-center sm:justify-between">
               <button
                 type="button"
                 onClick={() => setActiveStep(1)}
-                className="text-xs text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] rounded px-2 py-1"
+                className="inline-flex min-h-11 items-center justify-center gap-1 rounded-lg px-4 text-sm text-foreground hover:text-foreground hover:bg-surface-elevated transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
               >
-                Back to Prompt Configuration
+                <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+                Back to the prompt
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveStep(3)}
-                className="inline-flex items-center gap-2 px-6 py-2.5 rounded-full bg-[#88BDA4] hover:bg-[#9cd1b8] text-[#090A0F] font-semibold text-xs transition-all shadow-md shadow-[#88BDA4]/20 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+                className="inline-flex min-h-11 items-center justify-center gap-2 px-6 rounded-lg bg-brand-primary hover:bg-brand-primary-hover text-brand-primary-foreground font-semibold text-sm transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
               >
-                <span>Proceed to Step 3 (Paste &amp; Open Workspace)</span>
-                <ArrowRight className="w-4 h-4 text-[#090A0F]" aria-hidden="true" />
+                <span>Next: paste the reply</span>
+                <ArrowRight className="w-4 h-4 text-brand-primary-foreground" aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -298,7 +271,7 @@ export function PromptWizardPage() {
         <div className="space-y-4" hidden={activeStep !== 3}>
           <PasteChallengeBox
             onStartChallenge={handleStartChallenge}
-            onGoToPrompt={() => setActiveStep(1)}
+            onGoToPrompt={() => setActiveStep(2)}
           />
         </div>
       </main>
