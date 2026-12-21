@@ -71,7 +71,7 @@ type AuthorAttempt = {
 };
 
 const inputClass =
-  'w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus-visible:ring-1 focus-visible:ring-zinc-400';
+  'w-full rounded-lg border border-control bg-canvas px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-1 focus-visible:ring-brand-primary';
 
 export default function ChallengeLibraryPage({
   initialUser = null,
@@ -105,7 +105,7 @@ export default function ChallengeLibraryPage({
   const [totalCount, setTotalCount] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [tabCounts, setTabCounts] = useState({ library: 60, shared: 0, mine: 0 });
+  const [tabCounts, setTabCounts] = useState<{ library: number; shared: number; mine: number } | null>(null);
   const [facets, setFacets] = useState<{ topics: string[]; languages: string[]; types: string[] }>({
     topics: [],
     languages: [],
@@ -223,7 +223,7 @@ export default function ChallengeLibraryPage({
         setTotalPages(Math.max(1, Number(body.totalPages ?? 1)));
         setPageSize(Number(body.pageSize ?? 20));
         if (body.tabCounts) {
-          setTabCounts(body.tabCounts as { library: number; shared: number; mine: number });
+          setTabCounts(body.tabCounts as NonNullable<typeof tabCounts>);
         }
         if (body.facets) {
           setFacets(body.facets as { topics: string[]; languages: string[]; types: string[] });
@@ -306,6 +306,12 @@ export default function ChallengeLibraryPage({
   const hasActiveFilters = Boolean(
     urlQuery || topic || language || level || type || (visibility && visibility !== 'all')
   );
+  // Filters inside the phone "Filters" panel (search stays outside it).
+  const activeFilterCount = [topic, language, level, type, visibility !== 'all' ? visibility : '', sort !== 'newest' ? sort : '']
+    .filter(Boolean).length;
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  // A collection with nothing in it, so filters would only get in the way of the next action.
+  const collectionEmpty = !loading && !error && !hasActiveFilters && totalCount === 0;
 
   function clearFilters() {
     setQueryInput('');
@@ -397,16 +403,16 @@ export default function ChallengeLibraryPage({
   const rangeEnd = Math.min(totalCount, (page - 1) * pageSize + enrichedItems.length);
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans">
+    <div className="min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
       <AppNav user={user} />
 
       <main className="flex-1">
         <div className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6">
           {/* Header & Sub-Tabs */}
-          <header className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800 pb-6">
+          <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border-subtle pb-4 sm:pb-6">
             <div>
               <div
-                className="inline-flex items-center p-1 rounded-xl bg-zinc-900 border border-zinc-800"
+                className="inline-flex items-center p-1 rounded-xl bg-surface border border-border-subtle"
                 role="tablist"
                 aria-label="Challenge library views"
               >
@@ -414,61 +420,53 @@ export default function ChallengeLibraryPage({
                   href="/challenges"
                   role="tab"
                   aria-selected={activeTab === 'library'}
-                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                  className={`inline-flex min-h-11 items-center gap-1 px-2 sm:px-3 py-2 rounded-lg text-xs font-semibold ${
                     activeTab === 'library'
-                      ? 'bg-zinc-800 text-zinc-100 shadow-sm border border-zinc-700/60'
-                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40'
+                      ? 'bg-selected text-foreground border border-control'
+                      : 'text-secondary hover:text-foreground hover:bg-surface-hover'
                   }`}
                 >
-                  <span>Challenge Library</span>
-                  <span className="rounded-full bg-zinc-800 px-1.5 py-0.2 text-[10px] text-zinc-400 font-mono">
-                    {tabCounts.library}
-                  </span>
+                  <span>Library</span>
+                  {tabCounts && <span className="font-mono text-foreground">{tabCounts.library}</span>}
                 </Link>
                 {user && (
                   <Link
                     href="/challenges?tab=shared"
                     role="tab"
                     aria-selected={activeTab === 'shared'}
-                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                    className={`inline-flex min-h-11 items-center gap-1 px-2 sm:px-3 py-2 rounded-lg text-xs font-semibold ${
                       activeTab === 'shared'
-                        ? 'bg-zinc-800 text-zinc-100 shadow-sm border border-zinc-700/60'
-                        : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40'
+                        ? 'bg-selected text-foreground border border-control'
+                        : 'text-secondary hover:text-foreground hover:bg-surface-hover'
                     }`}
                   >
-                    <span>Shared with Me</span>
-                    <span className="rounded-full bg-zinc-800 px-1.5 py-0.2 text-[10px] text-[#88BDA4] font-mono border border-zinc-700">
-                      {tabCounts.shared}
-                    </span>
+                    <span>Shared</span>
+                    {tabCounts && <span className="font-mono text-foreground">{tabCounts.shared}</span>}
                   </Link>
                 )}
                 <Link
                   href="/challenges?tab=mine"
                   role="tab"
                   aria-selected={activeTab === 'mine'}
-                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                  className={`inline-flex min-h-11 items-center gap-1 px-2 sm:px-3 py-2 rounded-lg text-xs font-semibold ${
                     activeTab === 'mine'
-                      ? 'bg-zinc-800 text-zinc-100 shadow-sm border border-zinc-700/60'
-                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40'
+                      ? 'bg-selected text-foreground border border-control'
+                      : 'text-secondary hover:text-foreground hover:bg-surface-hover'
                   }`}
                 >
-                  <span>My Created Challenges</span>
-                  {user && (
-                    <span className="rounded-full bg-zinc-800 px-1.5 py-0.2 text-[10px] text-[#88BDA4] font-mono border border-zinc-700">
-                      {tabCounts.mine}
-                    </span>
-                  )}
+                  <span>Mine</span>
+                  {user && tabCounts && <span className="font-mono text-foreground">{tabCounts.mine}</span>}
                 </Link>
               </div>
 
-              <h1 className="mt-3 text-3xl font-semibold tracking-tight">
+              <h1 className="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">
                 {activeTab === 'mine'
                   ? 'My Challenges'
                   : activeTab === 'shared'
                   ? 'Shared with Me'
                   : 'Challenge Library'}
               </h1>
-              <p className="mt-1 text-sm text-zinc-400">
+              <p className="mt-1 hidden text-sm text-secondary sm:block">
                 {activeTab === 'mine'
                   ? 'Track and review the challenges you created, their visibility, and solver activity.'
                   : activeTab === 'shared'
@@ -480,7 +478,7 @@ export default function ChallengeLibraryPage({
             <div className="flex items-center gap-3">
               <Link
                 href="/challenges/create"
-                className="inline-flex items-center gap-2 rounded-lg bg-[#88BDA4] px-4 py-2.5 text-sm font-semibold text-zinc-950 hover:bg-[#9cd1b8] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-400"
+                className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-brand-primary px-4 py-2 text-sm font-semibold text-brand-primary-foreground hover:bg-brand-primary-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
               >
                 <Plus size={16} aria-hidden="true" /> Create challenge
               </Link>
@@ -491,21 +489,46 @@ export default function ChallengeLibraryPage({
             <SpacedRepetitionPanel key={user?.id ?? 'guest'} userId={user?.id ?? null} />
           )}
 
-          {/* Filters Bar */}
+          {/* Filters Bar: phones show search and one Filters toggle; wider screens show every control. */}
+          {!collectionEmpty && (
           <section
-            className="mt-6 grid gap-3 rounded-xl border border-zinc-800 bg-zinc-900 p-4 sm:grid-cols-2 lg:grid-cols-6"
+            className="mt-4 rounded-xl border border-border-subtle bg-surface p-3 sm:mt-6 sm:p-4"
             aria-label="Challenge filters"
           >
-            <div className="relative sm:col-span-2 lg:col-span-1">
-              <span className="sr-only">Search challenges</span>
-              <Search size={15} className="absolute left-3 top-2.5 text-zinc-500 pointer-events-none" aria-hidden="true" />
-              <input
-                className={`${inputClass} pl-9`}
-                value={queryInput}
-                onChange={(event) => setQueryInput(event.target.value)}
-                placeholder="Search challenges"
-              />
+            <div className="flex items-center gap-2">
+              <label className="relative min-w-0 flex-1">
+                <span className="sr-only">Search challenges</span>
+                <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-secondary pointer-events-none" aria-hidden="true" />
+                <input
+                  type="search"
+                  className={`${inputClass} min-h-11 pl-9 md:min-h-0`}
+                  value={queryInput}
+                  onChange={(event) => setQueryInput(event.target.value)}
+                  placeholder="Search challenges"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => setFiltersOpen((open) => !open)}
+                aria-expanded={filtersOpen}
+                aria-controls="library-filter-controls"
+                className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-lg border border-control bg-canvas px-3 text-sm font-medium text-foreground hover:bg-selected cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary md:hidden"
+              >
+                Filters
+                {activeFilterCount > 0 && (
+                  <span className="font-mono text-xs text-brand-primary">({activeFilterCount})</span>
+                )}
+                <ChevronDown
+                  size={14}
+                  className={`transition-transform motion-reduce:transition-none ${filtersOpen ? 'rotate-180' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
             </div>
+            <div
+              id="library-filter-controls"
+              className={`${filtersOpen ? 'grid' : 'hidden'} mt-3 gap-3 sm:grid-cols-2 md:grid md:grid-cols-3 lg:grid-cols-6`}
+            >
             <div>
               <CustomSelect
                 value={topic}
@@ -546,45 +569,43 @@ export default function ChallengeLibraryPage({
                 aria-label="Filter by visibility"
               />
             </div>
+            <div>
+              <CustomSelect
+                value={sort}
+                onChange={(val) => updateSearchParams({ sort: val })}
+                options={SORT_OPTIONS}
+                aria-label="Sort challenges"
+              />
+            </div>
+            </div>
           </section>
+          )}
 
-          {/* Results Count & Sort Bar */}
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3 text-xs text-zinc-400">
-              <span className="font-mono">
-                {loading
-                  ? 'Loading challenges...'
-                  : `${totalCount} ${totalCount === 1 ? 'challenge' : 'challenges'}`}
+          {/* Results count: shown only once loaded, so loading has a single status line below. */}
+          {!loading && enrichedItems.length > 0 && (
+            <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-secondary">
+              <span className="font-mono" role="status" aria-live="polite">
+                {`${totalCount} ${totalCount === 1 ? 'challenge' : 'challenges'}`}
+                {hasActiveFilters ? ' match your filters' : ''}
               </span>
               {hasActiveFilters && (
                 <button
                   type="button"
                   onClick={clearFilters}
-                  className="text-zinc-300 underline hover:text-zinc-100 cursor-pointer"
+                  className="min-h-11 text-foreground underline hover:text-foreground cursor-pointer md:min-h-0"
                 >
                   Clear filters
                 </button>
               )}
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-zinc-400 whitespace-nowrap">Sort by</span>
-              <div className="w-48">
-                <CustomSelect
-                  value={sort}
-                  onChange={(val) => updateSearchParams({ sort: val })}
-                  options={SORT_OPTIONS}
-                  aria-label="Sort challenges"
-                />
-              </div>
-            </div>
-          </div>
+          )}
 
           {/* Status & Error Messages */}
           {statusMessage && (
             <p
               role="status"
               aria-live="polite"
-              className="mt-4 rounded-lg border border-emerald-500/30 bg-zinc-900 px-4 py-3 text-sm text-emerald-400"
+              className="mt-4 rounded-lg border border-border-subtle bg-surface px-4 py-3 text-sm text-status-pass"
             >
               {statusMessage}
             </p>
@@ -592,7 +613,7 @@ export default function ChallengeLibraryPage({
 
           {error && (
             <div
-              className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/30 bg-zinc-900 px-4 py-3 text-sm text-rose-300"
+              className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface px-4 py-3 text-sm text-status-fail"
               role="alert"
             >
               <span>
@@ -606,7 +627,7 @@ export default function ChallengeLibraryPage({
               <button
                 type="button"
                 onClick={() => setRefreshNonce((n) => n + 1)}
-                className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-xs text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+                className="min-h-11 rounded-md border border-control bg-canvas px-3 text-sm text-foreground hover:bg-selected cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary md:min-h-8 md:text-xs"
               >
                 Retry
               </button>
@@ -615,50 +636,63 @@ export default function ChallengeLibraryPage({
 
           {/* Loading State */}
           {loading ? (
-            <p className="py-12 text-center text-sm text-zinc-400">Loading challenges...</p>
+            <p role="status" aria-live="polite" className="py-12 text-center text-sm text-secondary">
+              Loading challenges…
+            </p>
           ) : null}
 
-          {/* Empty State */}
-          {!loading && enrichedItems.length === 0 ? (
-            <div className="mt-8 rounded-xl border border-zinc-800 bg-zinc-900 p-8 text-center">
-              <BookOpen className="mx-auto text-zinc-500" size={24} aria-hidden="true" />
-              <h2 className="mt-3 font-medium text-zinc-200">
-                {activeTab === 'mine' && !hasActiveFilters
-                  ? 'You have not created any challenges yet'
-                  : activeTab === 'shared' && !hasActiveFilters
-                  ? 'No challenges shared with you yet'
-                  : 'No matching challenges found'}
-              </h2>
-              <p className="mt-1 text-sm text-zinc-400">
+          {/* Empty State: four distinct cases, each with one next action. */}
+          {!loading && !error && enrichedItems.length === 0 ? (
+            <div className="mt-6 rounded-xl border border-border-subtle bg-surface p-6 text-center sm:p-8">
+              <BookOpen className="mx-auto text-secondary" size={24} aria-hidden="true" />
+              <h2 className="mt-3 font-medium text-foreground">
                 {hasActiveFilters
-                  ? 'Try adjusting or clearing your active filters.'
+                  ? 'No challenges match your filters'
                   : activeTab === 'mine'
-                  ? 'Author your first challenge to practice a real production bug or test cases.'
+                  ? 'You have not created any challenges yet'
                   : activeTab === 'shared'
-                  ? 'When another developer shares a challenge invite link with you, opening it adds the challenge here.'
-                  : 'Try adjusting your search filters or author a new challenge.'}
+                  ? 'No challenges shared with you yet'
+                  : 'The library has no challenges right now'}
+              </h2>
+              <p className="mx-auto mt-1 max-w-md text-sm text-foreground">
+                {hasActiveFilters
+                  ? 'Clear the filters or try a shorter search.'
+                  : activeTab === 'mine'
+                  ? 'Paste a challenge you generated with an AI, check it, then practice it or share it.'
+                  : activeTab === 'shared'
+                  ? 'When someone sends you an invite link, open it while signed in and the challenge appears here.'
+                  : 'This usually means the list failed to load. Try again in a moment.'}
               </p>
-              <div className="mt-4 flex items-center justify-center gap-3">
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
                 {hasActiveFilters && (
                   <button
                     type="button"
                     onClick={clearFilters}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-4 py-2 text-xs font-semibold text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+                    className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-control bg-canvas px-4 text-sm font-semibold text-foreground hover:bg-selected cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
                   >
                     Clear filters
                   </button>
                 )}
-                {activeTab === 'mine' && !hasActiveFilters && (
+                {activeTab === 'shared' && !hasActiveFilters && (
                   <Link
-                    href="/challenges/create"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#88BDA4] px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-[#9cd1b8]"
+                    href="/challenges"
+                    className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-control bg-canvas px-4 text-sm font-semibold text-foreground hover:bg-selected focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
                   >
-                    <Plus size={14} aria-hidden="true" /> Create challenge
+                    Browse the library
                   </Link>
+                )}
+                {activeTab === 'library' && !hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={() => setRefreshNonce((n) => n + 1)}
+                    className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-control bg-canvas px-4 text-sm font-semibold text-foreground hover:bg-selected cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
+                  >
+                    Try again
+                  </button>
                 )}
               </div>
             </div>
-          ) : !loading ? (
+          ) : !loading && enrichedItems.length > 0 ? (
             <>
               <div className="mt-5 grid gap-4 md:grid-cols-2">
                 {enrichedItems.map((item) => {
@@ -668,72 +702,74 @@ export default function ChallengeLibraryPage({
                   return (
                     <article
                       key={item.id}
-                      className="flex min-h-64 flex-col rounded-xl border border-zinc-800 bg-zinc-900 p-5 transition-colors hover:border-zinc-700/70"
+                      className="flex min-h-64 flex-col rounded-xl border border-border-subtle bg-surface p-5 transition-colors hover:border-control"
                     >
-                      {/* Header Row: Badges & Attempt Status */}
+                      {/* Challenge details and attempt status */}
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
-                          <span className="rounded bg-zinc-800 px-2 py-0.5 text-zinc-300 border border-zinc-700/60 font-semibold">
+                        <div className="flex flex-wrap items-center gap-1 text-xs font-mono">
+                          <span className="text-foreground font-semibold">
                             {item.language}
                           </span>
-                          <span className="rounded bg-zinc-800 px-2 py-0.5 text-zinc-400 border border-zinc-700/60">
-                            Level {item.level}
+                          <span className="text-secondary">
+                            · Level {item.level}
                           </span>
-                          <span className="rounded bg-zinc-800 px-2 py-0.5 text-zinc-400 border border-zinc-700/60">
-                            {item.type}
+                          <span className="text-secondary">
+                            · {item.type}
                           </span>
-                          <span className="text-zinc-500">· {item.topic}</span>
+                          <span className="text-secondary">· {item.topic}</span>
                         </div>
 
                         {/* Visibility & User Attempt Status */}
                         <div className="flex items-center gap-2">
                           {item.visibility === 'temporary' && (
-                            <span className="inline-flex items-center gap-1 text-[11px] text-amber-400 bg-zinc-950 px-2 py-0.5 rounded border border-amber-500/30">
+                            <span className="inline-flex items-center gap-1 text-xs text-status-warn">
                               <Timer size={12} aria-hidden="true" /> Temporary
                             </span>
                           )}
                           {item.visibility === 'private' && (
-                            <span className="inline-flex items-center gap-1 text-[11px] text-zinc-400 bg-zinc-800 px-2 py-0.5 rounded border border-zinc-700">
+                            <span className="inline-flex items-center gap-1 text-xs text-secondary">
                               <Lock size={12} aria-hidden="true" /> Private
                             </span>
                           )}
                           {item.visibility === 'public' && (
-                            <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400 bg-zinc-950 px-2 py-0.5 rounded border border-emerald-500/30">
+                            <span className="inline-flex items-center gap-1 text-xs text-status-pass">
                               <Globe size={12} aria-hidden="true" /> Public
                             </span>
                           )}
 
                           {item.attemptStatus === 'Completed' ? (
-                            <span className="inline-flex items-center gap-1 text-xs text-emerald-400">
+                            <span className="inline-flex items-center gap-1 text-xs text-status-pass">
                               <CheckCircle2 size={13} aria-hidden="true" /> Completed
                             </span>
                           ) : item.attemptStatus === 'In progress' ? (
-                            <span className="inline-flex items-center gap-1 text-xs text-amber-400">
+                            <span className="inline-flex items-center gap-1 text-xs text-status-warn">
                               <Clock size={13} aria-hidden="true" /> In progress
                             </span>
                           ) : (
-                            <span className="text-xs text-zinc-500">Not started</span>
+                            <span className="text-xs text-secondary">Not started</span>
                           )}
                         </div>
                       </div>
 
                       {/* Title & Summary */}
-                      <h2 className="mt-3 text-lg font-semibold tracking-tight text-zinc-100">{item.title}</h2>
-                      <p className="mt-2 line-clamp-3 text-sm leading-6 text-zinc-400">{item.summary}</p>
+                      <h2 className="mt-3 text-lg font-semibold tracking-tight text-foreground">{item.title}</h2>
+                      {item.summary && (
+                        <p className="mt-2 line-clamp-3 text-sm leading-6 text-foreground">{item.summary}</p>
+                      )}
 
                       {item.reason && (
-                        <p className="mt-3 border-l-2 border-zinc-700 pl-3 text-xs text-zinc-300">
-                          <span className="font-medium text-zinc-200">Why it matters: </span>
+                        <p className="mt-3 text-xs text-foreground">
+                          <span className="font-medium text-foreground">Why it matters: </span>
                           {item.reason}
                         </p>
                       )}
 
                       {/* Author Statistics (For user-created challenges) */}
                       {activeTab === 'mine' && (
-                        <div className="mt-4 rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs">
+                        <div className="mt-4 rounded-lg border border-border-subtle bg-canvas p-3 text-xs">
                           <div className="flex items-center justify-between">
-                            <span className="inline-flex items-center gap-1.5 text-zinc-300 font-medium">
-                              <Users size={14} className="text-zinc-500" aria-hidden="true" />
+                            <span className="inline-flex items-center gap-1 text-foreground font-medium">
+                              <Users size={14} className="text-secondary" aria-hidden="true" />
                               {totalAttempts === 0
                                 ? 'No solvers attempted yet'
                                 : `${totalAttempts} ${totalAttempts === 1 ? 'solver' : 'solvers'} attempted`}
@@ -747,17 +783,17 @@ export default function ChallengeLibraryPage({
                                     ref={ref as React.Ref<HTMLButtonElement>}
                                     onClick={toggle}
                                     {...ariaProps}
-                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#88BDA4] ${
+                                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-primary ${
                                       isOpen
-                                        ? 'bg-zinc-800 text-[#88BDA4] border border-[#88BDA4]/40 shadow-sm'
-                                        : 'bg-zinc-800/70 hover:bg-zinc-800 text-zinc-300 hover:text-zinc-100 border border-zinc-700/60'
+                                        ? 'bg-selected text-brand-primary border border-brand-primary '
+                                        : 'bg-selected hover:bg-selected text-foreground hover:text-foreground border border-control'
                                     }`}
                                   >
                                     <span>{isOpen ? 'Close' : 'View solvers'}</span>
                                     <ChevronDown
                                       size={12}
                                       className={`transition-transform duration-200 ${
-                                        isOpen ? 'rotate-180 text-[#88BDA4]' : 'text-zinc-400'
+                                        isOpen ? 'rotate-180 text-brand-primary' : 'text-secondary'
                                       }`}
                                       aria-hidden="true"
                                     />
@@ -766,20 +802,20 @@ export default function ChallengeLibraryPage({
                               >
                                 {() => (
                                   <div>
-                                    <div className="flex items-center justify-between pb-2 border-b border-zinc-800 text-[11px] font-semibold text-zinc-300">
+                                    <div className="flex items-center justify-between pb-2 border-b border-border-subtle text-xs font-semibold text-foreground">
                                       <span>Solvers list ({totalAttempts})</span>
-                                      <span className="text-[10px] font-mono text-zinc-500">Activity</span>
+                                      <span className="text-xs font-mono text-secondary">Activity</span>
                                     </div>
-                                    <ul className="divide-y divide-zinc-800/60 pt-1 text-xs">
+                                    <ul className="divide-y divide-border-subtle pt-1 text-xs">
                                       {solversData.solvers.map((solv, idx) => (
                                         <li
                                           key={`${solv.solver_id}-${idx}`}
-                                          className="py-2 px-1 flex items-center justify-between hover:bg-white/5 rounded-md transition-colors"
+                                          className="py-2 px-1 flex items-center justify-between hover:bg-surface-elevated rounded-md transition-colors"
                                         >
-                                          <span className="text-zinc-200 font-medium">{solv.solver_name}</span>
+                                          <span className="text-foreground font-medium">{solv.solver_name}</span>
                                           <span
-                                            className={`text-[11px] font-mono ${
-                                              solv.completed_at ? 'text-emerald-400' : 'text-zinc-500'
+                                            className={`text-xs font-mono ${
+                                              solv.completed_at ? 'text-status-pass' : 'text-secondary'
                                             }`}
                                           >
                                             {solv.completed_at ? 'Completed' : 'Started'} ·{' '}
@@ -797,9 +833,9 @@ export default function ChallengeLibraryPage({
                       )}
 
                       {/* Footer Row */}
-                      <div className="mt-auto flex flex-wrap items-center justify-between gap-3 pt-5 border-t border-zinc-800/50">
-                        <p className="text-xs text-zinc-500">
-                          By <span className="text-zinc-400">{item.ownerName}</span>
+                      <div className="mt-auto flex flex-wrap items-center justify-between gap-3 pt-5 border-t border-border-subtle">
+                        <p className="text-xs text-secondary">
+                          By <span className="text-foreground">{item.ownerName}</span>
                           {item.createdAt ? (
                             <>
                               {' · '}
@@ -825,7 +861,7 @@ export default function ChallengeLibraryPage({
                                     learning_goal: item.learningGoal ?? '',
                                   })
                                 }
-                                className="inline-flex items-center gap-1 rounded-lg border border-zinc-700/80 bg-zinc-800/60 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:border-zinc-500 hover:text-zinc-100 transition-colors cursor-pointer"
+                                className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-control bg-selected px-3 md:min-h-8 md:px-2 text-xs font-medium text-foreground hover:border-border-subtle hover:text-foreground transition-colors cursor-pointer"
                                 title="Edit challenge"
                               >
                                 <Pencil size={12} aria-hidden="true" />
@@ -835,7 +871,7 @@ export default function ChallengeLibraryPage({
                                 type="button"
                                 onClick={() => void toggleChallengeVisibility(item)}
                                 disabled={togglingId === item.id}
-                                className="inline-flex items-center gap-1 rounded-lg border border-zinc-700/80 bg-zinc-800/60 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:border-zinc-500 hover:text-zinc-100 disabled:opacity-50 transition-colors cursor-pointer"
+                                className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-control bg-selected px-3 md:min-h-8 md:px-2 text-xs font-medium text-foreground hover:border-border-subtle hover:text-foreground disabled:opacity-50 transition-colors cursor-pointer"
                                 title={item.visibility === 'public' ? 'Make private' : 'Publish to library'}
                               >
                                 {item.visibility === 'public' ? (
@@ -856,7 +892,7 @@ export default function ChallengeLibraryPage({
                                   setDeleteError('');
                                   setDeleteTarget({ id: item.id, title: item.title });
                                 }}
-                                className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-rose-400 hover:bg-zinc-800 transition-colors cursor-pointer"
+                                className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-border-subtle bg-surface px-3 md:min-h-8 md:px-2 text-xs font-medium text-status-fail hover:bg-selected transition-colors cursor-pointer"
                                 title="Delete challenge"
                               >
                                 <Trash2 size={12} aria-hidden="true" />
@@ -878,10 +914,10 @@ export default function ChallengeLibraryPage({
                                     isOwner: Boolean(user && item.ownerId === user.id),
                                   })
                                 }
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-800/60 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:border-zinc-500 hover:bg-zinc-800 hover:text-zinc-100 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-400 cursor-pointer"
+                                className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-control bg-selected px-4 text-sm font-medium text-foreground hover:border-border-subtle hover:bg-selected hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary cursor-pointer md:min-h-9 md:px-3 md:text-xs"
                                 title="Share or invite developers to practice this challenge"
                               >
-                                <Share2 size={13} className="text-[#88BDA4]" aria-hidden="true" />
+                                <Share2 size={13} className="text-brand-primary" aria-hidden="true" />
                                 <span>Share</span>
                               </button>
                             )}
@@ -889,7 +925,7 @@ export default function ChallengeLibraryPage({
                             type="button"
                             onClick={() => void startChallenge(item)}
                             disabled={Boolean(startingId)}
-                            className="inline-flex items-center gap-2 rounded-lg border border-zinc-700 px-3.5 py-1.5 text-xs font-semibold text-zinc-100 hover:border-zinc-500 hover:bg-zinc-800 transition-colors disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-400 cursor-pointer"
+                            className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-border-subtle px-4 text-sm font-semibold text-foreground hover:border-border-subtle hover:bg-selected transition-colors disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary cursor-pointer md:min-h-9 md:px-4 md:text-xs"
                           >
                             {startingId === item.id
                               ? 'Opening...'
@@ -908,7 +944,7 @@ export default function ChallengeLibraryPage({
               {/* Pagination Controls */}
               <nav
                 aria-label="Challenge library pagination"
-                className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-3 text-xs text-zinc-400"
+                className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-subtle bg-surface px-4 py-3 text-xs text-secondary"
               >
                 <span className="font-mono">
                   Showing {rangeStart} to {rangeEnd} of {totalCount}
@@ -918,19 +954,19 @@ export default function ChallengeLibraryPage({
                     type="button"
                     disabled={page <= 1}
                     onClick={() => updateSearchParams({ page: String(page - 1) }, false)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-control bg-canvas px-3 text-xs font-medium text-foreground hover:bg-selected disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary md:min-h-8"
                   >
                     <ChevronLeft size={14} aria-hidden="true" />
                     <span>Previous</span>
                   </button>
-                  <span className="px-2 font-mono text-zinc-300">
+                  <span className="px-2 font-mono text-foreground">
                     Page {page} of {totalPages}
                   </span>
                   <button
                     type="button"
                     disabled={page >= totalPages}
                     onClick={() => updateSearchParams({ page: String(page + 1) }, false)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-control bg-canvas px-3 text-xs font-medium text-foreground hover:bg-selected disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary md:min-h-8"
                   >
                     <span>Next</span>
                     <ChevronRight size={14} aria-hidden="true" />
