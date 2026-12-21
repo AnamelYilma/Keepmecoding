@@ -123,7 +123,7 @@ function ActiveWorkspaceView({
 
   if (!activeFile) {
     return (
-      <div className="flex h-screen items-center justify-center bg-[#090A0F] text-zinc-400 text-sm">
+      <div className="flex h-dvh items-center justify-center bg-canvas text-secondary text-sm">
         No files found in challenge.
       </div>
     );
@@ -216,90 +216,92 @@ export default function Home() {
   const freshParam = searchParams.get('fresh') === '1';
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    let active = true;
+    // Consume the pending session only once, even when React replays this effect.
+    queueMicrotask(() => {
+      if (!active) return;
 
-    // 1. Try reading from active session storage only when it matches the requested URL target
-    // Precedence: URL params (?id, ?builtin, ?track) always win; a stored challenge is reused only when its own id matches the URL or the URL names nothing, and a just-started (pending) challenge beats the last opened one.
-    const pending = sessionStorage.getItem('pending_challenge');
-    const stored = pending ?? sessionStorage.getItem('active_workspace_challenge');
-    const storedId = pending !== null
-      ? sessionStorage.getItem('pending_challenge_id')
-      : sessionStorage.getItem('active_workspace_id');
-    // A pending challenge is consumed once read so it cannot override a later URL target
-    sessionStorage.removeItem('pending_challenge');
-    sessionStorage.removeItem('pending_challenge_id');
-    const requestedId = challengeIdParam || (builtinParam ? `builtin:${builtinParam}` : null);
-    const shouldUseStored = Boolean(stored) && (requestedId ? storedId === requestedId : !trackParam);
+      // 1. Try reading from active session storage only when it matches the requested URL target
+      // Precedence: URL params (?id, ?builtin, ?track) always win; a stored challenge is reused only when its own id matches the URL or the URL names nothing, and a just-started (pending) challenge beats the last opened one.
+      const pending = sessionStorage.getItem('pending_challenge');
+      const stored = pending ?? sessionStorage.getItem('active_workspace_challenge');
+      const storedId = pending !== null
+        ? sessionStorage.getItem('pending_challenge_id')
+        : sessionStorage.getItem('active_workspace_id');
+      // A pending challenge is consumed once read so it cannot override a later URL target
+      sessionStorage.removeItem('pending_challenge');
+      sessionStorage.removeItem('pending_challenge_id');
+      const requestedId = challengeIdParam || (builtinParam ? `builtin:${builtinParam}` : null);
+      const shouldUseStored = Boolean(stored) && (requestedId ? storedId === requestedId : !trackParam);
 
-    if (shouldUseStored && stored) {
-      try {
-        const parsed = JSON.parse(stored) as Challenge;
-        if (parsed && parsed.files && parsed.files.length > 0) {
-          sessionStorage.setItem('active_workspace_challenge', stored);
-          if (storedId) sessionStorage.setItem('active_workspace_id', storedId);
-          else sessionStorage.removeItem('active_workspace_id');
-          setActiveChallenge(parsed);
-          setActiveChallengeId(storedId || null);
-          setLoading(false);
-          return;
-        }
-      } catch (e) {
-        console.error('Failed to parse cached workspace challenge', e);
-      }
-    }
-
-    // 2. Try loading by challenge ID from API
-    if (challengeIdParam) {
-      let active = true;
-      const fetchUrl = inviteParam
-        ? `/api/challenges/${challengeIdParam}?invite=${encodeURIComponent(inviteParam)}`
-        : `/api/challenges/${challengeIdParam}`;
-      fetch(fetchUrl)
-        .then(async (res) => {
-          if (!res.ok) throw new Error('Could not load challenge');
-          const body = await res.json();
-          if (active && body?.challenge?.challenge) {
-            const parsed = body.challenge.challenge as Challenge;
+      if (shouldUseStored && stored) {
+        try {
+          const parsed = JSON.parse(stored) as Challenge;
+          if (parsed && parsed.files && parsed.files.length > 0) {
+            sessionStorage.setItem('active_workspace_challenge', stored);
+            if (storedId) sessionStorage.setItem('active_workspace_id', storedId);
+            else sessionStorage.removeItem('active_workspace_id');
             setActiveChallenge(parsed);
-            setActiveChallengeId(challengeIdParam);
-            setIsChallengeOwner(Boolean(body.isOwner));
-            sessionStorage.setItem('active_workspace_challenge', JSON.stringify(parsed));
-            sessionStorage.setItem('active_workspace_id', challengeIdParam);
+            setActiveChallengeId(storedId || null);
             setLoading(false);
+            return;
           }
-        })
-        .catch(() => {
-          if (active) {
-            router.replace('/challenges');
-          }
-        });
-      return () => {
-        active = false;
-      };
-    }
-
-    // 3. Try loading built-in sample challenge by ID or track
-    if (builtinParam || trackParam) {
-      const match = builtinParam
-        ? SAMPLE_CHALLENGES.find((s) => s.id === builtinParam)
-        : SAMPLE_CHALLENGES.find((s) => s.track === Number(trackParam));
-
-      if (match) {
-        const parsed = validateRawChallenge(match.raw).challenge;
-        if (parsed) {
-          setActiveChallenge(parsed);
-          setActiveChallengeId(`builtin:${match.id}`);
-          sessionStorage.setItem('active_workspace_challenge', JSON.stringify(parsed));
-          sessionStorage.setItem('active_workspace_id', `builtin:${match.id}`);
-          setLoading(false);
-          return;
+        } catch (e) {
+          console.error('Failed to parse cached workspace challenge', e);
         }
       }
-    }
 
-    // 4. No challenge data found anywhere: cleanly redirect to challenge library
-    setLoading(false);
-    router.replace('/challenges');
+      // 2. Try loading by challenge ID from API
+      if (challengeIdParam) {
+        const fetchUrl = inviteParam
+          ? `/api/challenges/${challengeIdParam}?invite=${encodeURIComponent(inviteParam)}`
+          : `/api/challenges/${challengeIdParam}`;
+        fetch(fetchUrl)
+          .then(async (res) => {
+            if (!res.ok) throw new Error('Could not load challenge');
+            const body = await res.json();
+            if (!body?.challenge?.challenge) throw new Error('Missing challenge');
+            if (active) {
+              const parsed = body.challenge.challenge as Challenge;
+              setActiveChallenge(parsed);
+              setActiveChallengeId(challengeIdParam);
+              setIsChallengeOwner(Boolean(body.isOwner));
+              sessionStorage.setItem('active_workspace_challenge', JSON.stringify(parsed));
+              sessionStorage.setItem('active_workspace_id', challengeIdParam);
+              setLoading(false);
+            }
+          })
+          .catch(() => {
+            if (active) {
+              router.replace('/challenges');
+            }
+          });
+        return;
+      }
+
+      // 3. Try loading built-in sample challenge by ID or track
+      if (builtinParam || trackParam) {
+        const match = builtinParam
+          ? SAMPLE_CHALLENGES.find((s) => s.id === builtinParam)
+          : SAMPLE_CHALLENGES.find((s) => s.track === Number(trackParam));
+
+        if (match) {
+          const parsed = validateRawChallenge(match.raw).challenge;
+          if (parsed) {
+            setActiveChallenge(parsed);
+            setActiveChallengeId(`builtin:${match.id}`);
+            sessionStorage.setItem('active_workspace_challenge', JSON.stringify(parsed));
+            sessionStorage.setItem('active_workspace_id', `builtin:${match.id}`);
+            setLoading(false);
+            return;
+          }
+        }
+      }
+
+      // 4. No challenge data found anywhere: cleanly redirect to challenge library
+      router.replace('/challenges');
+    });
+    return () => { active = false; };
   }, [challengeIdParam, builtinParam, trackParam, inviteParam, router]);
 
   // Resolve local draft & plan keys; skip draft prompt when fresh=1 (solving from scratch via spaced repetition)
@@ -516,20 +518,20 @@ export default function Home() {
         {judgeError && (
           <div
             role="alert"
-            className="fixed bottom-4 right-4 z-40 w-[calc(100%-2rem)] max-w-sm rounded-xl border border-rose-500/30 bg-zinc-900 p-4 text-xs shadow-2xl"
+            className="fixed bottom-4 right-4 z-40 w-[calc(100%-2rem)] max-w-sm rounded-xl border border-border-subtle bg-surface p-4 text-xs "
           >
-            <div className="flex items-start gap-2.5">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+            <div className="flex items-start gap-2">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-status-fail" aria-hidden="true" />
               <div className="min-w-0 space-y-1">
-                <p className="font-semibold text-zinc-100">Your code was not checked</p>
-                <p className="leading-relaxed text-zinc-400">{judgeError.message}</p>
+                <p className="font-semibold text-foreground">Your code was not checked</p>
+                <p className="leading-relaxed text-secondary">{judgeError.message}</p>
               </div>
             </div>
             <div className="mt-3 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setJudgeError(null)}
-                className="rounded-full border border-zinc-800 px-3.5 py-1.5 text-zinc-300 hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-400"
+                className="min-h-11 rounded-lg border border-border-subtle px-4 py-2 text-foreground hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-primary"
               >
                 Dismiss
               </button>
@@ -537,7 +539,7 @@ export default function Home() {
                 type="button"
                 onClick={() => handleSubmitToJudge(judgeError.files)}
                 disabled={isJudging}
-                className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-800 px-3.5 py-1.5 font-medium text-zinc-100 hover:bg-zinc-700 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-400 disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-control bg-selected px-4 py-2 font-medium text-foreground hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-primary disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                 Retry
@@ -569,11 +571,11 @@ export default function Home() {
 
   // Redirecting / Loading state with semantic main landmark
   return (
-    <div className="min-h-screen bg-[#090A0F] text-zinc-100 flex flex-col font-sans">
+    <div className="min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
       <AppNav />
       <main className="flex-1 flex flex-col items-center justify-center p-6 text-center">
-        <div className="flex items-center gap-3 text-zinc-400 text-sm font-mono px-4 py-2 rounded-full bg-[#11131A] border border-white/10">
-          <Loader2 className="w-4 h-4 animate-spin text-[#88BDA4]" aria-hidden="true" />
+        <div className="flex items-center gap-3 text-secondary text-sm font-mono px-4 py-2 rounded-lg bg-surface border border-border-subtle">
+          <Loader2 className="w-4 h-4 animate-spin text-brand-primary" aria-hidden="true" />
           <span>{loading ? 'Opening challenge workspace...' : 'Redirecting to challenges...'}</span>
         </div>
       </main>
