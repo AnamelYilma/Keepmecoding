@@ -62,7 +62,8 @@ const heroContent = fs.readFileSync(path.join(marketingDir, 'HeroSection.tsx'), 
 assert(!heroContent.includes('clipPath'), 'HeroSection does not use rigid SVG clipPath notches');
 assert(!heroContent.includes('InteractiveHeroWorkbench'), 'HeroSection has no artificial code box');
 assert(!heroContent.includes('StudioCodeBox'), 'HeroSection keeps code box out of the hero');
-assert(heroContent.includes('Code') && heroContent.includes('Hand.'), 'HeroSection renders stepped typography');
+assert(heroContent.includes('Code by') && heroContent.includes('hand.'), 'HeroSection keeps the Code by hand brand line');
+assert(heroContent.includes('/signup') && heroContent.includes('You need an account'), 'HeroSection pairs one start action with the sign-in requirement');
 
 const studioContent = fs.readFileSync(path.join(marketingDir, 'StudioFeatureSection.tsx'), 'utf8');
 assert(studioContent.includes('StudioCodeBox'), 'StudioFeatureSection includes StudioCodeBox after Section 02');
