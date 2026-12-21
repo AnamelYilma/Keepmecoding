@@ -8,7 +8,7 @@ export const metadata: Metadata = { title: 'Choose a new password | KeepCoding' 
 export default function ResetPasswordPage() {
   return (
     <AuthFrame mode="reset">
-      <Suspense fallback={<div className="text-sm text-zinc-400">Loading form...</div>}>
+      <Suspense fallback={<p role="status" className="text-sm text-secondary">Loading the form…</p>}>
         <AuthForm mode="reset" />
       </Suspense>
     </AuthFrame>
