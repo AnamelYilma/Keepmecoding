@@ -81,7 +81,7 @@ export function SymbolOutline({
 
   return (
     <section
-      className={`${isOpen ? 'flex-1 min-h-0' : 'shrink-0'} flex flex-col bg-[#0e1118] border border-white/10 rounded-xl overflow-hidden shadow-lg`}
+      className={`${isOpen ? 'flex-1 min-h-0' : 'shrink-0'} flex flex-col bg-surface border border-border-subtle rounded-xl overflow-hidden `}
       aria-label="Symbol outline"
     >
       <button
@@ -90,23 +90,23 @@ export function SymbolOutline({
         aria-expanded={isOpen}
         aria-controls="symbol-outline-content"
         title={filePath ? `Toggle outline for ${filePath}` : 'Toggle outline'}
-        className={`w-full shrink-0 bg-[#090A0F] hover:bg-[#0d1017] ${
-          isOpen ? 'border-b border-white/10' : ''
-        } px-3 py-2 text-[11px] font-mono font-semibold uppercase tracking-wider text-zinc-300 hover:text-zinc-100 flex items-center justify-between gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#88BDA4]`}
+        className={`w-full shrink-0 bg-canvas hover:bg-surface-hover ${
+          isOpen ? 'border-b border-border-subtle' : ''
+        } px-3 py-2 text-xs font-mono font-semibold text-foreground hover:underline flex items-center justify-between gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-primary`}
       >
-        <span className="inline-flex items-center gap-1.5 min-w-0">
+        <span className="inline-flex items-center gap-1 min-w-0">
           {isOpen ? (
-            <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
+            <ChevronDown className="w-3.5 h-3.5 text-secondary shrink-0" aria-hidden="true" />
           ) : (
-            <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
+            <ChevronRight className="w-3.5 h-3.5 text-secondary shrink-0" aria-hidden="true" />
           )}
-          <Braces className="w-3.5 h-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
+          <Braces className="w-3.5 h-3.5 text-secondary shrink-0" aria-hidden="true" />
           <span className="truncate">Outline ({symbols.length})</span>
         </span>
         {fileName && (
           <span
             title={filePath}
-            className="font-mono font-normal text-[10px] text-zinc-400 truncate max-w-[96px] normal-case tracking-normal shrink-0"
+            className="hidden 2xl:block font-mono font-normal text-xs text-secondary truncate max-w-[96px] normal-case tracking-normal shrink-0"
           >
             {fileName}
           </span>
@@ -116,7 +116,7 @@ export function SymbolOutline({
       {isOpen && (
         <div id="symbol-outline-content" className="p-2 flex-1 flex flex-col min-h-0">
           {symbols.length === 0 ? (
-            <div className="px-2 py-2 font-mono text-[11px] text-zinc-400 italic">
+            <div className="px-2 py-2 font-mono text-xs text-secondary italic">
               {isAnswerFile ? 'No code symbols in this file' : 'No symbols detected'}
             </div>
           ) : (
@@ -127,13 +127,13 @@ export function SymbolOutline({
                   type="button"
                   onClick={() => onSelectSymbol?.(sym.lineNumber, filePath)}
                   title={`Jump to line ${sym.lineNumber} (${sym.name})`}
-                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-zinc-300 hover:text-zinc-100 hover:bg-white/8 active:bg-white/12 transition-colors cursor-pointer text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#88BDA4]"
+                  className="w-full flex items-center justify-between px-2 py-2 rounded-lg text-xs text-foreground hover:underline hover:bg-surface-hover active:bg-surface-elevated transition-colors cursor-pointer text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-primary"
                 >
-                  <div className="flex items-center gap-1.5 truncate">
-                    <Code2 className="w-3 h-3 text-[#88BDA4] shrink-0" aria-hidden="true" />
-                    <span className="font-mono text-[11px] truncate">{sym.name}</span>
+                  <div className="flex items-center gap-1 truncate">
+                    <Code2 className="w-3 h-3 text-brand-primary shrink-0" aria-hidden="true" />
+                    <span className="font-mono text-xs truncate">{sym.name}</span>
                   </div>
-                  <span className="text-[10px] font-mono text-zinc-400 flex items-center gap-0.5 shrink-0 tabular-nums">
+                  <span className="text-xs font-mono text-secondary flex items-center gap-0.5 shrink-0 tabular-nums">
                     <Hash className="w-2.5 h-2.5 inline" aria-hidden="true" />
                     {sym.lineNumber}
                   </span>
