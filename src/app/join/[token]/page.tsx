@@ -16,7 +16,7 @@ export default function JoinRoute({ params }: { params: Promise<{ token: string 
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center font-mono text-sm text-zinc-400">
+        <div className="min-h-dvh bg-canvas text-foreground flex items-center justify-center font-mono text-sm text-secondary">
           Loading invitation...
         </div>
       }
