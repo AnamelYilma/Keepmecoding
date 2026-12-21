@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { AlertCircle, ArrowRight, CheckCircle2, FileCode, Lock, RotateCcw } from 'lucide-react';
+import { AlertCircle, ArrowRight, CheckCircle2, FileCode, Lock } from 'lucide-react';
 
 interface CodeDrill {
   id: string;
@@ -95,168 +95,121 @@ export default function StudioCodeBox() {
 
   const drill = CODE_DRILLS.find((d) => d.id === drillId) ?? CODE_DRILLS[0];
   const passedCount = appliedFix ? drill.tests.length : 0;
+  const toggleClass = (active: boolean) =>
+    `min-h-[44px] rounded-md px-3 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
+      active ? 'bg-selected font-medium text-foreground' : 'text-secondary hover:bg-surface-hover hover:text-foreground'
+    }`;
 
   return (
-    <div className="mt-8 overflow-hidden rounded-2xl border border-[#88BDA4]/40 bg-[#141b29] shadow-[0_20px_50px_rgba(0,0,0,0.55)]">
-      {/* Window chrome */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.12] bg-[#1a2234] px-4 py-3">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-1.5" aria-hidden="true">
-            <span className="h-2.5 w-2.5 rounded-full bg-rose-400" />
-            <span className="h-2.5 w-2.5 rounded-full bg-amber-400" />
-            <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" />
-          </div>
-          <div className="flex items-center gap-1.5 font-mono text-xs text-zinc-100">
-            <FileCode size={13} className="text-[#88BDA4]" aria-hidden="true" />
+    <div className="mt-8 overflow-hidden rounded-xl border border-control bg-canvas">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle px-4 py-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 font-mono text-sm">
+          <span className="inline-flex items-center gap-1.5 text-foreground">
+            <FileCode size={14} aria-hidden="true" />
             <span>{drill.file}</span>
-          </div>
-          <span className="hidden items-center gap-1 rounded border border-white/[0.14] bg-[#101622] px-2 py-0.5 font-mono text-[10px] text-zinc-300 sm:inline-flex">
-            <Lock size={10} className="text-amber-300" aria-hidden="true" />
+          </span>
+          <span className="inline-flex items-center gap-1.5 text-secondary">
+            <Lock size={14} aria-hidden="true" />
             <span>{drill.readonly}</span>
+            <span className="sr-only">(read-only)</span>
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <div className="flex flex-wrap gap-1" role="tablist" aria-label="Preview code language">
-            {CODE_DRILLS.map((item) => {
-              const selected = item.id === drill.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  onClick={() => {
-                    setDrillId(item.id);
-                    setAppliedFix(false);
-                  }}
-                  className={`min-h-[34px] rounded-md px-2.5 py-1 font-mono text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
-                    selected
-                      ? 'bg-[#88BDA4] font-semibold text-[#090A0F]'
-                      : 'border border-white/[0.12] bg-[#101622] text-zinc-200 hover:border-[#88BDA4]/40'
-                  }`}
-                >
-                  {item.lang}
-                </button>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setAppliedFix(false)}
-            aria-label="Reset code preview"
-            className="flex min-h-[34px] min-w-[34px] items-center justify-center rounded-md border border-white/[0.12] bg-[#101622] text-zinc-300 transition-colors hover:border-[#88BDA4]/50 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
-          >
-            <RotateCcw size={13} aria-hidden="true" />
-          </button>
+        <div className="flex flex-wrap gap-1" role="tablist" aria-label="Preview language">
+          {CODE_DRILLS.map((item) => {
+            const selected = item.id === drill.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => {
+                  setDrillId(item.id);
+                  setAppliedFix(false);
+                }}
+                className={toggleClass(selected)}
+              >
+                {item.lang}
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* Code + Judge grid */}
-      <div className="grid grid-cols-1 divide-y divide-white/[0.1] lg:grid-cols-12 lg:divide-x lg:divide-y-0">
-        {/* Syntax-highlighted code pane */}
-        <div className="flex flex-col justify-between bg-[#0c111b] p-4 sm:p-5 lg:col-span-7">
-          <pre className="overflow-x-auto font-mono text-xs leading-relaxed">
+      <div className="grid grid-cols-1 divide-y divide-border-subtle lg:grid-cols-12 lg:divide-x lg:divide-y-0">
+        <div className="flex min-w-0 flex-col justify-between lg:col-span-7">
+          {/* Long lines scroll inside the code area, never the page. */}
+          <pre className="overflow-x-auto p-4 font-mono text-sm leading-relaxed sm:p-5" tabIndex={0} aria-label={`${drill.lang} code`}>
             <code>
-              <span className="text-[#F4F4F5]">{drill.header}</span>
+              <span className="text-foreground">{drill.header}</span>
               {'\n'}
               {appliedFix ? (
                 <>
-                  <span className="text-emerald-300">{drill.fixedGuard}</span>
+                  <span className="text-foreground">{drill.fixedGuard}</span>
                   {'\n'}
-                  <span className="text-[#88BDA4]">{drill.fixedLogic}</span>
+                  <span className="text-foreground">{drill.fixedLogic}</span>
                 </>
               ) : (
                 <>
-                  <span className="text-amber-300">{'  // TODO: Handle boundary and invalid inputs'}</span>
+                  <span className="text-secondary">{'  // TODO: Handle boundary and invalid inputs'}</span>
                   {'\n'}
-                  <span className="text-rose-300">{drill.brokenLine}</span>
+                  <span className="text-foreground">{drill.brokenLine}</span>
                 </>
               )}
-              {drill.footer ? `\n` : ''}
-              {drill.footer ? <span className="text-[#F4F4F5]">{drill.footer}</span> : null}
+              {drill.footer ? '\n' : ''}
+              {drill.footer ? <span className="text-foreground">{drill.footer}</span> : null}
             </code>
           </pre>
 
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.1] pt-3">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setAppliedFix(false)}
-                className={`min-h-[38px] rounded-full px-3.5 py-1.5 font-mono text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
-                  !appliedFix
-                    ? 'border border-rose-400/60 bg-rose-950/50 font-semibold text-rose-200'
-                    : 'border border-white/[0.12] bg-[#141b29] text-zinc-300 hover:text-white'
-                }`}
-              >
-                Starter Bug
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle px-4 py-2">
+            <div className="flex gap-1" role="group" aria-label="Code version">
+              <button type="button" aria-pressed={!appliedFix} onClick={() => setAppliedFix(false)} className={toggleClass(!appliedFix)}>
+                Starter code
               </button>
-              <button
-                type="button"
-                onClick={() => setAppliedFix(true)}
-                className={`min-h-[38px] rounded-full px-3.5 py-1.5 font-mono text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
-                  appliedFix
-                    ? 'bg-[#88BDA4] font-semibold text-[#090A0F]'
-                    : 'border border-[#88BDA4]/45 bg-[#12241f] font-semibold text-[#88BDA4] hover:bg-[#163029]'
-                }`}
-              >
-                Show Hand-Written Fix
+              <button type="button" aria-pressed={appliedFix} onClick={() => setAppliedFix(true)} className={toggleClass(appliedFix)}>
+                Hand-written fix
               </button>
             </div>
-
             <Link
               href={`/studio?builtin=${drill.studioId}`}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded font-mono text-xs font-semibold text-[#88BDA4] transition-colors hover:text-[#9cd1b8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+              className="inline-flex min-h-[44px] items-center gap-1.5 text-sm text-foreground underline decoration-brand-primary underline-offset-4 hover:decoration-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
             >
-              <span>Solve in Studio</span>
-              <ArrowRight size={13} aria-hidden="true" />
+              <span>Solve this drill</span>
+              <ArrowRight size={14} aria-hidden="true" />
             </Link>
           </div>
         </div>
 
-        {/* Live Judge Status */}
-        <div className="flex flex-col justify-between gap-4 bg-[#121825] p-4 sm:p-5 lg:col-span-5">
-          <div
-            aria-live="polite"
-            className={`rounded-xl border p-3.5 ${
-              appliedFix
-                ? 'border-emerald-400/45 bg-emerald-950/35 text-emerald-200'
-                : 'border-rose-400/45 bg-rose-950/35 text-rose-200'
-            }`}
-          >
-            <div className="flex items-center gap-2 font-mono text-xs font-bold tabular-nums">
+        <div className="p-4 sm:p-5 lg:col-span-5">
+          <div aria-live="polite">
+            <p className="flex items-center gap-2 text-base font-medium text-foreground tabular-nums">
               {appliedFix ? (
-                <CheckCircle2 size={15} className="shrink-0 text-emerald-400" aria-hidden="true" />
+                <CheckCircle2 size={18} className="shrink-0 text-status-pass" aria-hidden="true" />
               ) : (
-                <AlertCircle size={15} className="shrink-0 text-rose-400" aria-hidden="true" />
+                <AlertCircle size={18} className="shrink-0 text-status-fail" aria-hidden="true" />
               )}
               <span>
-                {appliedFix
-                  ? `PASS (${passedCount}/${drill.tests.length} Tests)`
-                  : `FAIL (0/${drill.tests.length} Tests)`}
+                {appliedFix ? 'Pass' : 'Fail'}: {passedCount} of {drill.tests.length} tests pass
               </span>
-            </div>
-            <p className="mt-1 text-xs text-zinc-200">
+            </p>
+            <p className="mt-1 text-sm text-secondary">
               {appliedFix
-                ? 'Reference solution unlocked. Edge cases and validation pass.'
-                : 'Starter stub fails boundary checks. Toggle fix or open Studio.'}
+                ? 'The fix handles the boundary and invalid inputs.'
+                : 'The starter code misses the boundary checks.'}
             </p>
           </div>
 
-          <div className="space-y-2">
+          <ul className="mt-4 border-t border-border-subtle">
             {drill.tests.map((test) => (
-              <div
-                key={test.name}
-                className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.1] bg-[#0b1019] px-3 py-2 font-mono text-[11px]"
-              >
-                <span className="truncate text-zinc-200">{test.name}</span>
-                <span className={appliedFix ? 'shrink-0 font-bold text-emerald-400' : 'shrink-0 font-bold text-rose-400'}>
-                  {appliedFix ? 'PASS' : 'FAIL'}
+              <li key={test.name} className="flex items-start justify-between gap-3 border-b border-border-subtle py-2 font-mono text-sm">
+                <span className="min-w-0 text-foreground">{test.name}</span>
+                <span className={appliedFix ? 'shrink-0 text-status-pass' : 'shrink-0 text-status-fail'}>
+                  {appliedFix ? 'pass' : 'fail'}
                 </span>
-              </div>
+              </li>
             ))}
-          </div>
+          </ul>
         </div>
       </div>
     </div>
