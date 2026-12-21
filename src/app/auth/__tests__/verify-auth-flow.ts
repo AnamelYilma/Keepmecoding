@@ -72,7 +72,9 @@ for (const remnant of oldBrutalistRemnants) {
 // 4. Verify human-first presentation in AuthFrame
 assert(frameContent.includes('muscle memory'), 'AuthFrame features muscle memory messaging');
 assert(frameContent.includes('Practice what you'), 'AuthFrame features deliberate practice messaging');
-assert(frameContent.includes('ENGINEERING TRACKS') || frameContent.includes('Tailored Curriculum'), 'AuthFrame features curriculum track display');
+assert(frameContent.includes('Practice tracks'), 'AuthFrame features curriculum track display');
+// Recovery screens show only the task: no promotional story in reset mode.
+assert(frameContent.includes("mode !== 'reset'"), 'AuthFrame hides the promotional story on recovery screens');
 assert(frameContent.includes('auth-route-nav'), 'AuthFrame contains segmented pill route navigation');
 
 // 5. Verify CSS design system tokens and rounded radii
@@ -83,7 +85,8 @@ assert(cssContent.includes('--auth-radius-2xl'), 'auth.css specifies rounded-2xl
 assert(cssContent.includes('--auth-radius-xl'), 'auth.css specifies rounded-xl cards');
 assert(cssContent.includes('--auth-radius-md'), 'auth.css specifies rounded-md/lg inputs');
 assert(cssContent.includes('--auth-radius-full'), 'auth.css specifies rounded-full pill buttons');
-assert(cssContent.includes('box-shadow'), 'auth.css includes tactile button/focus glow effects');
+assert(cssContent.includes(':focus-visible') && /outline:\s*2px solid/.test(cssContent), 'auth.css gives controls a solid keyboard focus outline');
+assert(!/radial-gradient|blur\(/.test(cssContent), 'auth.css has no glow or blur effects');
 
 // 6. Verify AuthForm input contracts with actions.ts
 const formContent = fs.readFileSync(path.join(projectRoot, 'src/app/auth/AuthForm.tsx'), 'utf8');
