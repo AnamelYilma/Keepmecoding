@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowRight, BookOpen, CheckCircle2, Globe, Lock, Shield, User, ArrowLeft, Loader2 } from 'lucide-react';
+import { ArrowRight, Globe, Lock, User, ArrowLeft, Loader2 } from 'lucide-react';
 import AppNav from '@/components/navigation/AppNav';
 import { humanizeClientError, readJsonSafely, responseErrorMessage } from '@/lib/errors';
 
@@ -43,23 +43,49 @@ interface InviteData {
   } | null;
 }
 
+type LoadFailure = { title: string; message: string; canRetry: boolean };
+
+// Turns the invite API status into a specific, honest message. Server wording is kept for known invite states.
+function describeLoadFailure(status: number | null, serverMessage: string): LoadFailure {
+  if (status === 404) {
+    return { title: 'Invitation not found', message: `${serverMessage || 'This link is wrong or the challenge was deleted.'} Check the link or ask the author for a new one.`, canRetry: false };
+  }
+  if (status === 410) {
+    return { title: 'Invitation no longer works', message: `${serverMessage || 'This invitation has ended.'} Ask the author for a new link.`, canRetry: false };
+  }
+  return {
+    title: 'Could not check this invitation',
+    message: 'Invitations are not available right now. Check your connection and try again.',
+    canRetry: true,
+  };
+}
+
 export default function JoinPage({ token }: JoinPageProps) {
   const router = useRouter();
   const [data, setData] = useState<InviteData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [loadFailure, setLoadFailure] = useState<LoadFailure | null>(null);
   const [joining, setJoining] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   useEffect(() => {
     let active = true;
     fetch(`/api/invites/${token}`)
       .then(async (res) => {
         const body = await readJsonSafely(res);
-        if (!res.ok || !body) throw new Error(responseErrorMessage(body, res.status, 'Invalid invitation.'));
-        if (active) setData(body as unknown as InviteData);
+        if (!res.ok || !body) {
+          const serverMessage = res.status === 404 || res.status === 410 ? responseErrorMessage(body, res.status, '') : '';
+          if (active) setLoadFailure(describeLoadFailure(res.status, serverMessage));
+          return;
+        }
+        if (active) {
+          setLoadFailure(null);
+          setData(body as unknown as InviteData);
+        }
       })
-      .catch((err) => {
-        if (active) setError(humanizeClientError(err, 'We could not verify this invitation. Please try again.'));
+      .catch(() => {
+        if (active) setLoadFailure(describeLoadFailure(null, ''));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -68,7 +94,13 @@ export default function JoinPage({ token }: JoinPageProps) {
     return () => {
       active = false;
     };
-  }, [token]);
+  }, [token, reloadNonce]);
+
+  function retryLoad() {
+    setLoading(true);
+    setLoadFailure(null);
+    setReloadNonce((n) => n + 1);
+  }
 
   const handleAcceptInvite = async () => {
     if (!data?.challenge) return;
@@ -130,37 +162,44 @@ export default function JoinPage({ token }: JoinPageProps) {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans">
+      <div className="min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
         <AppNav />
         <main className="flex-1 flex flex-col items-center justify-center p-6 text-center">
-          <div className="flex items-center gap-3 text-zinc-400 text-sm font-mono px-4 py-2 rounded-full bg-[#11131A] border border-white/10">
-            <Loader2 className="w-4 h-4 animate-spin text-[#88BDA4]" aria-hidden="true" />
-            <span>Validating challenge invitation...</span>
+          <div role="status" className="flex items-center gap-3 text-foreground text-sm">
+            <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none text-brand-primary" aria-hidden="true" />
+            <span>Checking the invitation…</span>
           </div>
         </main>
       </div>
     );
   }
 
-  if (error || !data) {
+  if (loadFailure || !data) {
+    const failure = loadFailure ?? describeLoadFailure(null, '');
     return (
-      <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans">
+      <div className="min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
         <AppNav />
         <main className="flex-1 px-4 py-16 flex items-center justify-center">
-          <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-[#12151e] p-6 text-center space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-400 mx-auto flex items-center justify-center">
-              <Shield size={24} aria-hidden="true" />
-            </div>
-            <h1 className="text-lg font-semibold text-zinc-100">Invitation Not Available</h1>
-            <p className="text-xs text-zinc-400 leading-relaxed">
-              {error || 'This invitation link is invalid, expired, or has reached its usage limit.'}
+          <div className="w-full max-w-md rounded-2xl border border-border-subtle bg-surface p-6 text-center space-y-4">
+            <h1 className="text-lg font-semibold text-foreground">{failure.title}</h1>
+            <p className="text-sm text-foreground leading-relaxed" role="alert">
+              {failure.message}
             </p>
-            <div className="pt-2">
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              {failure.canRetry && (
+                <button
+                  type="button"
+                  onClick={retryLoad}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-brand-primary hover:bg-brand-primary-hover px-4 text-sm font-semibold text-brand-primary-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+                >
+                  Try again
+                </button>
+              )}
               <Link
                 href="/challenges"
-                className="inline-flex items-center gap-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 px-4 py-2.5 text-xs font-semibold text-zinc-200 transition-colors"
+                className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-control bg-selected hover:bg-surface-elevated px-4 text-sm font-semibold text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
               >
-                <ArrowLeft size={14} aria-hidden="true" /> Browse Public Challenges
+                <ArrowLeft size={14} aria-hidden="true" /> Browse the library
               </Link>
             </div>
           </div>
@@ -172,69 +211,69 @@ export default function JoinPage({ token }: JoinPageProps) {
   const { challenge, user } = data;
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans">
+    <div className="min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
       <AppNav />
 
       <main className="flex-1 flex items-center justify-center px-4 py-12">
-        <div className="w-full max-w-xl rounded-2xl border border-zinc-800 bg-[#12151e] p-6 sm:p-8 shadow-2xl space-y-6">
+        <div className="w-full max-w-xl rounded-2xl border border-border-subtle bg-surface p-6 sm:p-8 space-y-6">
           {/* Top Pill / Inviter Note */}
-          <div className="flex items-center gap-2.5 text-xs text-zinc-400 pb-4 border-b border-zinc-800/80">
-            <div className="w-7 h-7 rounded-full bg-[#88BDA4]/10 border border-[#88BDA4]/30 flex items-center justify-center text-[#88BDA4]">
+          <div className="flex items-center gap-2 text-xs text-secondary pb-4 border-b border-border-subtle">
+            <div className="w-7 h-7 rounded-lg bg-selected border border-brand-primary flex items-center justify-center text-brand-primary">
               <User size={14} aria-hidden="true" />
             </div>
             <span>
-              Invited by <strong className="text-zinc-200 font-semibold">{challenge.owner_name}</strong>
+              Invited by <strong className="text-foreground font-semibold">{challenge.owner_name}</strong>
             </span>
-            <span className="text-zinc-600">·</span>
-            <span className="font-mono text-zinc-400 text-[11px]">{challenge.topic}</span>
+            <span className="text-secondary" aria-hidden="true">·</span>
+            <span className="font-mono text-secondary text-xs">{challenge.topic}</span>
           </div>
 
           {/* Challenge Headline */}
           <div>
             <div className="flex flex-wrap items-center gap-2 mb-2">
-              <span className="font-mono bg-zinc-800 px-2 py-0.5 rounded border border-zinc-700/60 text-zinc-200 text-xs font-semibold">
+              <span className="font-mono bg-selected px-2 py-0.5 rounded border border-control text-foreground text-xs font-semibold">
                 {challenge.language}
               </span>
-              <span className="bg-zinc-800 px-2 py-0.5 rounded border border-zinc-700/60 text-xs text-zinc-300">
+              <span className="bg-selected px-2 py-0.5 rounded border border-control text-xs text-foreground">
                 Level {challenge.level}
               </span>
-              <span className="bg-zinc-800 px-2 py-0.5 rounded border border-zinc-700/60 text-xs text-zinc-300">
+              <span className="bg-selected px-2 py-0.5 rounded border border-control text-xs text-foreground">
                 {challenge.challenge_type}
               </span>
               {challenge.visibility === 'private' ? (
-                <span className="inline-flex items-center gap-1 text-[11px] text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded border border-amber-400/20">
+                <span className="inline-flex items-center gap-1 text-xs text-status-warn bg-surface px-2 py-0.5 rounded border border-border-subtle">
                   <Lock size={12} aria-hidden="true" /> Private Challenge
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400 bg-emerald-400/10 px-2 py-0.5 rounded border border-emerald-400/20">
+                <span className="inline-flex items-center gap-1 text-xs text-status-pass bg-surface px-2 py-0.5 rounded border border-border-subtle">
                   <Globe size={12} aria-hidden="true" /> Public Challenge
                 </span>
               )}
             </div>
 
-            <h1 className="text-2xl font-bold tracking-tight text-zinc-100 sm:text-3xl">
+            <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
               {challenge.title}
             </h1>
-            <p className="mt-3 text-sm leading-6 text-zinc-300">
+            <p className="mt-3 text-sm leading-6 text-foreground">
               {challenge.summary}
             </p>
           </div>
 
           {challenge.reason && (
-            <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5 text-xs text-zinc-300">
-              <strong className="text-[#88BDA4] font-semibold block mb-1">Why this challenge matters:</strong>
+            <div className="rounded-xl border border-border-subtle bg-canvas p-4 text-xs text-foreground">
+              <strong className="text-brand-primary font-semibold block mb-1">Why this challenge matters:</strong>
               <p className="leading-relaxed">{challenge.reason}</p>
             </div>
           )}
 
           {error && (
-            <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
+            <p role="alert" className="rounded-lg border border-border-subtle bg-surface p-3 text-sm text-status-fail">
               {error}
             </p>
           )}
 
           {/* Action Callouts */}
-          <div className="pt-2 border-t border-zinc-800/80 space-y-3">
+          <div className="pt-2 border-t border-border-subtle space-y-3">
             {user ? (
               // Authenticated user
               <div className="space-y-2">
@@ -242,23 +281,23 @@ export default function JoinPage({ token }: JoinPageProps) {
                   type="button"
                   onClick={handleAcceptInvite}
                   disabled={joining}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#88BDA4] hover:bg-[#9cd1b8] px-5 py-3 text-sm font-semibold text-zinc-950 transition-all shadow-md shadow-[#88BDA4]/20 disabled:opacity-50 cursor-pointer active:scale-[0.99]"
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-brand-primary hover:bg-brand-primary-hover px-5 py-3 text-sm font-semibold text-brand-primary-foreground disabled:opacity-50 cursor-pointer active:scale-[0.99]"
                 >
                   {joining ? (
                     <>
                       <Loader2 size={16} className="animate-spin" aria-hidden="true" />
-                      <span>Enrolling into challenge...</span>
+                      <span>Joining…</span>
                     </>
                   ) : (
                     <>
-                      <span>{user.isMember || user.isOwner ? 'Open Challenge' : 'Accept Invitation & Practice'}</span>
+                      <span>{user.isMember || user.isOwner ? 'Open the challenge' : 'Accept and start practicing'}</span>
                       <ArrowRight size={16} aria-hidden="true" />
                     </>
                   )}
                 </button>
-                <p className="text-center text-[11px] text-zinc-500">
-                  This challenge will be added to your <span className="text-zinc-300">Shared with Me</span> tab.{' '}
-                  <Link href={`/challenges/${challenge.id}?invite=${token}`} className="underline text-zinc-400 hover:text-zinc-200 ml-1">
+                <p className="text-center text-xs text-foreground">
+                  This challenge will be added to your <span className="text-foreground">Shared with Me</span> tab.{' '}
+                  <Link href={`/challenges/${challenge.id}?invite=${token}`} className="inline-flex min-h-11 items-center underline text-foreground hover:text-foreground ml-1">
                     Or view overview page
                   </Link>
                 </p>
@@ -267,24 +306,24 @@ export default function JoinPage({ token }: JoinPageProps) {
               // Unauthenticated visitor
               <div className="space-y-3">
                 <Link
-                  href={`/login?next=/join/${token}`}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#88BDA4] hover:bg-[#9cd1b8] px-5 py-3 text-sm font-semibold text-zinc-950 transition-all shadow-md shadow-[#88BDA4]/20 cursor-pointer"
+                  href={`/login?next=${encodeURIComponent(`/join/${token}`)}`}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-brand-primary hover:bg-brand-primary-hover px-5 py-3 text-sm font-semibold text-brand-primary-foreground cursor-pointer"
                 >
-                  <span>Sign In to Accept & Save Progress</span>
+                  <span>Sign in to accept the invitation</span>
                   <ArrowRight size={16} aria-hidden="true" />
                 </Link>
 
                 <div className="flex items-center gap-3">
-                  <div className="h-px flex-1 bg-zinc-800" />
-                  <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-500">or</span>
-                  <div className="h-px flex-1 bg-zinc-800" />
+                  <div className="h-px flex-1 bg-selected" />
+                  <span className="text-xs text-secondary">or</span>
+                  <div className="h-px flex-1 bg-selected" />
                 </div>
 
                 <button
                   type="button"
                   onClick={handleGuestPractice}
                   disabled={joining}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 hover:border-zinc-600 px-4 py-2.5 text-xs font-semibold text-zinc-200 transition-colors cursor-pointer"
+                  className="w-full inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-control bg-surface hover:bg-selected hover:border-border-subtle px-4 text-sm font-semibold text-foreground transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
                 >
                   {joining ? (
                     <>
@@ -292,9 +331,12 @@ export default function JoinPage({ token }: JoinPageProps) {
                       <span>Opening workspace...</span>
                     </>
                   ) : (
-                    <span>Try as Guest in Studio Workspace</span>
+                    <span>Preview in the editor without joining</span>
                   )}
                 </button>
+                <p className="text-center text-xs text-foreground">
+                  You will be asked to sign in before the editor opens. Your progress is saved only if you accept.
+                </p>
               </div>
             )}
           </div>
