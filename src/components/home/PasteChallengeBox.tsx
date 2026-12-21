@@ -2,7 +2,6 @@
 
 import { useState, useMemo, useRef, useEffect } from 'react';
 import {
-  Terminal,
   CheckCircle2,
   ArrowRight,
   RotateCcw,
@@ -32,15 +31,6 @@ export function PasteChallengeBox({
   const dropdownRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const gutterRef = useRef<HTMLDivElement>(null);
-
-  const quickPresets = [
-    { id: 'ts-l1-input-sanitizer', label: '1. TS - Slugifier (L1)' },
-    { id: 'go-l1-expiry-guard', label: '2. Go - Expiry Guard (L1)' },
-    { id: 'py-l3-bearer-auth', label: '3. Py - Bearer Auth (L3)' },
-    { id: 'php-l4-token-bucket', label: '4. PHP - Token Bucket (L4)' },
-    { id: 'ts-l6-rbac-route-guard', label: '5. TS - Multi-File RBAC (L6)' },
-    { id: 'rust-l10-distributed-sliding-window-limiter', label: '6. Rust - Sliding Window (L10)' },
-  ];
 
   // Close dropdown on click outside or escape key
   useEffect(() => {
@@ -128,84 +118,19 @@ export function PasteChallengeBox({
   }, [rawText]);
 
   return (
-    <div className="bg-[#11131A] border border-white/10 rounded-2xl shadow-2xl relative">
-      {/* 1. Header Row: Title & Direct Prompt Copy */}
-      <div className="p-6 sm:p-7 border-b border-white/8 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-[#090A0F] border border-white/10 flex items-center justify-center text-[#88BDA4] shadow-sm shrink-0">
-              <Terminal className="w-4 h-4" aria-hidden="true" />
-            </div>
-            <div>
-              <h2 className="text-base sm:text-lg font-semibold text-zinc-100">
-                Input Challenge Block
-              </h2>
-              <p className="text-xs text-zinc-400 mt-0.5 leading-relaxed">
-                Paste your AI output, or test directly with the preset toggles below.
-              </p>
-            </div>
-          </div>
-
-          {/* Primary Action Button: Launch Workspace at TOP */}
-          <div className="relative group inline-flex self-start sm:self-auto">
-            <button
-              type="button"
-              onClick={() => {
-                if (!isValid) {
-                  setInputWarning('First paste your challenge into the editor, or choose a preset demo below.');
-                  return;
-                }
-                handleStart();
-              }}
-              className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold tracking-wide transition-all shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
-                isValid
-                  ? 'bg-[#88BDA4] hover:bg-[#9cd1b8] text-[#090A0F] active:scale-[0.98] cursor-pointer shadow-[#88BDA4]/20 font-bold'
-                  : 'bg-[#181d2a] text-zinc-400 border border-white/10 opacity-50 cursor-not-allowed'
-              }`}
-            >
-              <span>Launch Workspace</span>
-              <ArrowRight className={`w-4 h-4 ${isValid ? 'text-[#090A0F]' : 'text-zinc-500'}`} aria-hidden="true" />
-            </button>
-
-            {!isValid && (
-              <div
-                role="tooltip"
-                className="absolute bottom-full right-0 mb-2 hidden group-hover:flex items-center px-3 py-1.5 rounded-lg bg-[#181d28] border border-white/15 text-[11px] text-zinc-200 shadow-xl whitespace-nowrap z-30 pointer-events-none"
-              >
-                <span>First paste challenge into box or click a demo preset</span>
-                <div className="absolute top-full right-6 -mt-1 border-4 border-transparent border-t-[#181d28]" />
-              </div>
-            )}
-          </div>
+    <div className="bg-surface border border-border-subtle rounded-2xl relative">
+      {/* 1. Header: what to do here. The launch action sits beside the validation result. */}
+      <div className="p-5 sm:p-7 border-b border-border-subtle space-y-4">
+        <div>
+          <h2 className="text-base sm:text-lg font-semibold text-foreground">Paste your challenge</h2>
+          <p className="text-sm text-foreground mt-1 leading-relaxed">
+            Paste the whole AI reply below. No reply yet? Load a sample to try the flow.
+          </p>
         </div>
 
-        {/* 2. Utilitarian Action Toolbar: 3 Sample Toggles + Dropdown + Clear */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-white/5">
+        {/* 2. Toolbar: sample picker and Clear */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 flex-wrap">
-            {/* 3 Quick Sample Toggles */}
-            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#090A0F] border border-white/8" role="tablist" aria-label="Quick sample presets">
-              <span className="text-[10px] font-mono uppercase text-zinc-500 px-2 py-0.5 select-none hidden md:inline">
-                Preset Toggles:
-              </span>
-              {quickPresets.map((preset) => {
-                const isSelected = selectedSampleId === preset.id;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => handleSelectSample(preset.id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-                      isSelected
-                        ? 'bg-[#88BDA4] text-[#090A0F] font-semibold shadow-sm'
-                        : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
-                    }`}
-                  >
-                    <span>{preset.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-
             {/* Custom Popover Dropdown */}
             <div className="relative" ref={dropdownRef}>
               <button
@@ -214,20 +139,20 @@ export function PasteChallengeBox({
                 aria-expanded={isSampleDropdownOpen}
                 aria-haspopup="listbox"
                 aria-label="Select sample challenge"
-                className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition-all cursor-pointer border ${
+                className={`inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium cursor-pointer border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary sm:min-h-9 ${
                   isSampleDropdownOpen
-                    ? 'bg-[#1b202c] border-[#88BDA4]/60 text-zinc-100 ring-1 ring-[#88BDA4]/40'
-                    : 'bg-[#090A0F] border-white/10 text-zinc-300 hover:border-white/20 hover:text-zinc-100'
+                    ? 'bg-surface-elevated border-brand-primary text-foreground ring-1 ring-brand-primary'
+                    : 'bg-canvas border-border-subtle text-foreground hover:border-control hover:text-foreground'
                 }`}
               >
-                <span className="max-w-[130px] truncate">
+                <span className="max-w-[180px] truncate">
                   {selectedSampleId
-                    ? SAMPLE_CHALLENGES.find((s) => s.id === selectedSampleId)?.label.split(' - ')[0] || 'Selected'
-                    : 'More Samples'}
+                    ? SAMPLE_CHALLENGES.find((s) => s.id === selectedSampleId)?.label.split(' - ')[0] || 'Sample loaded'
+                    : 'Load a sample'}
                 </span>
                 <ChevronDown
-                  className={`w-3.5 h-3.5 text-zinc-400 transition-transform duration-200 ${
-                    isSampleDropdownOpen ? 'rotate-180 text-[#88BDA4]' : ''
+                  className={`w-3.5 h-3.5 text-secondary transition-transform duration-200 ${
+                    isSampleDropdownOpen ? 'rotate-180 text-brand-primary' : ''
                   }`}
                   aria-hidden="true"
                 />
@@ -238,10 +163,10 @@ export function PasteChallengeBox({
                 <div
                   role="listbox"
                   aria-label="Sample challenges"
-                  className="absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-xl bg-[#0e1118] border-2 border-zinc-700/80 p-1.5 shadow-2xl z-50 backdrop-blur-xl animate-in fade-in zoom-in-95 duration-150"
+                  className="absolute left-0 top-full mt-2 w-[min(20rem,calc(100vw-3rem))] rounded-xl bg-surface border-2 border-control p-1 z-50 animate-in fade-in zoom-in-95 duration-150"
                 >
-                  <div className="px-2.5 py-1.5 text-[10px] font-mono uppercase tracking-wider text-zinc-400 border-b border-white/8 mb-1">
-                    Preset Challenges
+                  <div className="px-2 py-2 text-xs font-medium text-foreground border-b border-border-subtle mb-1">
+                    Built-in samples
                   </div>
                   <div className="space-y-1 max-h-64 overflow-y-auto pr-0.5">
                     {SAMPLE_CHALLENGES.map((sample) => {
@@ -253,18 +178,18 @@ export function PasteChallengeBox({
                           role="option"
                           aria-selected={isSelected}
                           onClick={() => handleSelectSample(sample.id)}
-                          className={`w-full text-left px-3 py-2.5 rounded-lg text-xs transition-colors cursor-pointer flex items-start justify-between gap-2.5 ${
+                          className={`w-full text-left px-3 py-2 rounded-lg text-xs transition-colors cursor-pointer flex items-start justify-between gap-2 ${
                             isSelected
-                              ? 'bg-[#1b202c] text-white border border-[#88BDA4]/30'
-                              : 'text-zinc-300 hover:bg-[#151821] hover:text-white'
+                              ? 'bg-surface-elevated text-foreground border border-brand-primary'
+                              : 'text-foreground hover:bg-surface-hover hover:text-foreground'
                           }`}
                         >
                           <div className="flex-1 min-w-0">
-                            <div className="font-medium text-zinc-100 truncate text-xs">
+                            <div className="font-medium text-foreground truncate text-xs">
                               {sample.label}
                             </div>
-                            <div className="flex items-center gap-2 mt-1 font-mono text-[10px] text-zinc-400">
-                              <span className="text-[#88BDA4]">Track {sample.track}</span>
+                            <div className="flex items-center gap-2 mt-1 font-mono text-xs text-secondary">
+                              <span className="text-brand-primary">Track {sample.track}</span>
                               <span>•</span>
                               <span>Level {sample.level}</span>
                               <span>•</span>
@@ -272,7 +197,7 @@ export function PasteChallengeBox({
                             </div>
                           </div>
                           {isSelected && (
-                            <Check className="w-4 h-4 text-[#88BDA4] shrink-0 mt-0.5" aria-hidden="true" />
+                            <Check className="w-4 h-4 text-brand-primary shrink-0 mt-0.5" aria-hidden="true" />
                           )}
                         </button>
                       );
@@ -287,7 +212,7 @@ export function PasteChallengeBox({
             type="button"
             onClick={handleClear}
             disabled={isEmpty}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#090A0F] text-zinc-400 hover:text-zinc-200 border border-white/10 hover:border-white/20 disabled:opacity-30 disabled:hover:text-zinc-400 transition-colors text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+            className="inline-flex min-h-11 items-center gap-1 px-3 rounded-lg bg-canvas text-foreground hover:text-foreground border border-border-subtle sm:min-h-9 hover:border-control disabled:opacity-30 disabled:hover:text-secondary transition-colors text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
             title="Clear textarea"
             aria-label="Clear challenge input"
           >
@@ -298,53 +223,27 @@ export function PasteChallengeBox({
       </div>
 
       {/* 3. Editor Surface with Guidance and Line Numbers */}
-      <div className="p-6 sm:p-7 space-y-4">
-        {/* Visual Guided Stepper for Users */}
-        <div className="p-3.5 rounded-xl bg-[#141824] border border-zinc-700/80 text-xs text-zinc-300 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-sm">
-          <div className="flex items-center gap-3">
-            <span className="w-6 h-6 rounded-full bg-[#88BDA4] text-[#090A0F] font-bold text-xs flex items-center justify-center shrink-0">
-              ?
-            </span>
-            <div className="leading-relaxed">
-              <span className="font-semibold text-white">How to use: </span>
-              <span>
-                Paste your AI-generated challenge text into the editor below, or click <strong className="text-[#88BDA4]">&quot;Load Sample&quot;</strong> above to load a demo instantly.
-              </span>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={handleQuickSample}
-            className="self-start md:self-auto shrink-0 inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#222838] hover:bg-[#2b3347] text-xs font-semibold text-white border border-zinc-600/80 transition-colors cursor-pointer"
-          >
-            <BookOpen className="w-3.5 h-3.5 text-[#88BDA4]" aria-hidden="true" />
-            <span>Load Quick Demo</span>
-          </button>
-        </div>
-
+      <div className="p-5 sm:p-7 space-y-4">
         {/* Warning notification if user attempts to launch without any input */}
         {inputWarning && (
-          <div className="p-3.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-xs text-amber-200 flex items-center justify-between gap-3 shadow-md animate-in fade-in duration-150">
-            <div className="flex items-center gap-2.5">
-              <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
-              <span>{inputWarning}</span>
-            </div>
+          <div role="alert" className="p-4 rounded-xl bg-surface border border-border-subtle text-sm text-status-warn flex flex-wrap items-center justify-between gap-3">
+            <span>{inputWarning}</span>
             <button
               type="button"
               onClick={handleQuickSample}
-              className="underline hover:text-white font-semibold cursor-pointer shrink-0"
+              className="min-h-11 underline hover:text-foreground font-semibold cursor-pointer shrink-0 sm:min-h-0"
             >
-              Load Sample Now
+              Load quick demo
             </button>
           </div>
         )}
 
-        <div className="relative flex rounded-xl border-2 border-zinc-700/80 bg-[#07080C] focus-within:border-[#88BDA4] focus-within:ring-2 focus-within:ring-[#88BDA4]/30 transition-all overflow-hidden shadow-inner">
+        <div className="relative flex h-80 sm:h-[26rem] rounded-xl border-2 border-control bg-canvas focus-within:border-brand-primary focus-within:ring-2 focus-within:ring-brand-primary overflow-hidden shadow-inner">
           {/* Gutter */}
           <div
             ref={gutterRef}
             aria-hidden="true"
-            className="w-12 py-4 pl-2 pr-3.5 font-mono text-[11px] font-semibold text-zinc-400 bg-[#121622] border-r-2 border-zinc-700/80 select-none text-right overflow-hidden shrink-0 leading-[1.625rem]"
+            className="w-12 py-4 pl-2 pr-4 font-mono text-xs font-semibold text-secondary bg-surface border-r border-control select-none text-right overflow-hidden shrink-0 leading-[1.625rem]"
           >
             {Array.from({ length: linesCount }, (_, i) => (
               <div key={i + 1}>{i + 1}</div>
@@ -380,7 +279,7 @@ Describe task specifications here...
 
 ---REFERENCE---
 // Correct reference answer...`}
-            className="w-full bg-[#07080C] p-4 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none resize-y leading-[1.625rem] min-h-[280px]"
+            className="w-full bg-canvas p-4 text-xs font-mono text-foreground placeholder:text-secondary focus:outline-none resize-none h-full overflow-y-auto leading-[1.625rem]"
             spellCheck={false}
             onKeyDown={(e) => {
               if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
@@ -393,68 +292,67 @@ Describe task specifications here...
           />
         </div>
 
-        {/* Live Validation Bar */}
+        {/* Live Validation Bar: launch lives here, next to the result. */}
+        <div>
         {isEmpty ? (
-          <div className="p-3.5 rounded-xl bg-[#141824] border border-zinc-700/80 text-xs text-zinc-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-inner">
-            <span className="flex items-center gap-2">
-              <span className="inline-block w-2.5 h-2.5 rounded-full bg-zinc-500 animate-pulse" />
-              <span>Awaiting challenge input. Paste AI output above or click &quot;Load Sample&quot;.</span>
-            </span>
-            <span className="font-mono text-[11px] text-zinc-400 font-semibold">0 characters</span>
+          <div className="p-4 rounded-xl bg-surface border border-control text-sm text-foreground flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <span role="status">Waiting for a challenge. Paste the AI reply above.</span>
+            <button
+              type="button"
+              onClick={handleQuickSample}
+              className="inline-flex min-h-11 items-center gap-1 self-start rounded-lg border border-control bg-surface-elevated px-3 text-sm font-semibold text-foreground hover:bg-surface-elevated transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary sm:self-auto sm:min-h-9"
+            >
+              <BookOpen className="w-4 h-4 text-brand-primary" aria-hidden="true" />
+              <span>Load quick demo</span>
+            </button>
           </div>
         ) : isValid && validation.challenge ? (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-[#0e1616] border-2 border-[#88BDA4] text-xs shadow-md">
-            <div className="flex items-center gap-3">
-              <div className="w-7 h-7 rounded-lg bg-[#88BDA4] text-[#090A0F] flex items-center justify-center shrink-0 shadow-sm">
-                <CheckCircle2 className="w-4 h-4 text-[#090A0F]" aria-hidden="true" />
-              </div>
-              <div className="flex items-center gap-2 sm:gap-2.5 text-zinc-200 font-mono text-xs flex-wrap">
-                <span className="text-[#88BDA4] font-bold">Valid Challenge</span>
-                <span className="text-zinc-500">|</span>
-                <span className="rounded-md bg-white/10 border border-white/15 px-2 py-0.5 text-zinc-100 font-semibold">
-                  Track {validation.challenge.metadata.track}
-                </span>
-                <span className="rounded-md bg-[#88BDA4]/15 border border-[#88BDA4]/40 px-2 py-0.5 text-[#88BDA4] font-bold">
-                  Level {validation.challenge.metadata.level}
-                </span>
-                <span className="rounded-md bg-white/10 border border-white/15 px-2 py-0.5 text-zinc-200">
-                  {validation.challenge.metadata.editableLanguage}
-                </span>
-                <span className="text-zinc-300">
-                  {validation.challenge.files.length} {validation.challenge.files.length === 1 ? 'file' : 'files'}
-                </span>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-surface border-2 border-brand-primary text-sm">
+            <div className="flex items-start gap-3">
+              <CheckCircle2 className="w-5 h-5 mt-0.5 shrink-0 text-brand-primary" aria-hidden="true" />
+              <div className="text-foreground" role="status">
+                <p className="font-semibold text-foreground">Challenge is valid</p>
+                <p className="mt-0.5 text-foreground">
+                  Track {validation.challenge.metadata.track} · Level {validation.challenge.metadata.level} ·{' '}
+                  {validation.challenge.metadata.editableLanguage} · {validation.challenge.files.length}{' '}
+                  {validation.challenge.files.length === 1 ? 'file' : 'files'}
+                </p>
               </div>
             </div>
 
-            <span className="text-xs font-mono text-[#88BDA4] font-semibold hidden sm:inline">
-              Ready to launch above
-            </span>
+            <button
+              type="button"
+              onClick={handleStart}
+              className="inline-flex min-h-11 items-center justify-center gap-2 px-5 rounded-xl bg-brand-primary hover:bg-brand-primary-hover text-brand-primary-foreground text-sm font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+            >
+              <span>Open in editor</span>
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            </button>
           </div>
         ) : (
           validation && !validation.valid && (
             <ValidationFeedback errors={validation.errors} fixPrompt={validation.fixPrompt} />
           )
         )}
+        </div>
       </div>
 
       {/* 4. Footer Actions */}
-      <div className="p-6 sm:p-7 pt-4 bg-[#0d0f17] border-t border-white/8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="p-5 sm:p-7 pt-4 bg-surface border-t border-border-subtle rounded-b-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           {onGoToPrompt && (
             <button
               type="button"
               onClick={onGoToPrompt}
-              className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-[#88BDA4] transition-colors font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] rounded"
+              className="inline-flex min-h-11 items-center gap-1 text-sm text-foreground hover:text-foreground transition-colors font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary rounded"
             >
-              <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Need to configure a prompt first? Back to Step 1</span>
+              <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+              <span>Back</span>
             </button>
           )}
         </div>
 
-        <span className="font-mono text-[11px] text-zinc-500">
-          {isValid ? 'Ready to launch at top' : 'Awaiting challenge block'}
-        </span>
+        <span className="text-xs text-secondary">Tip: Ctrl+Enter opens a valid challenge.</span>
       </div>
     </div>
   );
