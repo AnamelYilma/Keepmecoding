@@ -204,12 +204,12 @@ function run() {
   assert.ok(studioNow.includes('onShare={activeChallengeId ? () => setInviteOpen(true) : undefined}'), 'B6: Share hidden without a saved id');
   assert.ok(!studioNow.includes('`builtin:${activeChallenge.metadata.track}'), 'B6: fake builtin share id removed');
 
-  // B7: only tracks with built-in challenges are links; the rest show plain "Coming soon" text
+  // B7: only tracks with built-in challenges are links; the rest show plain "No challenges yet" text
   const builtinTracks = new Set(SAMPLE_CHALLENGES.map((c) => c.track));
   assert.ok(builtinTracks.size > 0 && builtinTracks.size < Object.keys(TRACK_DEFINITIONS).length, 'B7: some tracks have no built-in challenges');
   const trackGridSrc = read('src/components/marketing/TrackGrid.tsx');
   assert.ok(trackGridSrc.includes('availableTracks.includes(track.id) ? ('), 'B7: link rendered only for available tracks');
-  assert.ok(trackGridSrc.includes('Coming soon') && !/Coming soon[\s\S]{0,40}rounded-full/.test(trackGridSrc), 'B7: Coming soon is plain text, no pill');
+  assert.ok(trackGridSrc.includes('No challenges yet') && !/No challenges yet[\s\S]{0,40}rounded-full/.test(trackGridSrc), 'B7: No challenges yet is plain text, no pill');
   assert.ok(read('src/app/page.tsx').includes('SAMPLE_CHALLENGES.map((c) => c.track)'), 'B7: available tracks derived from built-in data on the server');
 
   console.log('--- Production Bug Regression Tests: All checks passed! ---');
