@@ -19,11 +19,11 @@ export function ManualCopyFallback({ label, text, onClose }: ManualCopyFallbackP
   }, [text]);
 
   return (
-    <div className="rounded-xl border border-amber-500/30 bg-[#090A0F] p-3.5 space-y-2.5 text-xs">
+    <div className="rounded-xl border border-border-subtle bg-canvas p-4 space-y-2 text-xs">
       <div role="alert" className="flex items-start gap-2">
-        <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-px" aria-hidden="true" />
-        <p className="text-zinc-300 leading-relaxed">
-          <span className="font-semibold text-amber-400">Copy failed.</span> Your browser blocked the clipboard. The text is selected below: press Ctrl+C (Cmd+C on Mac), or long-press and choose Copy.
+        <AlertCircle className="w-4 h-4 text-status-warn shrink-0 mt-px" aria-hidden="true" />
+        <p className="text-foreground leading-relaxed">
+          <span className="font-semibold text-status-warn">Copy failed.</span> Your browser blocked the clipboard. The text is selected below: press Ctrl+C (Cmd+C on Mac), or long-press and choose Copy.
         </p>
       </div>
       <textarea
@@ -32,13 +32,13 @@ export function ManualCopyFallback({ label, text, onClose }: ManualCopyFallbackP
         aria-label={label}
         value={text}
         onFocus={(e) => e.currentTarget.select()}
-        className="w-full h-32 resize-y rounded-lg border border-white/10 bg-[#11131A] p-2.5 font-mono text-[11px] leading-relaxed text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+        className="w-full h-32 resize-y rounded-lg border border-border-subtle bg-surface p-2 font-mono text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
       />
       <div className="flex justify-end">
         <button
           type="button"
           onClick={onClose}
-          className="inline-flex items-center justify-center min-h-11 sm:min-h-8 px-3.5 rounded-full border border-white/10 bg-[#11131A] hover:bg-[#171a24] text-zinc-200 font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+          className="inline-flex items-center justify-center min-h-11 sm:min-h-8 px-4 rounded-lg border border-border-subtle bg-surface hover:bg-surface-hover text-foreground font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
         >
           Done
         </button>
