@@ -1,12 +1,12 @@
 'use client';
 
-import { useMemo, useRef, useEffect } from 'react';
+import { useMemo, useRef, useEffect, useState, useSyncExternalStore } from 'react';
 import CodeMirror, { ReactCodeMirrorRef, EditorView, EditorState } from '@uiw/react-codemirror';
 import { Decoration } from '@codemirror/view';
 import { RangeSetBuilder } from '@codemirror/state';
 import { indentUnit, HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { color, oneDarkHighlightStyle, oneDarkTheme } from '@codemirror/theme-one-dark';
-import { Lock, FileCode, FileText } from 'lucide-react';
+import { Lock, FileCode, FileText, WrapText } from 'lucide-react';
 import { ChallengeFile, LineFeedbackItem } from '@/lib/types/challenge';
 import { getFileExtension, getLanguageExtension } from '@/lib/editor/languages';
 import { createLanguageIntelligence } from '@/lib/editor/languageIntelligence';
@@ -29,6 +29,16 @@ const editorTheme = [
     return replacement ? { ...spec, color: replacement } : spec;
   }))),
 ];
+
+const WRAP_STORAGE_KEY = 'editor-line-wrap';
+const noopSubscribe = () => () => {};
+const readSavedLineWrap = () => {
+  try {
+    return localStorage.getItem(WRAP_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
 
 // Indent unit per file extension, matching the starter code style. Anything else uses 2 spaces.
 const INDENT_BY_EXT: Record<string, string> = { py: '    ', rs: '    ', php: '    ', go: '\t' };
@@ -73,6 +83,18 @@ export function CodeEditor({
   isPrimaryEditable = false,
 }: CodeEditorProps) {
   const editorRef = useRef<ReactCodeMirrorRef>(null);
+  // Saved choice is read on the client only; the server renders wrap off.
+  const savedLineWrap = useSyncExternalStore(noopSubscribe, readSavedLineWrap, () => false);
+  const [lineWrapOverride, setLineWrapOverride] = useState<boolean | null>(null);
+  const lineWrap = lineWrapOverride ?? savedLineWrap;
+
+  const toggleLineWrap = () => {
+    const next = !lineWrap;
+    setLineWrapOverride(next);
+    try {
+      localStorage.setItem(WRAP_STORAGE_KEY, next ? '1' : '0');
+    } catch {}
+  };
 
   // Jump and scroll to line when targetJump or targetLine changes for the active file
   useEffect(() => {
@@ -143,10 +165,11 @@ export function CodeEditor({
   const extensions = useMemo(() => {
     const unit = INDENT_BY_EXT[ext] ?? '  ';
     const indent = [indentUnit.of(unit), EditorState.tabSize.of(unit === '\t' ? 4 : unit.length)];
+    if (lineWrap) indent.push(EditorView.lineWrapping);
     return languageExtension
       ? [languageExtension, ...indent, ...intelligenceExtensions, ...highlightExtension]
       : [...indent, ...intelligenceExtensions, ...highlightExtension];
-  }, [ext, languageExtension, intelligenceExtensions, highlightExtension]);
+  }, [ext, languageExtension, intelligenceExtensions, highlightExtension, lineWrap]);
 
   const goodCount = activeFileFeedback.filter((f) => f.status === 'good').length;
   const issueCount = activeFileFeedback.filter((f) => f.status === 'issue').length;
@@ -181,6 +204,21 @@ export function CodeEditor({
               )}
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={toggleLineWrap}
+            aria-pressed={lineWrap}
+            title={lineWrap ? 'Turn off line wrap' : 'Wrap long lines'}
+            className={`inline-flex items-center gap-1 min-h-8 px-2 rounded-md font-mono text-xs border transition-colors ${
+              lineWrap
+                ? 'border-brand-primary text-brand-primary'
+                : 'border-border-subtle text-secondary hover:text-foreground'
+            }`}
+          >
+            <WrapText className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Wrap</span>
+          </button>
 
           {!file.isEditable ? (
             <span
