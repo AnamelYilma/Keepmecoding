@@ -24,7 +24,7 @@ async function AgentKeysContent() {
 
 export default function AgentKeysRoute() {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-zinc-950" />}>
+    <Suspense fallback={<div className="min-h-dvh bg-canvas" role="status" aria-label="Loading" />}>
       <AgentKeysContent />
     </Suspense>
   );
