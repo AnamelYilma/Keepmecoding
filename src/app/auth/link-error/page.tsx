@@ -1,30 +1,28 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
-import { AlertCircle, ArrowRight } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
 import AuthFrame from '../AuthFrame';
 
-export const metadata: Metadata = { title: 'Email link expired | KeepCoding' };
+export const metadata: Metadata = { title: 'Email link no longer works | KeepCoding' };
 
+// Reached when an email link is missing its code, expired or already used.
+// Nothing was changed, so the page never says a reset worked.
 export default function AuthLinkErrorPage() {
   return (
-    <AuthFrame mode="login">
+    <AuthFrame mode="reset">
       <div className="auth-form-heading">
-        <p className="auth-eyebrow">
-          <AlertCircle size={14} aria-hidden="true" />
-          <span>EMAIL LINK EXPIRED</span>
-        </p>
-        <h2>This link cannot be used.</h2>
+        <h1>This email link no longer works</h1>
         <p>
-          The verification link has expired or has already been used. You can request a fresh reset
-          link, or sign in if your account is already active.
+          The link may have expired, been used already, or been copied only in part. Opening it
+          changed nothing in your account. Ask for a new link to continue.
         </p>
       </div>
-      <div className="auth-form auth-link-actions">
+      <div className="auth-link-actions">
         <Link className="auth-submit" href="/forgot-password">
           <span>Request a new link</span>
           <ArrowRight size={17} aria-hidden="true" />
         </Link>
-        <Link className="auth-link-secondary" href="/login">
+        <Link className="auth-text-link" href="/login">
           Back to sign in
         </Link>
       </div>
