@@ -107,6 +107,9 @@ export async function PATCH(request: NextRequest) {
       email: user.email,
       password: currentPassword,
     });
+    if (verifyError && verifyError.code !== 'invalid_credentials') {
+      return NextResponse.json({ error: 'Verification failed. Please try again later.' }, { status: 503 });
+    }
     if (verifyError) {
       return NextResponse.json(
         { error: 'Current password is incorrect.' },
