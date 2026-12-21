@@ -72,18 +72,18 @@ export function SpacedRepetitionPanel({ userId }: SpacedRepetitionPanelProps) {
   return (
     <section
       aria-label="Spaced repetition review queue"
-      className="mt-6 rounded-xl border border-zinc-800 bg-zinc-900 p-4 sm:p-5 space-y-4"
+      className="mt-6 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5 space-y-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-zinc-950 border border-zinc-800 flex items-center justify-center text-[#88BDA4]">
+        <div className="flex items-center gap-2">
+          <div className="w-8 h-8 rounded-lg bg-canvas border border-border-subtle flex items-center justify-center text-brand-primary">
             <Clock className="w-4 h-4" aria-hidden="true" />
           </div>
           <div>
-            <h2 className="text-sm font-semibold text-zinc-100">
+            <h2 className="text-sm font-semibold text-foreground">
               Spaced Repetition Queue
             </h2>
-            <p className="text-xs text-zinc-400">
+            <p className="text-xs text-secondary">
               {dueItems.length > 0
                 ? `${dueItems.length} ${dueItems.length === 1 ? 'drill is' : 'drills are'} due to solve again from scratch.`
                 : `${items.length} scheduled ${items.length === 1 ? 'drill' : 'drills'} waiting for review.`}
@@ -95,7 +95,7 @@ export function SpacedRepetitionPanel({ userId }: SpacedRepetitionPanelProps) {
           <button
             type="button"
             onClick={() => setShowUpcoming((prev) => !prev)}
-            className="text-xs font-mono text-zinc-300 hover:text-white border border-zinc-700 bg-zinc-950 px-3 py-1.5 rounded-lg cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+            className="text-xs font-mono text-foreground hover:text-foreground border border-control bg-canvas px-3 py-2 rounded-lg cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
           >
             {showUpcoming ? `Show Due Only (${dueItems.length})` : `Show All Scheduled (${items.length})`}
           </button>
@@ -112,46 +112,46 @@ export function SpacedRepetitionPanel({ userId }: SpacedRepetitionPanelProps) {
               key={item.key}
               className={`rounded-xl border p-4 flex flex-col justify-between gap-3 ${
                 isDue
-                  ? 'bg-zinc-950 border-[#88BDA4]/40'
-                  : 'bg-zinc-950/70 border-zinc-800'
+                  ? 'bg-canvas border-brand-primary'
+                  : 'bg-canvas border-border-subtle'
               }`}
             >
-              <div className="space-y-1.5">
+              <div className="space-y-1">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-[11px] font-mono">
-                    <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-200 font-semibold">
+                  <div className="flex items-center gap-1 text-xs font-mono">
+                    <span className="px-2 py-0.5 rounded bg-surface border border-border-subtle text-foreground font-semibold">
                       {item.language}
                     </span>
-                    <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
+                    <span className="px-2 py-0.5 rounded bg-surface border border-border-subtle text-secondary">
                       L{item.level}
                     </span>
-                    <span className="text-zinc-500">Rep #{item.repetitionCount + 1}</span>
+                    <span className="text-secondary">Rep #{item.repetitionCount + 1}</span>
                   </div>
 
                   <span
-                    className={`font-mono text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                    className={`font-mono text-xs font-semibold px-2 py-0.5 rounded border ${
                       isDue
-                        ? 'text-[#88BDA4] border-[#88BDA4]/40 bg-zinc-900'
-                        : 'text-zinc-400 border-zinc-800 bg-zinc-900'
+                        ? 'text-brand-primary border-brand-primary bg-surface'
+                        : 'text-secondary border-border-subtle bg-surface'
                     }`}
                   >
                     {dueLabel}
                   </span>
                 </div>
 
-                <h3 className="text-sm font-medium text-zinc-100 line-clamp-1">
+                <h3 className="text-sm font-medium text-foreground line-clamp-1">
                   {item.title}
                 </h3>
 
-                <div className="text-[11px] font-mono text-zinc-400">
+                <div className="text-xs font-mono text-secondary">
                   Last result:{' '}
                   <span
                     className={
                       item.lastVerdict === 'PASS'
-                        ? 'text-emerald-400'
+                        ? 'text-status-pass'
                         : item.lastVerdict === 'PARTIAL'
-                        ? 'text-amber-400'
-                        : 'text-rose-400'
+                        ? 'text-status-warn'
+                        : 'text-status-fail'
                     }
                   >
                     {item.lastVerdict === 'GAVE_UP' ? 'Studied (Give Up)' : item.lastVerdict}
@@ -159,7 +159,7 @@ export function SpacedRepetitionPanel({ userId }: SpacedRepetitionPanelProps) {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-800/80">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border-subtle">
                 <div className="flex items-center gap-1">
                   {[1, 3, 10].map((days) => (
                     <button
@@ -167,10 +167,10 @@ export function SpacedRepetitionPanel({ userId }: SpacedRepetitionPanelProps) {
                       type="button"
                       onClick={() => handleReschedule(item.key, days)}
                       title={`Ask again in ${days} day${days > 1 ? 's' : ''}`}
-                      className={`px-2 py-1 rounded text-[10px] font-mono border cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4] ${
+                      className={`px-2 py-1 rounded text-xs font-mono border cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
                         item.intervalDays === days
-                          ? 'border-[#88BDA4]/50 text-[#88BDA4] bg-zinc-900'
-                          : 'border-zinc-800 text-zinc-400 hover:text-zinc-200 bg-zinc-900'
+                          ? 'border-brand-primary text-brand-primary bg-surface'
+                          : 'border-border-subtle text-secondary hover:text-foreground bg-surface'
                       }`}
                     >
                       {days}d
@@ -180,7 +180,7 @@ export function SpacedRepetitionPanel({ userId }: SpacedRepetitionPanelProps) {
                     type="button"
                     onClick={() => handleStopRepeating(item.key)}
                     title="Stop repeating this drill"
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-mono border border-zinc-800 text-zinc-400 hover:text-rose-300 hover:border-rose-500/30 bg-zinc-900 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-mono border border-border-subtle text-secondary hover:text-status-fail hover:border-control bg-surface cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
                   >
                     <Check className="w-2.5 h-2.5" aria-hidden="true" />
                     <span>Stop</span>
@@ -190,7 +190,7 @@ export function SpacedRepetitionPanel({ userId }: SpacedRepetitionPanelProps) {
                 <button
                   type="button"
                   onClick={() => handleSolveFromScratch(item)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#88BDA4] hover:bg-[#9cd1b8] px-3 py-1.5 text-xs font-semibold text-zinc-950 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88BDA4]"
+                  className="inline-flex items-center gap-1 rounded-lg bg-brand-primary hover:bg-brand-primary-hover px-3 py-2 text-xs font-semibold text-brand-primary-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
                 >
                   <RotateCcw className="w-3 h-3" aria-hidden="true" />
                   <span>Solve from Scratch</span>
