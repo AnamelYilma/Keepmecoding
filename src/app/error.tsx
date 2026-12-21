@@ -2,7 +2,7 @@
 
 import { useEffect } from 'react';
 import Link from 'next/link';
-import { AlertCircle, ArrowLeft, RotateCcw } from 'lucide-react';
+import { ArrowLeft, RotateCcw } from 'lucide-react';
 
 export default function AppError({
   error,
@@ -12,39 +12,40 @@ export default function AppError({
   reset: () => void;
 }) {
   useEffect(() => {
+    // Details go to the console for debugging; the page never shows the raw message.
     console.error('Unhandled page error:', error);
   }, [error]);
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center px-4 py-16 font-sans">
-      <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900/70 p-8 text-center shadow-xl">
-        <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full border border-rose-500/30 bg-rose-500/10 text-rose-400">
-          <AlertCircle size={22} aria-hidden="true" />
-        </div>
-        <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
-          Something went wrong on our end
-        </h1>
-        <p className="mt-2.5 text-sm leading-6 text-zinc-400">
-          We ran into an unexpected problem loading this page. Please try again, or head back home.
+    <main className="flex min-h-dvh items-center justify-center bg-canvas px-4 py-16 font-sans text-foreground">
+      <div className="w-full max-w-md" role="alert">
+        <h1 className="text-2xl font-semibold">This page could not load</h1>
+        <p className="mt-3 text-base leading-relaxed text-secondary">
+          Something went wrong on our side. Try again, or go back to the home page.
         </p>
-        <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:justify-center">
+        {error.digest ? (
+          <p className="mt-3 text-sm text-secondary">
+            Error reference: <span className="font-mono text-foreground">{error.digest}</span>
+          </p>
+        ) : null}
+        <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-6">
           <button
             type="button"
             onClick={reset}
-            className="inline-flex items-center justify-center gap-2 rounded-full bg-[#88bda4] px-5 py-2.5 text-sm font-medium text-zinc-950 transition-colors hover:bg-[#9cd1b8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#88bda4]"
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-md bg-brand-primary px-5 text-base font-semibold text-brand-primary-foreground transition-colors hover:bg-brand-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
           >
-            <RotateCcw size={15} aria-hidden="true" />
-            Try again
+            <RotateCcw size={16} aria-hidden="true" />
+            <span>Try again</span>
           </button>
           <Link
             href="/"
-            className="inline-flex items-center justify-center gap-2 rounded-full border border-zinc-700 bg-zinc-900 px-5 py-2.5 text-sm font-medium text-zinc-200 transition-colors hover:border-zinc-600 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400"
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 text-base text-foreground underline decoration-brand-primary underline-offset-4 hover:decoration-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
           >
-            <ArrowLeft size={15} aria-hidden="true" />
-            Go home
+            <ArrowLeft size={16} aria-hidden="true" />
+            <span>KeepCoding home</span>
           </Link>
         </div>
       </div>
-    </div>
+    </main>
   );
 }
