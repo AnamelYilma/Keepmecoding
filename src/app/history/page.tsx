@@ -31,7 +31,7 @@ export default function HistoryRoute() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen bg-zinc-950 text-zinc-400 p-8 text-center text-sm">
+        <div className="min-h-dvh bg-canvas text-secondary p-8 text-center text-sm">
           Loading practice history...
         </div>
       }
