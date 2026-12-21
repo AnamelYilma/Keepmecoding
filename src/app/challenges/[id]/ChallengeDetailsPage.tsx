@@ -17,7 +17,7 @@ import { humanizeClientError, readJsonSafely, responseErrorMessage } from '@/lib
 type ChallengeDetailsRecord = Omit<PublicChallengeRecord, 'challenge'> & { challenge: Challenge };
 
 function ChallengeDetailsSkeleton() {
-  const block = 'rounded bg-zinc-800 animate-pulse';
+  const block = 'rounded bg-selected animate-pulse';
   return (
     <main className="flex-1" aria-busy="true">
       <p className="sr-only" role="status">Loading challenge</p>
@@ -26,7 +26,7 @@ function ChallengeDetailsSkeleton() {
           <div className={`h-5 w-32 ${block}`} />
           <div className={`h-8 w-36 rounded-xl ${block}`} />
         </div>
-        <div className="mt-5 border-b border-zinc-800 pb-6">
+        <div className="mt-5 border-b border-border-subtle pb-6">
           <div className="flex gap-2">
             <div className={`h-5 w-20 ${block}`} />
             <div className={`h-5 w-16 ${block}`} />
@@ -39,20 +39,20 @@ function ChallengeDetailsSkeleton() {
         </div>
         <div className="grid gap-5 py-6 lg:grid-cols-[minmax(0,1fr)_280px]">
           <div className="space-y-5">
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-5 space-y-3">
+            <div className="rounded-xl border border-border-subtle bg-surface p-5 space-y-3">
               <div className={`h-4 w-40 ${block}`} />
               <div className={`h-3 w-full ${block}`} />
               <div className={`h-3 w-5/6 ${block}`} />
               <div className={`h-3 w-4/6 ${block}`} />
             </div>
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-5 space-y-3">
+            <div className="rounded-xl border border-border-subtle bg-surface p-5 space-y-3">
               <div className={`h-4 w-36 ${block}`} />
               <div className={`h-3 w-full ${block}`} />
               <div className={`h-3 w-3/4 ${block}`} />
               <div className={`h-16 w-full rounded-lg ${block}`} />
             </div>
           </div>
-          <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-5 space-y-3 h-fit">
+          <div className="rounded-xl border border-border-subtle bg-surface p-5 space-y-3 h-fit">
             <div className={`h-4 w-32 ${block}`} />
             <div className={`h-3 w-full ${block}`} />
             <div className={`h-10 w-full rounded-lg ${block}`} />
@@ -84,6 +84,9 @@ export default function ChallengeDetailsPage({
   const [inviteOpen, setInviteOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  // Load failures that may pass on their own (server or network) get a Retry; 4xx answers do not.
+  const [loadRetryable, setLoadRetryable] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -91,20 +94,37 @@ export default function ChallengeDetailsPage({
       .then(async (response) => {
         const body = await readJsonSafely(response);
         if (!response.ok || !body) {
+          if (response.status >= 500) {
+            if (active) {
+              setLoadRetryable(true);
+              setError('This challenge could not be loaded right now. Try again in a moment.');
+            }
+            return;
+          }
           throw new Error(responseErrorMessage(body, response.status, 'Could not load challenge.'));
         }
         if (active) {
+          setError('');
           const loaded = body.challenge as ChallengeDetailsRecord;
           setChallenge(loaded);
           setAttempts(body.attempts as ChallengeAttempt[] | undefined);
           setIsOwner(Boolean(body.isOwner || (initialUser && initialUser.id === loaded.owner_id)));
         }
       })
-      .catch((cause: unknown) =>
-        active && setError(humanizeClientError(cause, 'We could not load this challenge. Please try again.'))
-      );
+      .catch((cause: unknown) => {
+        if (!active) return;
+        // A TypeError here means the request never reached the server.
+        setLoadRetryable(cause instanceof TypeError);
+        setError(humanizeClientError(cause, 'We could not load this challenge. Please try again.'));
+      });
     return () => { active = false; };
-  }, [id, initialUser]);
+  }, [id, initialUser, reloadNonce]);
+
+  function retryLoad() {
+    setError('');
+    setLoadRetryable(false);
+    setReloadNonce((n) => n + 1);
+  }
 
   async function start() {
     if (!challenge) return;
@@ -186,12 +206,23 @@ export default function ChallengeDetailsPage({
 
   if (error && !challenge) {
     return (
-      <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans">
+      <div className="min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
         <AppNav user={initialUser} />
         <main className="flex-1 px-4 py-16">
           <div className="mx-auto max-w-3xl">
-            <p className="rounded-lg border border-rose-500/30 p-4 text-rose-300" role="alert">{error}</p>
-            <Link href="/challenges" className="mt-4 inline-block text-sm text-zinc-300 underline">Back to library</Link>
+            <p className="rounded-lg border border-border-subtle p-4 text-status-fail" role="alert">{error}</p>
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              {loadRetryable && (
+                <button
+                  type="button"
+                  onClick={retryLoad}
+                  className="inline-flex min-h-11 items-center rounded-lg bg-brand-primary px-4 text-sm font-semibold text-brand-primary-foreground hover:bg-brand-primary-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
+                >
+                  Try again
+                </button>
+              )}
+              <Link href="/challenges" className="inline-flex min-h-11 items-center text-sm text-foreground underline">Back to library</Link>
+            </div>
           </div>
         </main>
       </div>
@@ -200,7 +231,7 @@ export default function ChallengeDetailsPage({
 
   if (!challenge) {
     return (
-      <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans">
+      <div className="min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
         <AppNav user={initialUser} />
         <ChallengeDetailsSkeleton />
       </div>
@@ -208,12 +239,12 @@ export default function ChallengeDetailsPage({
   }
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans">
+    <div className="min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
       <AppNav user={initialUser} />
       <main className="flex-1">
         <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <Link href="/challenges" className="inline-flex items-center gap-2 text-sm text-zinc-400 hover:text-zinc-100">
+            <Link href="/challenges" className="inline-flex min-h-11 items-center gap-2 text-sm text-foreground hover:text-foreground">
               <ArrowLeft size={15} aria-hidden="true" /> Challenge Library
             </Link>
             <div className="flex flex-wrap items-center gap-2">
@@ -222,7 +253,7 @@ export default function ChallengeDetailsPage({
                   <button
                     type="button"
                     onClick={() => setEditOpen(true)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-zinc-500 hover:bg-zinc-800 transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-xl border border-control bg-surface px-3 py-2 text-xs font-medium text-foreground hover:border-border-subtle hover:bg-selected transition-colors cursor-pointer"
                   >
                     <Pencil size={13} aria-hidden="true" />
                     <span>Edit</span>
@@ -231,7 +262,7 @@ export default function ChallengeDetailsPage({
                     type="button"
                     onClick={() => void toggleVisibility()}
                     disabled={togglingVisibility}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-zinc-500 hover:bg-zinc-800 disabled:opacity-50 transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-xl border border-control bg-surface px-3 py-2 text-xs font-medium text-foreground hover:border-border-subtle hover:bg-selected disabled:opacity-50 transition-colors cursor-pointer"
                   >
                     {challenge.visibility === 'public' ? (
                       <>
@@ -251,7 +282,7 @@ export default function ChallengeDetailsPage({
                       setDeleteError('');
                       setDeleteOpen(true);
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-rose-400 hover:bg-zinc-800 transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-xl border border-border-subtle bg-surface px-3 py-2 text-xs font-medium text-status-fail hover:bg-selected transition-colors cursor-pointer"
                   >
                     <Trash2 size={13} aria-hidden="true" />
                     <span>Delete</span>
@@ -261,10 +292,10 @@ export default function ChallengeDetailsPage({
               <button
                 type="button"
                 onClick={() => setInviteOpen(true)}
-                className="inline-flex items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900/90 hover:bg-zinc-800 hover:border-zinc-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-100 transition-all cursor-pointer shadow-sm active:scale-95"
+                className="inline-flex items-center gap-2 rounded-xl border border-control bg-surface hover:bg-selected hover:border-border-subtle px-4 py-2 text-xs font-semibold text-foreground cursor-pointer active:scale-95"
                 title="Share this challenge with others"
               >
-                <Share2 size={14} className="text-[#88BDA4]" aria-hidden="true" />
+                <Share2 size={14} className="text-brand-primary" aria-hidden="true" />
                 <span>Share Challenge</span>
               </button>
             </div>
@@ -273,38 +304,38 @@ export default function ChallengeDetailsPage({
             <p
               role="status"
               aria-live="polite"
-              className="mt-4 rounded-lg border border-emerald-500/30 bg-zinc-900 px-3.5 py-2 text-xs text-emerald-400"
+              className="mt-4 rounded-lg border border-border-subtle bg-surface px-4 py-2 text-xs text-status-pass"
             >
               {statusMessage}
             </p>
           )}
-          <header className="mt-5 border-b border-zinc-800 pb-6">
+          <header className="mt-5 border-b border-border-subtle pb-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-                <span className="font-mono bg-zinc-800 px-2 py-0.5 rounded border border-zinc-700/60 text-zinc-300 font-semibold">{challenge.language}</span>
-                <span className="bg-zinc-800 px-2 py-0.5 rounded border border-zinc-700/60">Level {challenge.level}</span>
-                <span className="bg-zinc-800 px-2 py-0.5 rounded border border-zinc-700/60">{challenge.challenge_type}</span>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-secondary">
+                <span className="font-mono bg-selected px-2 py-0.5 rounded border border-control text-foreground font-semibold">{challenge.language}</span>
+                <span className="bg-selected px-2 py-0.5 rounded border border-control">Level {challenge.level}</span>
+                <span className="bg-selected px-2 py-0.5 rounded border border-control">{challenge.challenge_type}</span>
                 <span>· {challenge.topic}</span>
                 {challenge.visibility === 'temporary' && (
-                  <span className="inline-flex items-center gap-1 text-[11px] text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded border border-amber-400/20">
+                  <span className="inline-flex items-center gap-1 text-xs text-status-warn bg-surface px-2 py-0.5 rounded border border-border-subtle">
                     <Timer size={12} aria-hidden="true" /> Temporary
                   </span>
                 )}
                 {challenge.visibility === 'private' && (
-                  <span className="inline-flex items-center gap-1 text-[11px] text-zinc-400 bg-zinc-800 px-2 py-0.5 rounded border border-zinc-700">
+                  <span className="inline-flex items-center gap-1 text-xs text-secondary bg-selected px-2 py-0.5 rounded border border-control">
                     <Lock size={12} aria-hidden="true" /> Private
                   </span>
                 )}
                 {challenge.visibility === 'public' && (
-                  <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400 bg-emerald-400/10 px-2 py-0.5 rounded border border-emerald-400/20">
+                  <span className="inline-flex items-center gap-1 text-xs text-status-pass bg-surface px-2 py-0.5 rounded border border-border-subtle">
                     <Globe size={12} aria-hidden="true" /> Public
                   </span>
                 )}
               </div>
             </div>
             <h1 className="mt-3 text-3xl font-semibold tracking-tight">{challenge.title}</h1>
-            <p className="mt-3 max-w-3xl leading-6 text-zinc-300">{challenge.summary}</p>
-            <p className="mt-3 text-xs text-zinc-500">
+            <p className="mt-3 max-w-3xl leading-6 text-foreground">{challenge.summary}</p>
+            <p className="mt-3 text-xs text-secondary">
               Created by {challenge.owner_name}
               {challenge.created_at && (
                 <>
@@ -318,22 +349,22 @@ export default function ChallengeDetailsPage({
           <div className="grid gap-5 py-6 lg:grid-cols-[minmax(0,1fr)_280px]">
             <div className="space-y-5">
               {challenge.reason && (
-                <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+                <section className="rounded-xl border border-border-subtle bg-surface p-5">
                   <h2 className="text-sm font-semibold">Why this problem matters</h2>
-                  <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-zinc-300">{challenge.reason}</p>
+                  <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-foreground">{challenge.reason}</p>
                 </section>
               )}
               {challenge.learning_goal && (
-                <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+                <section className="rounded-xl border border-border-subtle bg-surface p-5">
                   <h2 className="text-sm font-semibold">Practice goal</h2>
-                  <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-zinc-300">{challenge.learning_goal}</p>
+                  <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-foreground">{challenge.learning_goal}</p>
                 </section>
               )}
-              <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+              <section className="rounded-xl border border-border-subtle bg-surface p-5">
                 <h2 className="text-sm font-semibold mb-3">Task Specification</h2>
                 <TaskSpecificationView task={challenge.challenge.task} challengeType={challenge.challenge_type} />
-                <h3 className="mt-5 text-xs font-semibold uppercase tracking-wider text-zinc-400">Files in this challenge</h3>
-                <ul className="mt-2 space-y-2 font-mono text-xs text-zinc-300">
+                <h3 className="mt-5 text-xs font-semibold text-secondary">Files in this challenge</h3>
+                <ul className="mt-2 space-y-2 font-mono text-xs text-foreground">
                   {challenge.challenge.files.map((file) => (
                     <li key={file.path} className="flex items-center gap-2">
                       <span>{file.isEditable ? 'Edit' : <Lock size={12} aria-label="Read only" />}</span>
@@ -341,13 +372,13 @@ export default function ChallengeDetailsPage({
                     </li>
                   ))}
                 </ul>
-                <h3 className="mt-5 text-xs font-semibold uppercase tracking-wider text-zinc-400">Examples</h3>
+                <h3 className="mt-5 text-xs font-semibold text-secondary">Examples</h3>
                 <ul className="mt-2 space-y-2">
                   {challenge.challenge.tests.map((test, index) => (
-                    <li key={`${test.input}-${index}`} className="rounded-lg bg-zinc-950 p-3 text-xs">
-                      <p className="text-zinc-400">{test.description || `Test ${index + 1}`}</p>
-                      <p className="mt-1 font-mono text-zinc-300">Input: {test.input}</p>
-                      <p className="font-mono text-zinc-300">Expected: {test.expected}</p>
+                    <li key={`${test.input}-${index}`} className="rounded-lg bg-canvas p-3 text-xs">
+                      <p className="text-secondary">{test.description || `Test ${index + 1}`}</p>
+                      <p className="mt-1 font-mono text-foreground">Input: {test.input}</p>
+                      <p className="font-mono text-foreground">Expected: {test.expected}</p>
                     </li>
                   ))}
                 </ul>
@@ -355,27 +386,27 @@ export default function ChallengeDetailsPage({
             </div>
 
             <aside className="space-y-4">
-              <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+              <section className="rounded-xl border border-border-subtle bg-surface p-5">
                 <h2 className="font-semibold">Ready to practice?</h2>
-                <p className="mt-2 text-sm leading-6 text-zinc-400">Work through the task in the KeepCoding workspace.</p>
+                <p className="mt-2 text-sm leading-6 text-secondary">Work through the task in the KeepCoding workspace.</p>
                 <button
                   type="button"
                   onClick={() => void start()}
                   disabled={starting}
-                  className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#88BDA4] px-4 py-2.5 text-sm font-semibold text-zinc-950 hover:bg-[#9cd1b8] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-300"
+                  className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-brand-primary px-4 py-2 text-sm font-semibold text-brand-primary-foreground hover:bg-brand-primary-hover disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
                 >
                   {starting ? 'Starting...' : 'Try challenge'} <ArrowRight size={15} aria-hidden="true" />
                 </button>
                 <button
                   type="button"
                   onClick={() => setInviteOpen(true)}
-                  className="mt-2.5 inline-flex w-full items-center justify-center gap-2 rounded-lg border border-zinc-700 bg-zinc-950 px-4 py-2 text-xs font-semibold text-zinc-200 hover:border-zinc-500 hover:bg-zinc-800 transition-colors cursor-pointer"
+                  className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-lg border border-control bg-canvas px-4 py-2 text-xs font-semibold text-foreground hover:border-border-subtle hover:bg-selected transition-colors cursor-pointer"
                 >
-                  <Share2 size={14} className="text-[#88BDA4]" aria-hidden="true" />
+                  <Share2 size={14} className="text-brand-primary" aria-hidden="true" />
                   <span>{challenge.visibility === 'public' ? 'Share Challenge' : 'Invite Developers'}</span>
                 </button>
                 {error && (
-                  <p className="mt-3 text-xs text-rose-300" role="alert">
+                  <p className="mt-3 text-xs text-status-fail" role="alert">
                     {error}{' '}
                     {error.toLowerCase().includes('sign in') && (
                       <Link href={`/login?next=${encodeURIComponent(`/challenges/${id}`)}`} className="underline">Sign in</Link>
@@ -384,17 +415,17 @@ export default function ChallengeDetailsPage({
                 )}
               </section>
               {attempts && (
-                <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+                <section className="rounded-xl border border-border-subtle bg-surface p-5">
                   <h2 className="font-semibold">Solver activity</h2>
-                  <p className="mt-1 text-xs text-zinc-400">Only you can see the people who tried this challenge.</p>
+                  <p className="mt-1 text-xs text-secondary">Only you can see the people who tried this challenge.</p>
                   {attempts.length === 0 ? (
-                    <p className="mt-3 text-sm text-zinc-500">No attempts yet.</p>
+                    <p className="mt-3 text-sm text-secondary">No attempts yet.</p>
                   ) : (
-                    <ul className="mt-3 divide-y divide-zinc-800">
+                    <ul className="mt-3 divide-y divide-border-subtle">
                       {attempts.map((attempt) => (
                         <li key={attempt.solver_id} className="py-3">
-                          <p className="text-sm text-zinc-200">{attempt.solver_name}</p>
-                          <p className="mt-1 text-xs text-zinc-500">
+                          <p className="text-sm text-foreground">{attempt.solver_name}</p>
+                          <p className="mt-1 text-xs text-secondary">
                             {attempt.completed_at ? 'Completed' : 'Started'} · {new Date(attempt.started_at).toLocaleDateString()}
                           </p>
                         </li>
