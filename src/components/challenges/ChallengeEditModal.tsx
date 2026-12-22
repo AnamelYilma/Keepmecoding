@@ -140,7 +140,7 @@ export function ChallengeEditModal({
   }
 
   const inputClass =
-    'w-full rounded-lg border border-control bg-canvas px-3 py-2 text-sm text-foreground placeholder:text-secondary focus:border-border-subtle focus:outline-none';
+    'w-full rounded-lg border border-control bg-canvas px-3 py-2 text-sm text-foreground placeholder:text-secondary focus:border-brand-primary';
 
   return (
     <div
