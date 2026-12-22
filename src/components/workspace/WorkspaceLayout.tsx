@@ -494,7 +494,7 @@ export function WorkspaceLayout({
             <span
               aria-hidden="true"
               className={`w-10 h-0.5 rounded-lg transition-colors ${
-                isPlanResizing ? 'bg-brand-primary' : 'bg-surface-elevated group-hover:bg-surface-hover'
+                isPlanResizing ? 'bg-brand-primary' : 'bg-control group-hover:bg-secondary'
               }`}
             />
           </div>
@@ -561,7 +561,7 @@ export function WorkspaceLayout({
             <span
               aria-hidden="true"
               className={`h-10 w-0.5 rounded-lg transition-colors ${
-                isResizing ? 'bg-brand-primary' : 'bg-surface-elevated group-hover:bg-surface-hover'
+                isResizing ? 'bg-brand-primary' : 'bg-control group-hover:bg-secondary'
               }`}
             />
           </div>
