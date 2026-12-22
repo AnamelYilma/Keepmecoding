@@ -62,8 +62,12 @@ const heroContent = fs.readFileSync(path.join(marketingDir, 'HeroSection.tsx'), 
 assert(!heroContent.includes('clipPath'), 'HeroSection does not use rigid SVG clipPath notches');
 assert(!heroContent.includes('InteractiveHeroWorkbench'), 'HeroSection has no artificial code box');
 assert(!heroContent.includes('StudioCodeBox'), 'HeroSection keeps code box out of the hero');
-assert(heroContent.includes('Code by') && heroContent.includes('hand.'), 'HeroSection keeps the Code by hand brand line');
+assert(/\bCode<\/span>\s*<span[^>]*>by<\/span>\s*<span[^>]*>hand\./.test(heroContent), 'HeroSection keeps the Code by hand brand line');
 assert(heroContent.includes('/signup') && heroContent.includes('You need an account'), 'HeroSection pairs one start action with the sign-in requirement');
+
+assert(heroContent.includes('/images/coder-keycap.png'), 'Hero keeps the keycap scene');
+assert(!heroContent.includes('<svg') && !heroContent.includes('Daily coding practice'), 'Hero omits the underline and badge');
+assert(heroContent.includes('/challenges') && heroContent.includes('{drillCount}'), 'Browse shows the live drill count');
 
 const studioContent = fs.readFileSync(path.join(marketingDir, 'StudioFeatureSection.tsx'), 'utf8');
 assert(studioContent.includes('StudioCodeBox'), 'StudioFeatureSection includes StudioCodeBox after Section 02');
@@ -93,6 +97,15 @@ assert(pageContent.includes('PromptCreatorSection'), 'src/app/page.tsx includes 
 assert(pageContent.includes('McpFeatureSection'), 'src/app/page.tsx includes McpFeatureSection');
 assert(pageContent.includes('InvitesFeatureSection'), 'src/app/page.tsx includes InvitesFeatureSection');
 assert(pageContent.includes('TrackGrid'), 'src/app/page.tsx includes TrackGrid');
+
+const order = ['MarketingNav', 'HeroSection', 'ValuePillars', 'StudioFeatureSection', 'PromptCreatorSection',
+  'McpFeatureSection', 'InvitesFeatureSection', 'TrackGrid', 'DeliberatePracticeCTA', 'MarketingFooter'];
+let previous = -1;
+for (const component of order) {
+  const position = pageContent.indexOf(`<${component}`);
+  assert(position > previous, `Landing order includes ${component} in sequence`);
+  previous = position;
+}
 
 // Regression check: browser client returns null safely when NEXT_PUBLIC_SUPABASE_* is absent
 const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
