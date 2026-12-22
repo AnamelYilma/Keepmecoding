@@ -5,11 +5,11 @@
   --foreground: #f4f4f5;
   --text-secondary: #a1a1aa;
   --bg-canvas: #09090b;
-  --bg-surface: #18181b;
-  --bg-surface-elevated: #27272a;
-  --bg-surface-hover: #303033;
-  --bg-selected: #343438;
-  --border-subtle: #3f3f46;
+  --bg-surface: #101012;
+  --bg-surface-elevated: #161619;
+  --bg-surface-hover: #1c1c20;
+  --bg-selected: #232328;
+  --border-subtle: #29292e;
   --border-control: #85858f;
   --border-active: var(--brand-primary);
   --editor-background: #282c34;
@@ -72,6 +72,10 @@ body {
   outline-offset: 2px;
 }
 
+dialog:modal,
+[role="listbox"] {
+  box-shadow: 0 12px 32px rgb(0 0 0 / 35%);
+}
 
 * {
   scrollbar-width: thin;
@@ -124,24 +128,24 @@ body {
 }
 
 .practice-hero-title {
-  margin-top: 1.25rem;
-  font-size: clamp(2.75rem, 12.7vw, 5rem);
-  font-weight: 600;
-  line-height: 0.98;
-  letter-spacing: -0.065em;
+  width: min(100%, 5em);
+  font-size: clamp(3.5rem, 18vw, 6rem);
+  font-weight: 800;
+  line-height: 0.91;
+  letter-spacing: -0.045em;
+  text-transform: uppercase;
 }
 
 .practice-hero-scene {
   position: relative;
   z-index: -1;
-  height: min(92vw, 30rem);
+  height: min(74vw, 28rem);
   mask-image: linear-gradient(to bottom, transparent, black 22%);
 }
 
-@media (min-width: 48rem) {
+@media (min-width: 64rem) {
   .practice-hero-title {
-    font-size: clamp(5rem, 8.5vw, 7.5rem);
-    max-width: 4.4em;
+    font-size: clamp(6rem, 8.5vw, 7.5rem);
   }
 
   .practice-hero-scene {
