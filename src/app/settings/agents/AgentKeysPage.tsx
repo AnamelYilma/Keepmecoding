@@ -312,7 +312,7 @@ export default function AgentKeysPage({ endpoint }: { endpoint: string }) {
                     aria-pressed={client === item.id}
                     onClick={() => setClient(item.id)}
                     className={`min-h-[44px] rounded-md px-3 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
-                      client === item.id ? 'bg-selected font-medium text-foreground' : 'text-secondary hover:bg-surface-hover hover:text-foreground'
+                      client === item.id ? 'bg-selected font-medium text-foreground underline underline-offset-4' : 'text-secondary hover:bg-surface-hover hover:text-foreground'
                     }`}
                   >
                     {item.label}
