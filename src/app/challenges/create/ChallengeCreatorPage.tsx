@@ -277,7 +277,7 @@ export default function ChallengeCreatorPage() {
                           maxLength={40}
                           aria-label="Your domain"
                           placeholder="e.g. Payments & Billing"
-                          className="mt-2 w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-sm text-foreground placeholder:text-secondary focus:border-border-subtle focus:outline-none"
+                          className="mt-2 w-full rounded-lg border border-control bg-canvas px-3 py-2 text-sm text-foreground placeholder:text-secondary focus:border-brand-primary"
                         />
                       )}
                     </div>
@@ -297,7 +297,7 @@ export default function ChallengeCreatorPage() {
                           maxLength={40}
                           aria-label="Your challenge type"
                           placeholder="e.g. Performance tuning"
-                          className="mt-2 w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-sm text-foreground placeholder:text-secondary focus:border-border-subtle focus:outline-none"
+                          className="mt-2 w-full rounded-lg border border-control bg-canvas px-3 py-2 text-sm text-foreground placeholder:text-secondary focus:border-brand-primary"
                         />
                       )}
                     </div>
