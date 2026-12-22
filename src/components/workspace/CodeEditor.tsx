@@ -1,15 +1,16 @@
 'use client';
 
-import { useMemo, useRef, useEffect, useState, useSyncExternalStore } from 'react';
-import CodeMirror, { ReactCodeMirrorRef, EditorView, EditorState } from '@uiw/react-codemirror';
+import { useCallback, useMemo, useRef, useEffect, useState, useSyncExternalStore } from 'react';
+import CodeMirror, { ReactCodeMirrorRef, EditorView, EditorState, type BasicSetupOptions } from '@uiw/react-codemirror';
 import { Decoration } from '@codemirror/view';
-import { RangeSetBuilder } from '@codemirror/state';
+import { RangeSetBuilder, type Extension } from '@codemirror/state';
 import { indentUnit, HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { color, oneDarkHighlightStyle, oneDarkTheme } from '@codemirror/theme-one-dark';
 import { Lock, FileCode, FileText, WrapText } from 'lucide-react';
 import { ChallengeFile, LineFeedbackItem } from '@/lib/types/challenge';
-import { getFileExtension, getLanguageExtension } from '@/lib/editor/languages';
+import { getFileExtension, getLanguageExtension, isScriptLanguage, languageForPath } from '@/lib/editor/languages';
 import { createLanguageIntelligence } from '@/lib/editor/languageIntelligence';
+import { guideBase } from '@/lib/editor/tooltip';
 
 // Preserve One Dark's syntax rules and lift only the low-contrast foregrounds.
 const syntaxColors = new Map([
@@ -55,6 +56,36 @@ const issueLineDecoration = Decoration.line({
   },
 });
 
+// Module-level so @uiw/react-codemirror does not reconfigure the editor on every render.
+const SETUP_BASE: BasicSetupOptions = {
+  lineNumbers: true,
+  highlightActiveLineGutter: true,
+  highlightSpecialChars: true,
+  history: true,
+  foldGutter: true,
+  drawSelection: true,
+  dropCursor: true,
+  allowMultipleSelections: true,
+  indentOnInput: true,
+  syntaxHighlighting: true,
+  bracketMatching: true,
+  closeBrackets: true,
+  rectangularSelection: true,
+  crosshairCursor: true,
+  highlightActiveLine: true,
+  highlightSelectionMatches: true,
+  closeBracketsKeymap: true,
+  defaultKeymap: true,
+  searchKeymap: true,
+  historyKeymap: true,
+  foldKeymap: true,
+  completionKeymap: true,
+  lintKeymap: true,
+};
+const SETUP_EDITABLE: BasicSetupOptions = { ...SETUP_BASE, autocompletion: true };
+// Read-only files keep highlighting and hover but get no completion.
+const SETUP_READONLY: BasicSetupOptions = { ...SETUP_BASE, autocompletion: false };
+
 export interface EditorLineJump {
   line: number;
   filePath?: string;
@@ -83,6 +114,10 @@ export function CodeEditor({
   isPrimaryEditable = false,
 }: CodeEditorProps) {
   const editorRef = useRef<ReactCodeMirrorRef>(null);
+  const onChangeRef = useRef(onChange);
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  });
   // Saved choice is read on the client only; the server renders wrap off.
   const savedLineWrap = useSyncExternalStore(noopSubscribe, readSavedLineWrap, () => false);
   const [lineWrapOverride, setLineWrapOverride] = useState<boolean | null>(null);
@@ -95,6 +130,38 @@ export function CodeEditor({
       localStorage.setItem(WRAP_STORAGE_KEY, next ? '1' : '0');
     } catch {}
   };
+
+  const lang = languageForPath(file.path);
+  const isScript = isScriptLanguage(lang);
+
+  // TypeScript worker extensions load lazily, only once a TS/JS file is open.
+  const [tsGuide, setTsGuide] = useState<{ path: string; ext: Extension } | null>(null);
+  useEffect(() => {
+    if (!isScript) return;
+    let active = true;
+    import('@/lib/editor/typescript').then(async ({ getTsWorker, typescriptGuidance }) => {
+      const worker = await getTsWorker();
+      if (active) setTsGuide({ path: file.path, ext: typescriptGuidance(worker, file.path, file.isEditable) });
+    }).catch((err) => console.warn('TypeScript guidance unavailable', err));
+    return () => {
+      active = false;
+    };
+  }, [isScript, file.path, file.isEditable]);
+
+  // Mirror the other script files into the worker so imports between challenge files resolve.
+  const syncedRef = useRef(new Map<string, string>());
+  useEffect(() => {
+    if (!tsGuide || !companionFiles) return;
+    import('@/lib/editor/typescript').then(async ({ getTsWorker, vfsPath }) => {
+      const worker = await getTsWorker();
+      for (const f of companionFiles) {
+        if (f.path === file.path || !isScriptLanguage(languageForPath(f.path))) continue;
+        if (syncedRef.current.get(f.path) === f.content) continue;
+        syncedRef.current.set(f.path, f.content);
+        worker.updateFile({ path: vfsPath(f.path), code: f.content });
+      }
+    });
+  }, [tsGuide, companionFiles, file.path]);
 
   // Jump and scroll to line when targetJump or targetLine changes for the active file
   useEffect(() => {
@@ -166,10 +233,25 @@ export function CodeEditor({
     const unit = INDENT_BY_EXT[ext] ?? '  ';
     const indent = [indentUnit.of(unit), EditorState.tabSize.of(unit === '\t' ? 4 : unit.length)];
     if (lineWrap) indent.push(EditorView.lineWrapping);
-    return languageExtension
-      ? [languageExtension, ...indent, ...intelligenceExtensions, ...highlightExtension]
-      : [...indent, ...intelligenceExtensions, ...highlightExtension];
-  }, [ext, languageExtension, intelligenceExtensions, highlightExtension, lineWrap]);
+    const ts = tsGuide && tsGuide.path === file.path ? tsGuide.ext : [];
+    return [
+      guideBase(),
+      ...(languageExtension ? [languageExtension] : []),
+      ...indent,
+      ...intelligenceExtensions,
+      ...highlightExtension,
+      ts,
+    ];
+  }, [ext, languageExtension, intelligenceExtensions, highlightExtension, lineWrap, tsGuide, file.path]);
+
+  // Stable identity: a new onChange makes @uiw/react-codemirror reconfigure the whole editor.
+  const editable = file.isEditable;
+  const handleChange = useCallback(
+    (val: string) => {
+      if (editable) onChangeRef.current(val);
+    },
+    [editable]
+  );
 
   const goodCount = activeFileFeedback.filter((f) => f.status === 'good').length;
   const issueCount = activeFileFeedback.filter((f) => f.status === 'issue').length;
@@ -249,37 +331,8 @@ export function CodeEditor({
           extensions={extensions}
           readOnly={!file.isEditable}
           editable={file.isEditable}
-          onChange={(val) => {
-            if (file.isEditable) {
-              onChange(val);
-            }
-          }}
-          basicSetup={{
-            lineNumbers: true,
-            highlightActiveLineGutter: true,
-            highlightSpecialChars: true,
-            history: true,
-            foldGutter: true,
-            drawSelection: true,
-            dropCursor: true,
-            allowMultipleSelections: true,
-            indentOnInput: true,
-            syntaxHighlighting: true,
-            bracketMatching: true,
-            closeBrackets: true,
-            autocompletion: true,
-            rectangularSelection: true,
-            crosshairCursor: true,
-            highlightActiveLine: true,
-            highlightSelectionMatches: true,
-            closeBracketsKeymap: true,
-            defaultKeymap: true,
-            searchKeymap: true,
-            historyKeymap: true,
-            foldKeymap: true,
-            completionKeymap: true,
-            lintKeymap: true,
-          }}
+          onChange={handleChange}
+          basicSetup={file.isEditable ? SETUP_EDITABLE : SETUP_READONLY}
           className="h-full"
         />
       </div>
