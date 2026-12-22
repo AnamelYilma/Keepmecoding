@@ -4,12 +4,13 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { ArrowRight, Menu, X } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, Menu, X } from 'lucide-react';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { signOutAction } from '@/app/auth/actions';
 import { clearUserLocalData } from '@/lib/storage/clear-user-data';
 
 interface MarketingNavProps {
+  drillCount: number;
   user?: { id: string; email?: string; name?: string } | null;
 }
 
@@ -21,7 +22,7 @@ const NAV_ITEMS = [
   { href: '/about', label: 'Story', isAnchor: false },
 ];
 
-export default function MarketingNav({ user: initialUser }: MarketingNavProps) {
+export default function MarketingNav({ user: initialUser, drillCount }: MarketingNavProps) {
   const router = useRouter();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [fetchedUser, setFetchedUser] = useState<MarketingNavProps['user']>(null);
@@ -105,22 +106,22 @@ export default function MarketingNav({ user: initialUser }: MarketingNavProps) {
 
   // No display value here, so callers choose inline-flex or hidden lg:inline-flex.
   const linkBase =
-    'min-h-[44px] items-center rounded-md px-3 text-sm text-secondary transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary';
+    'min-h-[44px] items-center rounded-md px-3 font-mono text-xs uppercase tracking-wider text-secondary transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary';
   const menuLinkClass =
-    'flex min-h-[44px] items-center rounded-md px-3 text-base text-foreground transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary';
+    'flex min-h-[44px] items-center rounded-md px-3 font-mono text-sm uppercase tracking-wider text-foreground transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary';
   const primaryClass =
-    'inline-flex min-h-[44px] items-center gap-1.5 rounded-md bg-brand-primary px-4 text-sm font-semibold text-brand-primary-foreground transition-colors hover:bg-brand-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:ring-offset-2 focus-visible:ring-offset-canvas';
+    'inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-brand-primary px-3 sm:px-4 text-sm font-semibold text-brand-primary-foreground transition-colors hover:bg-brand-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:ring-offset-2 focus-visible:ring-offset-canvas';
 
   return (
-    <header className="sticky top-0 z-40 w-full border-b border-border-subtle bg-canvas">
+    <header className="sticky top-0 z-40 w-full border-b border-border-subtle bg-canvas/90 backdrop-blur-md">
       <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
         <Link
           href="/"
           className="flex min-h-[44px] items-center gap-2 rounded-md transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
           aria-label="KeepCoding home"
         >
-          <Image src="/logo2nd.png" alt="" width={28} height={28} priority className="h-7 w-7 object-contain" />
-          <span className="text-base font-semibold text-foreground">KeepCoding</span>
+          <Image src="/logo2nd.png" alt="" width={32} height={32} priority className="size-8 object-contain" />
+          <span className="text-base font-bold tracking-tight text-foreground">KeepCoding</span>
         </Link>
 
         <nav className="hidden items-center gap-1 lg:flex" aria-label="Main navigation">
@@ -154,7 +155,8 @@ export default function MarketingNav({ user: initialUser }: MarketingNavProps) {
                 Log in
               </Link>
               <Link href="/signup" className={primaryClass}>
-                Start practicing
+                Start
+                <ArrowUpRight size={14} aria-hidden="true" />
               </Link>
             </>
           )}
@@ -177,7 +179,7 @@ export default function MarketingNav({ user: initialUser }: MarketingNavProps) {
         <div
           ref={menuRef}
           id="marketing-mobile-menu"
-          className="border-t border-border-subtle bg-canvas px-4 py-3 lg:hidden"
+          className="max-h-[calc(100dvh-4rem)] overflow-y-auto border-t border-border-subtle bg-canvas px-4 py-3 lg:hidden"
         >
           <nav className="mx-auto max-w-6xl" aria-label="Menu">
             {NAV_ITEMS.map((item) =>
@@ -192,7 +194,7 @@ export default function MarketingNav({ user: initialUser }: MarketingNavProps) {
               )
             )}
             <Link href="/challenges" onClick={() => setMobileMenuOpen(false)} className={menuLinkClass}>
-              Challenge library
+              {drillCount} Challenges
             </Link>
             <div className="mt-2 border-t border-border-subtle pt-2">
               {currentUser ? (
