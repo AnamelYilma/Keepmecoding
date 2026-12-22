@@ -125,7 +125,7 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
               aria-current={isHomeActive ? 'page' : undefined}
               className={`rounded-md px-3 py-2 text-xs font-medium transition-colors ${
                 isHomeActive
-                  ? 'bg-selected text-foreground'
+                  ? 'bg-selected text-foreground underline underline-offset-4'
                   : 'text-secondary hover:bg-surface-hover hover:text-foreground'
               }`}
             >
@@ -137,7 +137,7 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
               aria-current={isMineActive ? 'page' : undefined}
               className={`rounded-md px-3 py-2 text-xs font-medium transition-colors ${
                 isMineActive
-                  ? 'bg-selected text-foreground'
+                  ? 'bg-selected text-foreground underline underline-offset-4'
                   : 'text-secondary hover:bg-surface-hover hover:text-foreground'
               }`}
             >
@@ -149,7 +149,7 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
               aria-current={isHistoryActive ? 'page' : undefined}
               className={`rounded-md px-3 py-2 text-xs font-medium transition-colors ${
                 isHistoryActive
-                  ? 'bg-selected text-foreground'
+                  ? 'bg-selected text-foreground underline underline-offset-4'
                   : 'text-secondary hover:bg-surface-hover hover:text-foreground'
               }`}
             >
@@ -161,7 +161,7 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
               aria-current={isAgentsActive ? 'page' : undefined}
               className={`rounded-md px-3 py-2 text-xs font-medium transition-colors ${
                 isAgentsActive
-                  ? 'bg-selected text-foreground'
+                  ? 'bg-selected text-foreground underline underline-offset-4'
                   : 'text-secondary hover:bg-surface-hover hover:text-foreground'
               }`}
             >
