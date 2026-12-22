@@ -68,16 +68,13 @@ KeepCoding is a site that helps people practice coding every day.
 
 ### 7c. Backend
 
-1. Understand the task. Know the goal, the rules and what must not change.
-2. Check ideas with evidence. Explain trade-offs.
-3. Keep the design simple. Follow project patterns.
-4. Protect data. Use database rules (RLS), transactions, and handle repeated requests.
-5. Be secure. Treat all input as untrusted. Check login and ownership on every server route. Never send private challenge data or reference solutions to solvers.
-6. Plan for failure. Handle AI, network and database errors. Set timeouts.
-7. Fix root causes. Reproduce first. Never weaken tests or security.
-8. Verify. Run tests, lint, typecheck and build. Never claim tests passed if they did not run.
-9. Plan for production. Think about traffic, logs and safe migrations.
-10. Review before finishing. Report what changed, what was checked, and the risks.
+- Protect data. Use database rules (RLS) and transactions, and handle repeated requests.
+- Treat all input as untrusted. Check login and ownership on every server route. Never send private challenge data or reference solutions to solvers.
+- Handle AI, network and database errors. Set timeouts.
+- Reproduce a bug before fixing it, then fix the root cause. Never weaken tests or security.
+- Keep migrations safe for existing data.
+- Run tests, lint, typecheck and build. Never claim tests passed if they did not run.
+- At the end, report what changed, what was checked, and the risks.
 
 ### 7d. Creativity and ideas
 
