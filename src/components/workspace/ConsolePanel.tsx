@@ -299,7 +299,7 @@ export function ConsolePanel({
                   onChange={(e) => setScratchExpr(e.target.value)}
                   aria-label="Quick debug expression"
                   placeholder="Debug expression, e.g. console.log('test'); isTokenExpired(0, 100)"
-                  className="flex-1 rounded-lg bg-canvas border border-border-subtle px-2 py-2 text-xs font-mono text-foreground placeholder:text-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
+                  className="flex-1 rounded-lg bg-canvas border border-control px-2 py-2 text-xs font-mono text-foreground placeholder:text-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
                 />
                 <button
                   type="submit"
