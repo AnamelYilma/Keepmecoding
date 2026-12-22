@@ -102,7 +102,7 @@ function ConfirmDialogInner({
               onChange={(e) => setTyped(e.target.value)}
               disabled={loading}
               autoComplete="off"
-              className="w-full rounded-lg border border-control bg-canvas px-3 py-2 text-base font-mono text-foreground focus:border-border-subtle focus:outline-none"
+              className="w-full rounded-lg border border-control bg-canvas px-3 py-2 text-base font-mono text-foreground focus:border-brand-primary"
               placeholder={confirmKeyword}
             />
           </div>
