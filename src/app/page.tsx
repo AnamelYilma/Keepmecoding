@@ -34,11 +34,11 @@ export default function HomePage() {
       <Suspense fallback={null}>
         <SignedInRedirect />
       </Suspense>
-      <MarketingNav />
+      <MarketingNav drillCount={SAMPLE_CHALLENGES.length} />
       <main className="flex-1">
-        <HeroSection />
-        <StudioFeatureSection />
+        <HeroSection drillCount={SAMPLE_CHALLENGES.length} />
         <ValuePillars />
+        <StudioFeatureSection />
         <PromptCreatorSection />
         <McpFeatureSection />
         <InvitesFeatureSection />
