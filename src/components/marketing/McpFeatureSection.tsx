@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { navigateTabs } from './tabNavigation';
 import Link from 'next/link';
 import { ArrowRight, Check, Copy } from 'lucide-react';
 import { copyText } from '@/lib/clipboard';
@@ -40,43 +41,47 @@ export default function McpFeatureSection() {
   }
 
   const tabClass = (selected: boolean) =>
-    `min-h-[44px] rounded-md px-3 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
-      selected ? 'bg-selected font-medium text-foreground' : 'text-secondary hover:bg-surface-hover hover:text-foreground'
+    `min-h-[44px] rounded-md px-3 font-mono text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
+      selected ? 'bg-brand-primary font-semibold text-brand-primary-foreground' : 'text-secondary hover:bg-surface-hover hover:text-foreground'
     }`;
 
   return (
-    <section id="mcp" className="scroll-mt-20 border-b border-border-subtle bg-canvas">
-      <div className="mx-auto grid max-w-6xl grid-cols-1 gap-8 px-4 py-12 sm:px-6 sm:py-16 lg:grid-cols-12 lg:gap-12">
+    <section id="mcp" className="scroll-mt-20 border-b border-border-subtle bg-surface">
+      <div className="mx-auto grid max-w-6xl grid-cols-1 gap-8 px-4 py-12 sm:px-6 sm:py-16 lg:grid-cols-12 lg:items-center lg:gap-12">
         <div className="lg:col-span-5">
-          <h2 className="text-balance text-2xl font-semibold text-foreground sm:text-3xl">
-            Add drills from your coding agent.
+          <span className="block font-mono text-xs uppercase tracking-[0.16em] text-brand-primary">04 // MCP Agent Sync</span>
+          <h2 className="mt-3 text-balance text-2xl font-extrabold tracking-tight sm:text-3xl">
+            Push drills straight from your coding agent.
           </h2>
           <p className="mt-3 text-base leading-relaxed text-secondary">
-            Connect Claude Code, Cursor or Codex with a personal agent key. Your agent can then create private challenges in
-            your account.
+            Connect Claude Code, Cursor, or Codex over HTTP so your agent creates private challenges inside your account.
           </p>
-          <p className="mt-4 text-sm text-secondary">
-            Tools: <span className="font-mono text-foreground">{MCP_TOOLS.join(', ')}</span>
-          </p>
+          <ul className="mt-4 flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs text-brand-primary">
+            {MCP_TOOLS.map((tool) => (
+              <li key={tool}>{tool}</li>
+            ))}
+          </ul>
           <Link
             href="/settings/agents"
-            className="mt-4 inline-flex min-h-[44px] items-center gap-1.5 text-base text-foreground underline decoration-brand-primary underline-offset-4 hover:decoration-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
+            className="mt-4 inline-flex min-h-[44px] items-center gap-1.5 font-mono text-xs font-semibold text-brand-primary hover:text-brand-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
           >
-            <span>Create an agent key</span>
+            <span>Create Personal Agent Key</span>
             <ArrowRight size={14} aria-hidden="true" />
           </Link>
-          <p className="text-sm text-secondary">You need to be signed in.</p>
         </div>
 
         <div className="min-w-0 overflow-hidden rounded-xl border border-control bg-surface lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-3 py-2">
-            <div className="flex flex-wrap gap-1" role="tablist" aria-label="Choose your agent">
+            <div className="flex flex-wrap gap-1" role="tablist" onKeyDown={navigateTabs} aria-label="Choose your agent">
               {(Object.keys(CLIENTS) as McpClientId[]).map((id) => (
                 <button
                   key={id}
                   type="button"
                   role="tab"
+                  id={`agent-tab-${id}`}
+                  aria-controls="agent-panel"
                   aria-selected={client === id}
+                  tabIndex={client === id ? 0 : -1}
                   onClick={() => {
                     setClient(id);
                     setCopyState('idle');
@@ -98,9 +103,12 @@ export default function McpFeatureSection() {
           </div>
 
           <pre
+            id="agent-panel"
+            role="tabpanel"
+            aria-labelledby={`agent-tab-${client}`}
             tabIndex={0}
             aria-label={`${active.label} setup`}
-            className="overflow-x-auto p-4 font-mono text-sm leading-relaxed text-foreground"
+            className="mx-3 my-4 overflow-x-auto whitespace-pre-wrap break-all rounded-md bg-canvas p-4 font-mono text-sm text-brand-primary leading-relaxed"
           >
             <code className="select-all">{active.command}</code>
           </pre>
