@@ -617,7 +617,7 @@ export function TaskGuidePane({
           </>
         ) : (
           <div className="space-y-4">
-            <div className="p-4 rounded-xl bg-surface border border-border-subtle space-y-2">
+            <div className="p-4 space-y-2">
               <h3 className="font-semibold text-foreground text-xs font-mono">
                 Intuitive Engineering Principles
               </h3>
@@ -626,7 +626,7 @@ export function TaskGuidePane({
               </p>
             </div>
 
-            <div className="p-4 rounded-xl bg-surface border border-border-subtle space-y-2 font-mono text-xs text-foreground">
+            <div className="p-4 space-y-2 font-mono text-xs text-foreground">
               <div className="text-secondary text-xs ">Language Target</div>
               <div className="text-status-pass font-semibold">{language}</div>
               <div className="pt-2 text-secondary text-xs ">Test Suite</div>
@@ -634,7 +634,7 @@ export function TaskGuidePane({
             </div>
 
             {/* Expandable Hints */}
-            <div className="rounded-xl border border-border-subtle bg-surface overflow-hidden">
+            <div className="border-t border-border-subtle overflow-hidden">
               <button
                 type="button"
                 onClick={() => setHintsOpen(!hintsOpen)}
