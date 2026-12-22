@@ -1,54 +1,71 @@
 import Link from 'next/link';
 import { ArrowRight } from 'lucide-react';
 
-// Each step links to the place where that step happens.
 const STEPS = [
   {
-    title: 'Pick a drill',
-    note: 'Choose one of the 60 built-in drills, or make your own with any AI chat.',
+    num: '01',
+    title: 'Pick',
+    note: 'Built-in drills, custom prompt, or MCP.',
     href: '/challenges',
-    cta: 'Open the library',
+    cta: 'Library',
+    featured: false,
   },
   {
-    title: 'Write the code yourself',
-    note: 'The task, types and tests are locked. You edit the solution files, with no AI suggestions.',
+    num: '02',
+    title: 'Write',
+    note: 'Locked specs. Zero AI fill.',
     href: '/prompt',
-    cta: 'Make a drill with your AI',
+    cta: 'Prompt Wizard',
+    featured: true,
   },
   {
-    title: 'Check your work',
-    note: 'Run the tests, then submit for feedback. After you pass, you can read the reference solution.',
-    href: '#studio',
-    cta: 'See the editor preview',
+    num: '03',
+    title: 'Pass',
+    note: 'Review the reference solution.',
+    href: '/settings/agents',
+    cta: 'MCP Agents',
+    featured: false,
   },
 ];
 
 export default function ValuePillars() {
   return (
-    <section id="how" className="scroll-mt-20 border-b border-border-subtle bg-canvas">
+    <section
+      id="how"
+      className="scroll-mt-20 border-b border-border-subtle bg-surface"
+    >
       <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16">
-        <h2 className="text-2xl font-semibold text-foreground sm:text-3xl">How a practice session works</h2>
-        <ol className="mt-8 border-t border-border-subtle">
-          {STEPS.map((step, index) => (
-            <li
-              key={step.title}
-              className="grid gap-2 border-b border-border-subtle py-5 md:grid-cols-[3rem_14rem_1fr_auto] md:items-baseline md:gap-6"
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-2 font-mono text-xs uppercase tracking-[0.16em] text-secondary">
+          <span className="text-brand-primary">01 // THE LOOP</span>
+          <span>PRIVATE INVITES · NO AI FILL</span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+          {STEPS.map((step) => (
+            <div
+              key={step.num}
+              className={`flex flex-col justify-between gap-3 border-t-2 pt-5 ${step.featured ? 'border-brand-primary' : 'border-border-subtle'}`}
             >
-              <span className="font-mono text-sm text-secondary tabular-nums" aria-hidden="true">
-                {index + 1}
-              </span>
-              <h3 className="text-lg font-medium text-foreground">{step.title}</h3>
-              <p className="text-base leading-relaxed text-secondary">{step.note}</p>
+              <div className="space-y-3">
+                <span className="inline-block font-mono text-xs font-bold text-brand-primary">
+                  {step.num}
+                </span>
+                <h2 className="text-2xl font-extrabold tracking-tight text-foreground">
+                  {step.title}
+                </h2>
+                <p className="text-sm text-secondary">{step.note}</p>
+              </div>
+
               <Link
                 href={step.href}
-                className="inline-flex min-h-[44px] items-center gap-1.5 self-start text-sm text-foreground underline decoration-brand-primary underline-offset-4 hover:decoration-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary md:self-auto"
+                className="inline-flex min-h-11 items-center gap-1.5 self-start rounded font-mono text-xs font-semibold text-brand-primary transition-colors hover:text-brand-primary-hover focus-visible:outline-brand-primary focus-visible:outline-offset-4"
               >
                 <span>{step.cta}</span>
-                <ArrowRight size={14} aria-hidden="true" />
+                <ArrowRight size={13} aria-hidden="true" />
               </Link>
-            </li>
+            </div>
           ))}
-        </ol>
+        </div>
       </div>
     </section>
   );
