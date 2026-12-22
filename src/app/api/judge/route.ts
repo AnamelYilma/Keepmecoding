@@ -208,8 +208,9 @@ export async function POST(req: NextRequest) {
       return await completeLibraryAttempt(mockResult, libraryAttempt, challenge, mode);
     }
 
-    const preferredModel = process.env.AI_MODEL?.trim() || 'gemini-1.5-flash';
-    const modelsToTry = Array.from(new Set([preferredModel, 'gemini-1.5-flash', 'gemini-2.0-flash']));
+    // Google's -latest aliases follow model retirements, so the fallback list does not go stale
+    const preferredModel = process.env.AI_MODEL?.trim() || 'gemini-flash-lite-latest';
+    const modelsToTry = Array.from(new Set([preferredModel, 'gemini-flash-lite-latest', 'gemini-flash-latest']));
     const systemPrompt = buildJudgeSystemPrompt(mode);
     const userPrompt = buildJudgeUserPrompt({ challenge, userFiles, mode, userExplanation });
 
