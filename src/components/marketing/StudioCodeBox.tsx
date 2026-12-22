@@ -1,8 +1,9 @@
 'use client';
 
 import { useState } from 'react';
+import { navigateTabs } from './tabNavigation';
 import Link from 'next/link';
-import { AlertCircle, ArrowRight, CheckCircle2, FileCode, Lock } from 'lucide-react';
+import { AlertCircle, ArrowRight, CheckCircle2, FileCode, Lock, RotateCcw } from 'lucide-react';
 
 interface CodeDrill {
   id: string;
@@ -96,12 +97,12 @@ export default function StudioCodeBox() {
   const drill = CODE_DRILLS.find((d) => d.id === drillId) ?? CODE_DRILLS[0];
   const passedCount = appliedFix ? drill.tests.length : 0;
   const toggleClass = (active: boolean) =>
-    `min-h-[44px] rounded-md px-3 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
-      active ? 'bg-selected font-medium text-foreground' : 'text-secondary hover:bg-surface-hover hover:text-foreground'
+    `min-h-[44px] rounded-md px-3 font-mono text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
+      active ? 'bg-brand-primary font-semibold text-brand-primary-foreground' : 'text-secondary hover:bg-surface-hover hover:text-foreground'
     }`;
 
   return (
-    <div className="mt-8 overflow-hidden rounded-xl border border-control bg-canvas">
+    <div className="mt-8 overflow-hidden rounded-xl border border-border-subtle bg-surface">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle px-4 py-2">
         <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 font-mono text-sm">
           <span className="inline-flex items-center gap-1.5 text-foreground">
@@ -115,46 +116,59 @@ export default function StudioCodeBox() {
           </span>
         </div>
 
-        <div className="flex flex-wrap gap-1" role="tablist" aria-label="Preview language">
-          {CODE_DRILLS.map((item) => {
-            const selected = item.id === drill.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                onClick={() => {
-                  setDrillId(item.id);
-                  setAppliedFix(false);
-                }}
-                className={toggleClass(selected)}
-              >
-                {item.lang}
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center gap-1">
+          <div className="flex flex-wrap gap-1" role="tablist" onKeyDown={navigateTabs} aria-label="Preview language">
+            {CODE_DRILLS.map((item) => {
+              const selected = item.id === drill.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  id={`preview-tab-${item.id}`}
+                  aria-controls="preview-panel"
+                  aria-selected={selected}
+                  tabIndex={selected ? 0 : -1}
+                  onClick={() => {
+                    setDrillId(item.id);
+                    setAppliedFix(false);
+                  }}
+                  className={toggleClass(selected)}
+                >
+                  {item.lang}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            onClick={() => setAppliedFix(false)}
+            aria-label="Reset code preview"
+            className="inline-flex size-11 items-center justify-center rounded-md text-secondary hover:bg-surface-hover hover:text-foreground"
+          >
+            <RotateCcw size={15} aria-hidden="true" />
+          </button>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 divide-y divide-border-subtle lg:grid-cols-12 lg:divide-x lg:divide-y-0">
+      <div id="preview-panel" role="tabpanel" aria-labelledby={`preview-tab-${drill.id}`} className="grid grid-cols-1 divide-y divide-border-subtle lg:grid-cols-12 lg:divide-x lg:divide-y-0">
         <div className="flex min-w-0 flex-col justify-between lg:col-span-7">
           {/* Long lines scroll inside the code area, never the page. */}
-          <pre className="overflow-x-auto p-4 font-mono text-sm leading-relaxed sm:p-5" tabIndex={0} aria-label={`${drill.lang} code`}>
+          <pre className="overflow-x-auto bg-canvas p-4 font-mono text-sm leading-relaxed sm:p-5" tabIndex={0} aria-label={`${drill.lang} code`}>
             <code>
               <span className="text-foreground">{drill.header}</span>
               {'\n'}
               {appliedFix ? (
                 <>
-                  <span className="text-foreground">{drill.fixedGuard}</span>
+                  <span className="text-status-pass">{drill.fixedGuard}</span>
                   {'\n'}
-                  <span className="text-foreground">{drill.fixedLogic}</span>
+                  <span className="text-status-pass">{drill.fixedLogic}</span>
                 </>
               ) : (
                 <>
                   <span className="text-secondary">{'  // TODO: Handle boundary and invalid inputs'}</span>
                   {'\n'}
-                  <span className="text-foreground">{drill.brokenLine}</span>
+                  <span className="text-status-fail">{drill.brokenLine}</span>
                 </>
               )}
               {drill.footer ? '\n' : ''}
@@ -163,7 +177,7 @@ export default function StudioCodeBox() {
           </pre>
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle px-4 py-2">
-            <div className="flex gap-1" role="group" aria-label="Code version">
+            <div className="flex flex-wrap gap-1" role="group" aria-label="Code version">
               <button type="button" aria-pressed={!appliedFix} onClick={() => setAppliedFix(false)} className={toggleClass(!appliedFix)}>
                 Starter code
               </button>
@@ -175,7 +189,7 @@ export default function StudioCodeBox() {
               href={`/studio?builtin=${drill.studioId}`}
               className="inline-flex min-h-[44px] items-center gap-1.5 text-sm text-foreground underline decoration-brand-primary underline-offset-4 hover:decoration-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
             >
-              <span>Solve this drill</span>
+              <span>Solve in Studio</span>
               <ArrowRight size={14} aria-hidden="true" />
             </Link>
           </div>
@@ -183,7 +197,7 @@ export default function StudioCodeBox() {
 
         <div className="p-4 sm:p-5 lg:col-span-5">
           <div aria-live="polite">
-            <p className="flex items-center gap-2 text-base font-medium text-foreground tabular-nums">
+            <p className={`flex items-center gap-2 font-mono text-sm font-bold tabular-nums ${appliedFix ? 'text-status-pass' : 'text-status-fail'}`}>
               {appliedFix ? (
                 <CheckCircle2 size={18} className="shrink-0 text-status-pass" aria-hidden="true" />
               ) : (
