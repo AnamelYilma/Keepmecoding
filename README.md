@@ -37,6 +37,7 @@ The app runs in Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4, C
 - [AI agents via MCP](#ai-agents-via-mcp)
 - [Challenge format and authoring](#challenge-format-and-authoring)
 - [Project structure](#project-structure)
+- [Pages](#pages)
 - [API routes](#api-routes)
 - [Checks and testing](#checks-and-testing)
 - [Contributing](#contributing)
@@ -70,9 +71,12 @@ AI tools can write code faster than ever, so it is easy to stop typing and lose 
 - 60 built-in challenges across 5 languages: TypeScript, Go, Python, PHP, and Rust.
 - 10 tracks, 12 levels, and 7 challenge types.
 - Paste a tagged challenge from any AI chat, or generate one with the built-in prompt wizard.
-- Challenge library with built-in, public community, and private challenges. Private challenges can be shared through invite links.
+- Challenge library with server-side search, filters, sorting, and pagination across built-in, public community, private, and shared challenges.
+- Visibility options when creating a challenge: temporary (solve once in the browser tab), private (invite-only), or public (listed for all signed-in members).
+- Private challenges can be shared through invite links (`/join/[token]`), including optional expiry, max uses, and single-email targeting. Authors can revoke links and remove members.
 - Challenge authors can see who started and completed their challenges, but not their submitted code.
 - Reference solutions and author explanations are stored separately and revealed after a passing submission.
+- Members can report public challenges (up to 20 reports per day). A site admin can review reports and hide, unhide, or dismiss them at `/admin/reports`.
 
 ### Accounts and progress
 
@@ -80,28 +84,34 @@ AI tools can write code faster than ever, so it is easy to stop typing and lose 
 - Sign-up collects name, developer role, experience level, and optional gender.
 - Email confirmation and password reset links are handled through `/auth/callback`.
 - Practice history syncs to the account when signed in, and stays in local storage when signed out.
-- Settings for profile, password, agent keys, and account deletion.
+- Settings for profile, password, your own Gemini key, AI agent keys, and account deletion.
+- Resend email confirmation (`/resend-confirmation`) and clear link error recovery (`/auth/link-error`).
 
 ### AI judge
 
 - Server-side `/api/judge` route. Keys never reach the browser.
 - Three modes: `evaluate`, `giveup`, and `compare_explanation`.
 - Line-level feedback, verdict, mistake type, model trace, advice, and solution alternatives.
-- Uses Google Gemini through `AI_API_KEY`, with a model fallback list and timeouts.
+- Uses Google Gemini through `AI_API_KEY`, with a model fallback list and a 10-second timeout per attempt.
+- Allows 20 free AI checks per day (UTC) per user on the site key, and refunds the check if Google fails to answer.
+- Users can add their own Gemini key in **Settings -> Account** (`/settings/account`) to bypass the daily site limit. The key stays in the browser, is checked through `/api/ai-key`, and is never stored or logged on the server.
 - Falls back to a deterministic local evaluator when no AI key is configured, for pasted and built-in challenges.
 
 ### AI agents (MCP)
 
-- Remote MCP endpoint at `/api/mcp` using Streamable HTTP.
+- Remote MCP endpoint at `/api/mcp` using Streamable HTTP, plus a setup guide page at `/mcp`.
 - Personal agent keys stored as SHA-256 hashes. Up to 5 active keys per account.
 - Agents can fetch the challenge format, create private challenges, and list the user's challenges.
-- Agent-created challenges are always private and limited to 20 per hour per account.
+- Agent-created challenges are always private. The 20-per-hour creation limit is shared across web and MCP creation and tracked in `challenge_creations` so deleting a challenge does not free a slot.
 
 ### Security and data protection
 
 - Supabase Row Level Security (RLS) on all user-facing tables.
-- Server-only service role key used only for trusted library operations.
-- Ownership and login checks on server routes.
+- Server-only service role key used only for trusted library operations (such as reading hidden solutions and recording passing attempts).
+- Completion integrity: solvers can start attempts, but only the server can mark `completed_at`.
+- Ownership and login checks on server routes, plus protected-page redirects in `src/lib/supabase/proxy.ts` when Supabase is configured.
+- Security headers set in `next.config.ts`: `Content-Security-Policy`, `Strict-Transport-Security`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, and `poweredByHeader: false`.
+- Database-enforced text size limits, hourly creation log (`challenge_creations`), and daily judge allowance (`judge_usage`).
 - Payload limits, timeouts, and structured API errors.
 - `.env` is ignored by git. Only `.env.example` with placeholder values is committed.
 
@@ -118,7 +128,7 @@ The built-in library ships 60 challenges: 12 each for TypeScript, Go, Python, PH
 | Rust | 12 |
 | **Total** | **60** |
 
-The prompt generator supports 7 language choices: TypeScript, JavaScript, Python, Go, Rust, SQL, and HTML/CSS.
+The prompt generator supports 8 language choices: TypeScript, JavaScript, Python, Go, Rust, PHP, SQL, and HTML/CSS. (The MCP `get_challenge_format` tool supports all of these except HTML/CSS, because the validator requires one editable language.)
 
 ### Tracks
 
@@ -180,7 +190,9 @@ With no `.env.local`:
 - The workspace and TypeScript/JavaScript browser test runner work.
 - Practice history is stored in the browser.
 - Judge calls use the deterministic local evaluator when `AI_API_KEY` is missing.
-- Account features, the cloud challenge library, invites, and MCP keys are unavailable.
+- Account features, the cloud challenge library, invites, reports, and MCP keys are unavailable.
+
+When Supabase **is** configured, signed-out visitors to `/challenges`, `/studio`, `/prompt`, `/history`, `/settings`, and `/admin` are redirected to `/login`. Public pages (`/`, `/about`, `/mcp`, `/privacy`, `/login`, `/signup`, `/forgot-password`, `/reset-password`, `/resend-confirmation`, and `/join/[token]`) stay open.
 
 ### Full local setup
 
@@ -210,7 +222,7 @@ Then follow [Supabase setup](#supabase-setup) and [AI judge](#ai-judge).
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | For account features | Supabase publishable key, safe for the browser. |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | No | Legacy alternative to the publishable key. Read only when `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` is empty. |
 | `SUPABASE_SERVICE_ROLE_KEY` | For library judging and server storage | Server-only service role key. Never put this in a `NEXT_PUBLIC_` variable or send it to the browser. |
-| `NEXT_PUBLIC_SITE_URL` | In production | Public origin used in auth email links and MCP challenge links. Defaults to `http://localhost:3002` in development. In production, auth emails are blocked until it is set. |
+| `NEXT_PUBLIC_SITE_URL` | In production | Public origin used in auth email links, MCP challenge links, `robots.txt`, and `sitemap.xml`. Defaults to `http://localhost:3002` in development. In production, auth emails are blocked until it is set. |
 
 ## Supabase setup
 
@@ -218,17 +230,19 @@ Then follow [Supabase setup](#supabase-setup) and [AI judge](#ai-judge).
 2. Run every SQL file in `supabase/migrations/` in filename order. You can use the Supabase SQL Editor or your normal migration runner.
 
    The migrations create:
-   - `challenges`, `challenge_solutions`, and `challenge_attempts`
-   - `challenge_invites`, `challenge_access`, and member removal and revoke support
+   - `challenges`, `challenge_solutions`, and `challenge_attempts` (only the server can write `completed_at`)
+   - `challenge_invites`, `challenge_access`, atomic invite acceptance, recipient-checked invite previews, and member removal and revoke support
    - `agent_api_keys` and the `agent_*` security definer functions
    - `practice_history` for account-synced history
-   - `judge_usage` (daily AI check allowance) and `challenge_reports` (reports for the admin page)
-   - RLS policies, grants, and helper functions for each table
+   - `judge_usage` (daily AI check allowance with server-side refund on Google failure)
+   - `challenge_creations` (logs creations so the 20-per-hour limit holds even after deleting a challenge)
+   - `challenge_reports` and `hidden_at` moderation support for `/admin/reports`
+   - RLS policies, write/size constraints, grants, and helper functions for each table
 
 3. In Supabase Auth URL Configuration:
-   - Site URL: `http://localhost:3002` for development, or your production origin.
+   - Site URL: `http://localhost:3002` for development, or your production origin. Use the origin only, with no path such as `/challenges`, because the email templates add their own path.
    - Redirect URLs include `http://localhost:3002/auth/callback` and your production `/auth/callback` URL.
-4. Copy the email templates in `supabase/templates/` into Supabase Auth email templates. Their links work on any device; the Supabase default links only work in the browser that asked for the email. Update the logo and domain URLs in them if you deploy to a different domain.
+4. Copy the 5 email templates in `supabase/templates/` (`confirm-signup.html`, `reset-password.html`, `change-email.html`, `invite.html`, `magic-link.html`) into Supabase Auth email templates. Their links work on any device; the Supabase default links only work in the browser that asked for the email. Update the logo and domain URLs in them if you deploy to a different domain.
 5. Put the project URL, publishable key, service role key, and site URL into `.env.local`.
 6. Optional: make yourself the site admin, who reviews reports at `/admin/reports`. Run this in the SQL Editor with your own email:
 
@@ -250,9 +264,9 @@ Request handling:
 
 - Requires a signed-in user when Supabase is configured.
 - Loads the authoritative challenge and reference solution from the database when `challengeId` is present. The client cannot spoof the reference.
-- Rejects oversized payloads: more than 20 files, more than 200,000 characters of task and code, or a full AI prompt over 300,000 characters.
-- Allows 15 submissions a minute and 20 free AI checks a day for each user. Users who add their own Gemini key have no daily limit here. A free check is given back when Google fails.
-- Calls Gemini with a 25-second timeout per attempt, then tries the fallback models.
+- Rejects oversized payloads: more than 20 files, more than 200,000 characters of task and code (`413`), or a full AI prompt over 300,000 characters (`413`).
+- Allows 15 submissions a minute and 20 free AI checks a day (UTC) for each user on the site key. Users who send their own Gemini key in the `x-user-ai-key` header have no daily limit here. A free check is refunded when Google fails to answer.
+- Calls Gemini with a 10-second timeout per attempt, then tries the fallback models (`AI_MODEL`, `gemini-flash-lite-latest`, `gemini-flash-latest`).
 - When no usable `AI_API_KEY` is configured, uses the deterministic local evaluator for pasted and built-in challenges. Library grading returns `503` instead of grading without the live judge.
 - Records a passing library attempt in `challenge_attempts` and unlocks the author explanation, reference solution, and sources.
 
@@ -270,7 +284,7 @@ Keep Me Coding exposes a remote MCP server so your AI agent can create private p
 
 ### Setup
 
-1. Sign in and open **Settings -> AI agents** (`/settings/agents`).
+1. Sign in and open **Settings -> AI agents** (`/settings/agents`). Setup examples are also available on the public guide page at `/mcp`.
 2. Create a personal key. The full key is shown once and only its SHA-256 hash is stored.
 3. Connect your client to the endpoint:
 
@@ -319,7 +333,7 @@ Limits and rules:
 
 - Agent-created challenges are always `private`. The developer decides whether to publish.
 - Up to 5 active keys per account. Revoke a key at any time; it stops working immediately.
-- 20 new challenges per hour across the account.
+- 20 new challenges per hour across the account (shared across web and MCP creation; deleting a challenge does not free a slot).
 - Challenge text is capped at 300,000 characters and request bodies at 1.5 MB.
 - Key checks and writes run in `SECURITY DEFINER` database functions. The MCP route does not use the service role key.
 
@@ -368,6 +382,8 @@ Read these first:
 - `content/RULES.md` for writing style, section order, and technical rules.
 - `content/WORKER_BRIEF.md` for the brief on writing new challenges.
 - `content/LEGACY_BRIEF.md` for rewriting built-in challenges.
+- `content/REWRITE_PROMPT.md` for shortening legacy task explanations to the short layout.
+- `content/HANDOFF.md` for current content status and database push instructions.
 - `content/PLAN.md` and `Better Topic.md` for topic coverage.
 - `PRODUCT.md` for product principles and brand commitments.
 
@@ -384,31 +400,46 @@ The gate parses and validates the challenge, lints the task text, prepares the c
 ```text
 src/
   app/                         Next.js app router pages and API routes
-    api/                       judge, transpile, challenges, history, account, agent-keys, mcp, invites
-    auth/callback/             Supabase email link handler
-    challenges/                library, create, and challenge detail pages
-    studio/                    challenge workspace
-    prompt/                    prompt wizard
-    settings/                  account and AI agent settings
-  components/                  UI: marketing, workspace, challenges, navigation, results, shared
+    about/                     story and product background page
+    admin/reports/             site admin challenge report moderation page
+    api/                       17 route handlers (see API routes table below)
+    auth/                      auth actions, shared forms, callback handler, link-error page
+    challenges/                library, create (/challenges/create), and detail (/challenges/[id]) pages
+    forgot-password/           request password reset page
+    history/                   practice history and progress page
+    join/[token]/              invite link preview and accept page
+    login/                     sign-in page
+    mcp/                       public MCP setup guide page
+    privacy/                   privacy policy page
+    prompt/                    prompt wizard page
+    resend-confirmation/       resend email confirmation page
+    reset-password/            set new password page
+    settings/                  account (/settings/account) and AI agents (/settings/agents)
+    signup/                    account registration page
+    studio/                    3-column challenge workspace
+    robots.ts, sitemap.ts      crawler rules and public sitemap
+  components/                  UI: challenges, common, home, marketing, navigation, result, ui, workspace
   lib/
     account/                   account validation schemas
-    challenges/                challenge schemas, prepare, library queries, built-in data
+    challenges/                challenge schemas, prepare, library queries, built-in data (5 languages)
     editor/                    CodeMirror language support, completions, TS worker, linting
     history/                   history schemas
     judge/                     judge prompts, response parser, deterministic evaluator
     parser/                    tagged challenge parser and validator
-    prompts/                   master prompt and track definitions
+    prompts/                   master prompt, tracks, levels, types, and languages
     runner/                    browser sandbox test runner
-    storage/                   history, drafts, plans, spaced repetition
+    storage/                   history, drafts, plans, spaced repetition, browser AI key, clear-user-data
     supabase/                  browser, server, admin, and session proxy clients
+    types/                     shared TypeScript types
+    agent-keys.ts, ai-key.ts, clipboard.ts, env.ts, errors.ts, rate-limit.ts, sample-challenges.ts, utils.ts
   __tests__/                   verification scripts
 supabase/
-  migrations/                  database schema, RLS policies, RPC functions
-  templates/                   auth email HTML templates
+  migrations/                  database schema, RLS policies, triggers, RPC functions
+  templates/                   5 auth email HTML templates
 content/
-  challenges/                  challenge source text files
-  tools/                       gate, push, and swap scripts
+  challenges/                  92 backend challenge files (TypeScript and Go)
+  legacy/                      60 built-in challenge files (all 5 languages)
+  tools/                       gate.ts, push.ts, swap-legacy.ts
 public/
   images/                      logo and product images
   ts-lib/                      generated TypeScript lib files for the editor worker
@@ -416,22 +447,45 @@ scripts/
   copy-ts-lib.mjs              predev/prebuild TypeScript lib copier
 ```
 
+## Pages
+
+| Path | Access | Purpose |
+| --- | --- | --- |
+| `/` | Public (signed-in users redirect to `/challenges`) | Landing page and practice loop overview. |
+| `/about` | Public | Story behind Keep Me Coding. |
+| `/mcp` | Public | Setup guide for connecting MCP clients. |
+| `/privacy` | Public | Data, AI judge, and own-key privacy policy. |
+| `/login`, `/signup`, `/forgot-password`, `/reset-password`, `/resend-confirmation`, `/auth/link-error` | Public | Account authentication and email recovery flows. |
+| `/join/[token]` | Public preview, sign-in to accept | Preview and accept private challenge invite links. |
+| `/challenges` | Protected when Supabase is configured | Browse, search, filter, and sort built-in, public, shared, and personal challenges. |
+| `/challenges/create` | Protected when Supabase is configured | Generate a prompt, paste tagged output, and save as temporary, private, or public. |
+| `/challenges/[id]` | Protected when Supabase is configured | Challenge details, invites, members, attempts, reporting, and owner editing. |
+| `/studio` | Protected when Supabase is configured | 3-column coding workspace and judge feedback view. |
+| `/prompt` | Protected when Supabase is configured | Standalone prompt wizard for external AI chats. |
+| `/history` | Protected when Supabase is configured | Practice history, pass rate, and language progress. |
+| `/settings/account` | Protected when Supabase is configured | Profile, password, own Gemini key, and account deletion. |
+| `/settings/agents` | Protected when Supabase is configured | Create, list, and revoke MCP agent keys. |
+| `/admin/reports` | Site admin only | Review reported challenges and hide, unhide, or dismiss reports. |
+
 ## API routes
 
 | Route | Methods | Purpose |
 | --- | --- | --- |
 | `/api/judge` | `POST` | Evaluate, give-up walkthrough, or compare explanation. |
-| `/api/transpile` | `POST` | Transpile TypeScript files and collect syntax diagnostics for the browser runner. |
-| `/api/challenges` | `GET`, `POST` | List and search the library; create a challenge. |
+| `/api/ai-key` | `POST` | Test a user's own Gemini key without storing or logging it (10 requests/minute). |
+| `/api/transpile` | `POST` | Transpile TypeScript files and collect syntax diagnostics for the browser runner (60 requests/minute). |
+| `/api/challenges` | `GET`, `POST` | Search, filter, sort, and paginate the library; create a challenge (20/hour limit). |
 | `/api/challenges/[id]` | `GET`, `PATCH`, `DELETE` | Read, update, or delete a challenge with visibility rules. |
 | `/api/challenges/[id]/attempts` | `POST` | Start an attempt on a visible challenge. |
 | `/api/challenges/[id]/solution` | `GET` | Read the reference material after passing (or as owner). |
-| `/api/challenges/[id]/invites` | `GET`, `POST`, `DELETE` | Manage invite links. |
-| `/api/challenges/[id]/members` | `GET`, `DELETE` | List members and remove access. |
-| `/api/invites/[token]` | `GET`, `POST` | Preview an invite and accept it. |
+| `/api/challenges/[id]/invites` | `GET`, `POST`, `DELETE` | List, create, or revoke invite links (author only). |
+| `/api/challenges/[id]/members` | `GET`, `DELETE` | List enrolled members and remove access (author only). |
+| `/api/challenges/[id]/report` | `POST` | Report a public challenge to the site admin (20 reports/day). |
+| `/api/invites/[token]` | `GET`, `POST` | Preview an invite (read-only, recipient-checked) and accept it. |
+| `/api/admin/reports` | `GET`, `POST` | List reported/hidden challenges and hide, unhide, or dismiss them (site admin only). |
 | `/api/history` | `GET`, `POST`, `DELETE` | Account-synced practice history. |
 | `/api/account` | `GET`, `PATCH`, `DELETE` | Profile, password, and account deletion. |
-| `/api/agent-keys` | `GET`, `POST` | List keys and create a key. |
+| `/api/agent-keys` | `GET`, `POST` | List keys and create a key (up to 5 active). |
 | `/api/agent-keys/[id]` | `DELETE` | Revoke a key. |
 | `/api/mcp` | `GET`, `POST`, `DELETE` | Remote MCP server using a personal agent key. |
 | `/auth/callback` | `GET` | Verify Supabase email links and redirect safely. |
@@ -447,7 +501,7 @@ npm run lint
 npm run build
 ```
 
-`npm test` runs the TypeScript verification scripts with `tsx`. It covers built-in content summaries, editor guidance, parser and judge checks, the end-to-end workflow, marketing and workspace checks, auth flows, invites, MCP, challenge type levels, error handling, web quality audit, production bugs, editor support, challenge management, IDE updates, and judge model selection.
+`npm test` runs 23 TypeScript verification scripts with `tsx`. It covers built-in content summaries, editor guidance, parser and judge checks, the end-to-end workflow, marketing and workspace checks, auth flows, invites, MCP, challenge type levels, error handling, web quality audit, production bugs, editor support, challenge management, IDE updates, judge model selection, pre-prod audit fixes, and pre-deploy fixes.
 
 Challenge content has its own gate:
 
