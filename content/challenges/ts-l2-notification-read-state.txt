@@ -9,67 +9,51 @@ editableLanguage: typescript
 editableFiles: src/inbox.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A shop app has a bell icon with a red number on it. The number tells the user how many new messages they have.
-- When the user opens one message, or presses "Mark all as read", the red number must go down by the right amount.
-- notification = one short message for the user, like "Your order has shipped".
-- unread = the user has not opened it yet. The red number counts these.
-
 GOAL:
-- Write applyReadAction. It takes the user's notifications and one action, and returns the new list plus the new unread count.
+- Write applyReadAction in src/inbox.ts. It marks one message or all messages as read.
+- Return the new list and the number still unread.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: applyReadAction returns the list unchanged and always reports 0 unread, so the bell number is wrong.
-- Expected: "one" marks a single notification as read. "all" marks every notification that was already on screen when the user pressed the button. The unread count matches the returned list.
+THE PROBLEM:
+- A shop app shows a number on a bell: how many messages are unread.
+- The user presses "Mark all as read", but nothing is marked and the number is wrong.
 
-LEARN FIRST:
-- Discriminated union = one type with a few shapes. A shared field (here "kind") tells you which shape you have.
-- After you check the "kind" field, TypeScript knows which other fields exist.
-    type Shape = { kind: "circle"; radius: number } | { kind: "square"; side: number };
+EXAMPLE:
+- Input: items has message A from time 1000 and message B from time 1005. The action is "all", and seenAt, the time of the press, is 1000.
+- Now: A is unread, B is unread, unread is 0.
+- Expected: A is read, B is unread, unread is 1.
+- Why: B came after the press, so the user has not seen it.
+
+RULES:
+- The action "one" marks only the message with that id.
+- An id that is not in the list marks nothing. The message may be deleted on another phone.
+- For "all", a message from the exact time of the press also becomes read.
+- Always return a new list. Do not change the original list or its messages, because the screen may still use them.
+- The unread number must match the list you return.
+- An empty list gives an empty list and 0.
+
+NEW IDEA:
+- Old way: one type with many optional fields, like radius and side.
+- Its problem: nothing tells you which fields are really there, so you can read a missing one.
+- The idea: give each shape its own type, with a shared field that names it. This is a discriminated union.
+- How it works: after you check the shared field, TypeScript knows which other fields exist.
+    type Shape =
+      | { kind: "circle"; radius: number }
+      | { kind: "square"; side: number };
     function area(s: Shape): number {
       if (s.kind === "circle") return 3 * s.radius * s.radius;
       return s.side * s.side;
     }
     console.log(area({ kind: "square", side: 4 })); // prints: 16
-- Copy, do not change = make a new object with the spread operator "...". The old object stays the same.
-    const book = { title: "Go", read: false };
-    const done = { ...book, read: true };
-    console.log(book.read, done.read); // prints: false true
 
-BUSINESS LOGIC:
-- Marking an id that does not exist changes nothing. A message may be deleted on another phone before this click arrives, and that must not crash the inbox.
-- "Mark all as read" only marks notifications created at or before the action time "seenAt". A message that arrives one second after the click was never seen, so it must stay unread.
-- Never change the input list. The screen still shows the old list while the new one is built. Changing it in place can show half-updated data.
-- The unread count must be counted from the returned list. A separate counter drifts away from the real data over time.
-
-WHERE TO WORK:
-- Edit: src/inbox.ts, function applyReadAction.
-- Reference: src/types.ts has the Notification and ReadAction types. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Look at action.kind first. Each kind has its own rule.
-2. Build a new list. For each notification, decide: should this one become read?
-3. Count the unread items in the new list, not in the old one.
-4. Return both the new list and the count.
-
-EDGE CASES TO WATCH:
-- Mark one with an id that is not in the list -> list unchanged, count unchanged.
-- Mark one on a message that is already read -> still read, count unchanged.
-- Mark all with seenAt = 1000, and a message created at 1005 -> that message stays unread.
-- Mark all with seenAt = 1000, and a message created at exactly 1000 -> it becomes read.
-- Empty list -> { items: [], unread: 0 }.
-
-FINISH CHECKLIST:
-- applyReadAction(items, action) returns { items, unread } with a new list and the correct unread count (tests 1 to 3).
-- The input array and its objects are not changed (test 3 checks this).
+WORDS:
+- unread = the user has not seen the message yet. In the code, read is false.
+- action = what the user did: marked one message, or all of them.
+- id = the unique name of one message.
 
 HINTS:
-- Hint 1: Start with the "kind" check. Write the "one" branch first, because it is the smaller rule.
-- Hint 2: For "all", the time check is the important part. Compare createdAt with seenAt.
-- Hint 3: The shape is: build the new list with map, then count with filter, then return an object with both.
+- Hint 1: Look at action.kind first. Each kind has its own rule.
+- Hint 2: For "all", the time of each message decides. Compare it with the time of the press.
+- Hint 3: Work in this order: build a new list, copy each message that must change, count the unread ones, return both.
 
 ---FILE: src/types.ts (readonly)---
 export interface Notification {

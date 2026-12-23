@@ -11,6 +11,7 @@ import { ChallengeFile, LineFeedbackItem } from '@/lib/types/challenge';
 import { getFileExtension, getLanguageExtension, isScriptLanguage, languageForPath } from '@/lib/editor/languages';
 import { createLanguageIntelligence } from '@/lib/editor/languageIntelligence';
 import { guideBase } from '@/lib/editor/tooltip';
+import { EditorErrorBoundary } from '@/components/workspace/EditorErrorBoundary';
 
 // Preserve One Dark's syntax rules and lift only the low-contrast foregrounds.
 const syntaxColors = new Map([
@@ -128,7 +129,9 @@ export function CodeEditor({
     setLineWrapOverride(next);
     try {
       localStorage.setItem(WRAP_STORAGE_KEY, next ? '1' : '0');
-    } catch {}
+    } catch {
+      // Storage unavailable (private mode); wrap toggle still works for this session.
+    }
   };
 
   const lang = languageForPath(file.path);
@@ -136,13 +139,20 @@ export function CodeEditor({
 
   // TypeScript worker extensions load lazily, only once a TS/JS file is open.
   const [tsGuide, setTsGuide] = useState<{ path: string; ext: Extension } | null>(null);
+  const [tsGuideFailed, setTsGuideFailed] = useState(false);
   useEffect(() => {
     if (!isScript) return;
     let active = true;
     import('@/lib/editor/typescript').then(async ({ getTsWorker, typescriptGuidance }) => {
       const worker = await getTsWorker();
-      if (active) setTsGuide({ path: file.path, ext: typescriptGuidance(worker, file.path, file.isEditable) });
-    }).catch((err) => console.warn('TypeScript guidance unavailable', err));
+      if (active) {
+        setTsGuideFailed(false);
+        setTsGuide({ path: file.path, ext: typescriptGuidance(worker, file.path, file.isEditable) });
+      }
+    }).catch((err) => {
+      console.warn('TypeScript guidance unavailable', err);
+      if (active) setTsGuideFailed(true);
+    });
     return () => {
       active = false;
     };
@@ -160,6 +170,8 @@ export function CodeEditor({
         syncedRef.current.set(f.path, f.content);
         worker.updateFile({ path: vfsPath(f.path), code: f.content });
       }
+    }).catch((err) => {
+      console.warn('Could not sync companion files to TypeScript worker', err);
     });
   }, [tsGuide, companionFiles, file.path]);
 
@@ -287,6 +299,16 @@ export function CodeEditor({
             </div>
           )}
 
+          {isScript && tsGuideFailed && (
+            <span
+              title="Live TypeScript checks could not load. You can still edit, run tests, and submit your code."
+              aria-live="polite"
+              className="hidden sm:inline-flex items-center text-xs text-status-warn font-mono"
+            >
+              TS checks off
+            </span>
+          )}
+
           <button
             type="button"
             onClick={toggleLineWrap}
@@ -322,19 +344,21 @@ export function CodeEditor({
 
       {/* CodeMirror Workspace */}
       <div className="flex-1 min-h-0 overflow-auto font-mono text-sm bg-canvas">
-        <CodeMirror
-          key={file.path}
-          ref={editorRef}
-          value={file.content}
-          height="100%"
-          theme={editorTheme}
-          extensions={extensions}
-          readOnly={!file.isEditable}
-          editable={file.isEditable}
-          onChange={handleChange}
-          basicSetup={file.isEditable ? SETUP_EDITABLE : SETUP_READONLY}
-          className="h-full"
-        />
+        <EditorErrorBoundary resetKey={file.path}>
+          <CodeMirror
+            key={file.path}
+            ref={editorRef}
+            value={file.content}
+            height="100%"
+            theme={editorTheme}
+            extensions={extensions}
+            readOnly={!file.isEditable}
+            editable={file.isEditable}
+            onChange={handleChange}
+            basicSetup={file.isEditable ? SETUP_EDITABLE : SETUP_READONLY}
+            className="h-full"
+          />
+        </EditorErrorBoundary>
       </div>
       <p className="hidden group-focus-within/editor:block px-3 py-1 text-xs text-secondary">Press Esc then Tab to leave the editor</p>
     </div>

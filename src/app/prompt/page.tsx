@@ -5,8 +5,8 @@ import { PromptWizardPage } from './PromptWizardPage';
 import { getServerUser, isSupabaseConfigured } from '@/lib/supabase/server';
 
 export const metadata: Metadata = {
-  title: 'Challenge Prompt Generator | KeepCoding',
-  description: 'Configure and copy structured prompts to your external AI, then paste your challenge into KeepCoding.',
+  title: 'Challenge Prompt Generator | Keep Me Coding',
+  description: 'Configure and copy structured prompts to your external AI, then paste your challenge into Keep Me Coding.',
 };
 
 async function PromptContent() {

@@ -4,75 +4,57 @@ level: 2
 type: Fix Bug
 topic: Notifications
 title: Fix Mark All as Read in Go
-summary: The "Mark all as read" button does nothing and the unread badge never changes. Fix the Go loop so it really updates the notifications, without touching the caller's slice.
+summary: The "Mark all as read" button does nothing, so messages still show as unread. Fix the Go loop so it returns updated messages without changing the original list.
 editableLanguage: go
 editableFiles: inbox.go
 
 ---TASK---
-ACTION:
-FIX BUG
-
-REAL-LIFE STORY:
-- A bus ticket app shows a bell with a number. The number is how many notifications the rider has not read.
-- Riders press "Mark all as read". The server runs MarkAllRead, but the number never goes down. Support gets angry emails.
-- notification = one short message, like "Your bus leaves in 10 minutes".
-- unread badge = the small number on the bell. It counts notifications with Read set to false.
-
 GOAL:
-- Fix MarkAllRead so it returns a new slice where the right notifications are read, plus the correct unread count.
+- Fix MarkAllRead in inbox.go.
+- When a rider presses "Mark all as read", mark every message they already received as read.
+- Return the updated list and the number still unread.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: MarkAllRead returns every notification still unread, and the count never changes.
-- Expected: every notification created at or before seenAt becomes read. Newer ones stay unread. The caller's slice is not changed. The count is the number still unread in the returned slice.
+THE PROBLEM:
+- A bus app shows how many messages are unread.
+- The rider presses the button, but the messages stay unread.
 
-LEARN FIRST:
-- range copy = in "for _, v := range list", v is a copy of the element. Changing v does not change the list.
-    nums := []int{1, 2, 3}
-    for _, n := range nums {
-        n = n * 10
+EXAMPLE:
+- Input: items has message A from 9:00:00 and message B from 9:00:11. seenAt, the time of the press, is 9:00:10.
+- Now: A is unread, B is unread, count is 1.
+- Expected: A is read, B is unread, count is 1.
+- Why: B came after the press, so the rider has not seen it.
+
+RULES:
+- A message from the exact time of the press also becomes read.
+- Do not change the original list. Other code may still use it.
+- The count must match the list you return.
+- An empty list gives an empty list and 0.
+
+NEW IDEA:
+- Old way: loop with a position number and read nums[0], nums[1], nums[2].
+- Its problem: one wrong number goes past the end of the list, and the program stops.
+- The idea: range walks the list for you and hands you each value.
+- How it works: the value you get is a copy. Changing the copy does not change the list.
+    package main
+
+    import "fmt"
+
+    func main() {
+        nums := []int{1, 2, 3}
+        for _, n := range nums {
+            n = n * 10
+        }
+        fmt.Println(nums) // prints: [1 2 3]
     }
-    fmt.Println(nums) // prints: [1 2 3]
-- Shared backing array = two slices can point at the same memory. Writing through one changes what the other sees.
-    a := []int{1, 2, 3}
-    b := a
-    b[0] = 99
-    fmt.Println(a[0]) // prints: 99
-- To get a safe copy, make a new slice and copy into it.
-    c := make([]int, len(a))
-    copy(c, a)
-    c[1] = 0
-    fmt.Println(a[1], c[1]) // prints: 2 0
 
-BUSINESS LOGIC:
-- Only notifications created at or before seenAt become read. seenAt is the moment the rider pressed the button. A message that arrives one second later was never seen.
-- The caller's slice must not change. Another goroutine may be sending the old list to the phone at the same time.
-- The unread count is counted from the returned slice. A separate counter can drift away from the real data.
-
-WHERE TO WORK:
-- Edit: inbox.go, function MarkAllRead.
-- Reference: types.go has the Notification struct. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Read the loop and ask: which variable does the code change, and is it a copy?
-2. Decide where the new data should live, so the caller's slice stays the same.
-3. Apply the time rule to each notification.
-4. Count unread in the result, then return both values.
-
-EDGE CASES TO WATCH:
-- Notification created exactly at seenAt -> becomes read.
-- Notification created 1 second after seenAt -> stays unread.
-- Empty slice -> empty result, count 0.
-- Caller's slice after the call -> every Read value is the same as before.
-
-FINISH CHECKLIST:
-- MarkAllRead(items, seenAt) returns a new []Notification with the time rule applied (tests 1 and 2).
-- It also returns the unread count of that new slice (tests 1 and 2).
-- The caller's slice is unchanged (test 3).
+WORDS:
+- unread = the rider has not seen the message yet. In the code, Read is false.
+- slice = the Go name for a list that can grow.
 
 HINTS:
-- Hint 1: Run the loop in your head with one notification. After "n.Read = true", what is items[0].Read?
-- Hint 2: Writing to items[i] fixes the loop but breaks the "do not change the caller's slice" rule. You need your own slice first.
-- Hint 3: The shape is: make a copy, loop by index over the copy, set Read with the time check, count, return.
+- Hint 1: Follow message A through the loop. Which value really changes?
+- Hint 2: Writing into items would fix the messages but change the original list. You need your own list first.
+- Hint 3: Work in this order: make a new list, decide for each message in it, count the unread ones, return both.
 
 ---FILE: types.go (readonly)---
 package main

@@ -5,7 +5,7 @@ import ChallengeLibraryPage from './ChallengeLibraryPage';
 import { getServerUser, isSupabaseConfigured } from '@/lib/supabase/server';
 
 export const metadata: Metadata = {
-  title: 'Challenge Library | KeepCoding',
+  title: 'Challenge Library | Keep Me Coding',
   description: 'Find, create, and practice coding challenges.',
 };
 
@@ -22,7 +22,7 @@ async function ChallengeLibraryContent() {
       name:
         (currentUser.user_metadata?.full_name as string) ||
         currentUser.email?.split('@')[0] ||
-        'KeepCoding developer',
+        'Keep Me Coding developer',
     };
   }
 

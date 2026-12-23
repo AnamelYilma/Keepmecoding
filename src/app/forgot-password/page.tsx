@@ -5,7 +5,7 @@ import AuthFrame from '@/app/auth/AuthFrame';
 import AuthForm from '@/app/auth/AuthForm';
 import { getServerUser } from '@/lib/supabase/server';
 
-export const metadata: Metadata = { title: 'Reset your password | KeepCoding' };
+export const metadata: Metadata = { title: 'Reset your password | Keep Me Coding' };
 
 async function ForgotPasswordContent() {
   const currentUser = await getServerUser();

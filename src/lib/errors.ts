@@ -73,13 +73,22 @@ export function isSensitiveMessage(message: string): boolean {
   const lower = message.toLowerCase();
   return (
     lower.includes('apikey') ||
-    lower.includes('token') ||
-    lower.includes('password') ||
-    lower.includes('secret') ||
-    lower.includes('authorization') ||
+    lower.includes('api_key') ||
+    lower.includes('api key') ||
     lower.includes('service_role') ||
+    lower.includes('authorization') ||
+    lower.includes('bearer ') ||
     lower.includes('postgres://') ||
-    lower.includes('postgresql://')
+    lower.includes('postgresql://') ||
+    lower.includes('secret=') ||
+    lower.includes('secret:') ||
+    lower.includes('client_secret') ||
+    lower.includes('password=') ||
+    lower.includes('password:') ||
+    lower.includes('token=') ||
+    lower.includes('access_token') ||
+    lower.includes('refresh_token') ||
+    /\beyj[a-z0-9_-]{10,}/i.test(message)
   );
 }
 
@@ -196,6 +205,21 @@ const TECHNICAL_CLIENT_PATTERNS = [
   'the operation was aborted',
   'networkerror',
   'failed with status',
+  'cannot read properties of',
+  'cannot set properties of',
+  'is not a function',
+  'invalid input syntax',
+  'duplicate key value',
+  'violates unique constraint',
+  'violates foreign key',
+  'infinite recursion',
+  'relation "',
+  'column "',
+  'function "',
+  'permission denied for',
+  'jwt expired',
+  'pgrst',
+  'sqlstate',
 ];
 
 export function humanizeClientError(error: unknown, fallback: string): string {

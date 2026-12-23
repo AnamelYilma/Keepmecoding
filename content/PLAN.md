@@ -75,7 +75,7 @@ Legend: **Both** = separate design per language. **Go** / **TS** = only that lan
 
 ## Quality standard (every challenge)
 
-1. **Teachable:** one clear concept. LEARN FIRST teaches it on a different toy example. HINTS (3) go from nudge to near-answer without giving code of the solution.
+1. **Teachable:** one clear concept. NEW IDEA teaches it on a different toy example. HINTS (3) go from nudge to near-answer without giving code of the solution.
 2. **Real story:** a production situation, not a puzzle. No browser/DOM concepts in Go.
 3. **Starter fails, reference passes:** starter compiles but fails at least half the tests. Never a 1-line fix.
 4. **Tests:** count matches level band. Cover happy path, boundaries, and the trap the challenge is about. Errors return values, not throws.

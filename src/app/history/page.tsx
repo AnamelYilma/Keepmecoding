@@ -4,7 +4,7 @@ import HistoryPage from './HistoryPage';
 import { getServerUser, isSupabaseConfigured } from '@/lib/supabase/server';
 
 export const metadata: Metadata = {
-  title: 'Practice History | KeepCoding',
+  title: 'Practice History | Keep Me Coding',
   description: 'Review your completed practice sessions, pass rate, and language progress.',
 };
 
@@ -19,7 +19,7 @@ async function HistoryContent() {
         name:
           (currentUser.user_metadata?.full_name as string) ||
           currentUser.email?.split('@')[0] ||
-          'KeepCoding developer',
+          'Keep Me Coding developer',
       };
     }
   }

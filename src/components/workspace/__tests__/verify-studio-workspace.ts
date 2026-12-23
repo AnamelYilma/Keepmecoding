@@ -10,7 +10,7 @@ function assert(condition: boolean, message: string) {
   console.log(`[PASS] ${message}`);
 }
 
-console.log('--- Verifying KeepCoding Studio & Workspace Ergonomics (Stage 2) ---');
+console.log('--- Verifying Keep Me Coding Studio & Workspace Ergonomics (Stage 2) ---');
 
 const projectRoot = path.resolve(__dirname, '../../../..');
 

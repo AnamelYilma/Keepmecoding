@@ -1,10 +1,11 @@
 'use client';
 
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { humanizeClientError, readJsonSafely, responseErrorMessage } from '@/lib/errors';
-import { ArrowLeft, Check, Copy, Save, ChevronDown, Clock, Lock, Globe, ArrowRight } from 'lucide-react';
+import { ArrowLeft, Check, Copy, Save, ChevronDown, ArrowRight } from 'lucide-react';
 import { validateRawChallenge } from '@/lib/parser/challenge-validator';
 import { copyText } from '@/lib/clipboard';
 import { ManualCopyFallback } from '@/components/common/ManualCopyFallback';
@@ -12,8 +13,54 @@ import { generateChallengeAuthorPrompt, LEVEL_DEPTHS } from '@/lib/prompts/maste
 import AppNav from '@/components/navigation/AppNav';
 import { CustomSelect, SelectOption } from '@/components/ui/CustomSelect';
 
-const fieldClass = 'w-full rounded-lg border border-control bg-canvas px-3 py-2 text-sm text-foreground outline-none placeholder:text-secondary focus-visible:ring-2 focus-visible:ring-brand-primary transition-colors';
-const labelClass = 'mb-1 block text-xs font-medium text-foreground';
+const fieldClass = 'w-full min-h-11 border border-control bg-canvas px-3 py-2 text-base text-foreground outline-none placeholder:text-secondary focus-visible:ring-2 focus-visible:ring-brand-primary';
+const labelClass = 'mb-2 block font-medium';
+const primaryButton =
+  'inline-flex min-h-14 cursor-pointer items-center gap-3 bg-brand-primary px-7 text-lg font-semibold text-brand-primary-foreground hover:bg-brand-primary-hover disabled:cursor-not-allowed disabled:opacity-40';
+
+// The tagged blocks every challenge needs, in plain words.
+const REPLY_PARTS = [
+  { label: 'Details', tag: /---\s*METADATA/i },
+  { label: 'Task', tag: /---\s*TASK/i },
+  { label: 'Files', tag: /---\s*(ANSWER_)?FILE/i },
+  { label: 'Tests', tag: /---\s*TEST/i },
+  { label: 'Answer', tag: /---\s*REFERENCE/i },
+];
+
+/** One full-width step: number and instruction on the left, the controls on the right. */
+function Step({ id, number, title, text, light, children }: { id: string; number: number; title: string; text: string; light?: boolean; children: ReactNode }) {
+  return (
+    <section id={id} className={light ? 'bg-[#f4f4f5] text-[#09090b]' : undefined}>
+      <div className="mx-auto grid max-w-[1600px] gap-x-16 gap-y-8 px-4 py-12 sm:px-6 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)] lg:px-12 lg:py-20">
+        <div>
+          <span aria-hidden="true" className={`kmc-display block text-[7rem] leading-[0.8]! max-lg:text-[5rem] ${light ? '' : 'text-brand-primary'}`}>{number}</span>
+          <h2 className="mt-5 text-[2rem]!">{title}</h2>
+          <p className="mt-3 max-w-[36ch] text-lg">{text}</p>
+        </div>
+        <div className={`min-w-0 ${light ? '' : 'border border-t-4 border-border-subtle border-t-brand-primary bg-surface p-5 sm:p-8 [&_button[aria-haspopup]]:min-h-13 [&_button[aria-haspopup]]:px-4 [&_button[aria-haspopup]]:text-base [&_input]:min-h-13 [&_input]:px-4'}`}>{children}</div>
+      </div>
+    </section>
+  );
+}
+
+function Choice({ selected, onClick, title, text }: { selected: boolean; onClick: () => void; title: string; text: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={selected}
+      className="group flex cursor-pointer items-start gap-3 border border-control p-4 text-left hover:bg-surface-hover aria-pressed:border-brand-primary aria-pressed:bg-brand-primary aria-pressed:text-brand-primary-foreground"
+    >
+      <span aria-hidden="true" className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-full! border-2 border-current">
+        {selected && <span className="size-3 rounded-full! bg-current" />}
+      </span>
+      <span>
+        <span className="block text-lg font-semibold">{title}</span>
+        <span className="mt-1 block text-secondary group-aria-pressed:text-inherit">{text}</span>
+      </span>
+    </button>
+  );
+}
 
 const DOMAIN_OPTIONS: SelectOption<string>[] = [
   { value: 'Auth, JWT & Sessions', label: 'Auth, JWT & Sessions' },
@@ -197,530 +244,237 @@ export default function ChallengeCreatorPage() {
     }
   }
 
+  const steps = [
+    { id: 'get-prompt', title: 'Copy a prompt', hint: 'We write it for you', done: promptCopied || Boolean(rawText.trim()) },
+    { id: 'paste-challenge', title: 'Paste the reply', hint: 'From any AI chat', done: Boolean(validation?.valid) },
+    { id: 'use-challenge', title: 'Solve or share it', hint: 'You choose who sees it', done: saved },
+  ];
+  const fileCount = validation?.challenge?.files.filter((file) => !file.isAnswerFile).length ?? 0;
+  const isPublic = visibility === 'public';
+
   return (
-    <div className="min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
+    <div className="kmc kmc-app flex min-h-dvh flex-col bg-canvas font-sans text-foreground">
       <AppNav />
       <main className="flex-1">
-        <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
-          <Link href="/challenges" className="inline-flex min-h-11 items-center gap-2 text-sm text-foreground hover:text-foreground">
-            <ArrowLeft size={15} aria-hidden="true" /> Challenge Library
-          </Link>
-          <header className="mt-5 border-b border-border-subtle pb-6">
-            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Create a challenge</h1>
-            <p className="mt-2 max-w-2xl text-sm leading-6 text-foreground">
-              Use an AI to write a challenge, paste it here, then practice it once, save it, or publish it.
+        <header className="kmc-mint">
+          <div className="mx-auto max-w-[1600px] px-4 pb-8 pt-4 sm:px-6 lg:px-12 lg:pb-12">
+            <Link href="/challenges" className="inline-flex min-h-11 items-center gap-2 underline-offset-4 hover:underline">
+              <ArrowLeft size={18} aria-hidden="true" /> All challenges
+            </Link>
+            <h1 className="mt-4">Create a challenge</h1>
+            <p className="mt-3 max-w-[54ch] text-lg">
+              An AI writes the challenge. You bring it here and solve it.{' '}
+              <Link href="/mcp" className="font-semibold underline underline-offset-4 hover:decoration-2">
+                Or connect an agent with MCP.
+              </Link>
             </p>
-            <a href="#paste-challenge" className="mt-2 inline-flex min-h-11 items-center text-sm font-medium text-foreground underline underline-offset-4 hover:text-foreground">
-              Already have a challenge? Skip to step 2
-            </a>
-          </header>
+            <nav aria-label="Steps" className="relative mt-8">
+              {/* Small and soft, sitting on the line of the last step. */}
+              <Image src="/images/seated-thinker.webp" alt="" width={1005} height={1084} sizes="180px" priority className="pointer-events-none absolute -top-[11.5rem] right-0 h-[11.75rem] w-auto opacity-60 grayscale max-md:hidden" />
+              <ol className="grid gap-x-8 md:grid-cols-3">
+                {steps.map((step, index) => (
+                  <li key={step.id}>
+                    <a href={`#${step.id}`} className="flex min-h-16 items-center gap-4 border-t-2 border-[#09090b] py-3 hover:bg-[#09090b]/10">
+                      <span className="grid size-10 shrink-0 place-items-center bg-[#09090b] text-lg font-bold text-[#f4f4f5]">
+                        {step.done ? <Check size={20} aria-label="Done" /> : index + 1}
+                      </span>
+                      <span>
+                        <span className="block text-lg font-semibold">{step.title}</span>
+                        <span className="block text-secondary">{step.hint}</span>
+                      </span>
+                    </a>
+                  </li>
+                ))}
+              </ol>
+            </nav>
+          </div>
+        </header>
 
-          {/* Section 1: Prompt Generator */}
-          <section className="mt-6 rounded-xl border border-border-subtle bg-surface p-5">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="font-semibold text-foreground">1. Get a prompt for your AI</h2>
-                <p className="mt-1 text-sm text-foreground">
-                  Pick your options, copy the prompt, and send it in any AI chat.
-                </p>
-              </div>
-            </div>
+        <Step id="get-prompt" number={1} title="Copy a prompt" text="Choose what you want to practice. Then send the prompt to ChatGPT, Claude, Gemini or any other AI chat.">
+          <div role="group" aria-label="How to pick the problem" className="grid gap-3 sm:grid-cols-2">
+            <Choice selected={mode === 'suggest'} onClick={() => setMode('suggest')} title="Give me a problem" text="Pick a topic and the AI invents a realistic one." />
+            <Choice selected={mode === 'idea'} onClick={() => setMode('idea')} title="I have my own idea" text="The AI asks you about your bug or topic first." />
+          </div>
 
-            <div className="mt-5 space-y-4">
-              {/* Custom Segmented Pill Toggle for Generation Mode */}
-              <div>
-                <span className={labelClass}>Generation mode</span>
-                <div className="grid grid-cols-2 p-1 rounded-xl bg-canvas border border-border-subtle">
-                  <button
-                    type="button"
-                    onClick={() => setMode('suggest')}
-                    aria-pressed={mode === 'suggest'}
-                    className={`min-h-11 py-2 px-3 rounded-lg text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
-                      mode === 'suggest'
-                        ? 'bg-brand-primary text-brand-primary-foreground '
-                        : 'text-foreground hover:text-foreground'
-                    }`}
-                  >
-                    Suggest a realistic web problem
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMode('idea')}
-                    aria-pressed={mode === 'idea'}
-                    className={`min-h-11 py-2 px-3 rounded-lg text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
-                      mode === 'idea'
-                        ? 'bg-brand-primary text-brand-primary-foreground '
-                        : 'text-foreground hover:text-foreground'
-                    }`}
-                  >
-                    I have a specific bug or topic in mind
-                  </button>
-                </div>
-              </div>
-
-              {/* Grid of Custom Select Dropdowns */}
-              <div className="grid gap-4 sm:grid-cols-2">
-                {mode === 'suggest' && (
-                  <>
-                    <div>
-                      <span className={labelClass}>Web development domain</span>
-                      <CustomSelect
-                        value={domain}
-                        onChange={setDomain}
-                        options={DOMAIN_OPTIONS}
-                        aria-label="Web development domain"
-                      />
-                      {domain === 'Other' && (
-                        <input
-                          value={customDomain}
-                          onChange={(event) => setCustomDomain(event.target.value)}
-                          maxLength={40}
-                          aria-label="Your domain"
-                          placeholder="e.g. Payments & Billing"
-                          className="mt-2 w-full rounded-lg border border-control bg-canvas px-3 py-2 text-sm text-foreground placeholder:text-secondary focus:border-brand-primary"
-                        />
-                      )}
-                    </div>
-
-                    <div>
-                      <span className={labelClass}>Challenge type</span>
-                      <CustomSelect
-                        value={challengeType}
-                        onChange={setChallengeType}
-                        options={CHALLENGE_TYPE_OPTIONS}
-                        aria-label="Challenge type"
-                      />
-                      {challengeType === 'Other' && (
-                        <input
-                          value={customType}
-                          onChange={(event) => setCustomType(event.target.value)}
-                          maxLength={40}
-                          aria-label="Your challenge type"
-                          placeholder="e.g. Performance tuning"
-                          className="mt-2 w-full rounded-lg border border-control bg-canvas px-3 py-2 text-sm text-foreground placeholder:text-secondary focus:border-brand-primary"
-                        />
-                      )}
-                    </div>
-                  </>
-                )}
-
+          <div className="mt-6 grid gap-5 sm:grid-cols-2">
+            {mode === 'suggest' && (
+              <>
                 <div>
-                  <span className={labelClass}>Target language</span>
-                  <CustomSelect
-                    value={language}
-                    onChange={setLanguage}
-                    options={LANGUAGE_OPTIONS}
-                    aria-label="Target language"
-                  />
-                </div>
-
-                <div>
-                  <span className={labelClass}>Target difficulty level</span>
-                  <CustomSelect
-                    value={level}
-                    onChange={setLevel}
-                    options={LEVEL_OPTIONS}
-                    aria-label="Target difficulty level"
-                  />
-                </div>
-              </div>
-
-              <div className="pt-2">
-                <button
-                  type="button"
-                  disabled={mode === 'suggest' && (!effectiveType || !effectiveDomain)}
-                  onClick={() => void copyPrompt()}
-                  className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-border-subtle bg-canvas px-4 text-sm font-semibold text-foreground hover:bg-surface-hover transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
-                >
-                  {promptCopied ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
-                  {promptCopied ? 'Copy again' : 'Copy prompt'}
-                </button>
-                <p className="mt-2 text-sm text-foreground" role="status" aria-live="polite">
-                  {promptCopied
-                    ? 'Prompt copied. Send it in your AI chat, then paste the whole reply in step 2.'
-                    : 'The AI should reply with tagged blocks. Paste that whole reply in step 2.'}
-                </p>
-                {manualCopyText && (
-                  <div className="mt-3">
-                    <ManualCopyFallback label="Challenge prompt" text={manualCopyText} onClose={() => setManualCopyText(null)} />
-                  </div>
-                )}
-              </div>
-            </div>
-          </section>
-
-          <form onSubmit={saveChallenge} className="mt-5 space-y-5">
-            {/* Section 2: Paste Tagged Challenge (Moved right after prompt) */}
-            <section id="paste-challenge" className="scroll-mt-20 rounded-xl border border-border-subtle bg-surface p-5">
-              <h2 className="font-semibold text-foreground">2. Paste the challenge</h2>
-              <p className="mt-1 text-sm text-foreground">
-                Paste the full response containing the tagged blocks: ---METADATA---, ---TASK---, ---FILE---, ---TESTS---, and ---REFERENCE---.
-              </p>
-
-              <label className="mt-4 block">
-                <span className="sr-only">Challenge text from your AI</span>
-                <textarea
-                  className={`${fieldClass} min-h-64 font-mono text-xs leading-5`}
-                  required
-                  value={rawText}
-                  onChange={(event) => handleRawTextChange(event.target.value)}
-                  placeholder="Paste the complete ---METADATA---, ---TASK---, ---FILE---, ---TESTS---, and ---REFERENCE--- response here."
-                />
-              </label>
-
-              {validation && (
-                <div
-                  className={`mt-3 rounded-lg border p-3 text-sm ${
-                    validation.valid
-                      ? 'border-border-subtle text-status-pass bg-surface'
-                      : 'border-border-subtle text-status-warn bg-surface'
-                  }`}
-                  role="status"
-                >
-                  {validation.valid ? (
-                    (() => {
-                      const fileCount = validation.challenge?.files.filter((file) => !file.isAnswerFile).length ?? 0;
-                      return `Valid challenge. ${fileCount} ${fileCount === 1 ? 'file' : 'files'} included.`;
-                    })()
-                  ) : (
-                    <>
-                      <p className="font-semibold">Fix these before you can continue:</p>
-                      <ul className="mt-1 list-disc space-y-1 pl-5">
-                        {validation.errors.slice(0, 5).map((message) => (
-                          <li key={message}>{message}</li>
-                        ))}
-                      </ul>
-                    </>
+                  <span className={labelClass}>Topic</span>
+                  <CustomSelect value={domain} onChange={setDomain} options={DOMAIN_OPTIONS} aria-label="Topic" />
+                  {domain === 'Other' && (
+                    <input value={customDomain} onChange={(event) => setCustomDomain(event.target.value)} maxLength={40} aria-label="Your topic" placeholder="For example: Payments" className={`${fieldClass} mt-2`} />
                   )}
                 </div>
-              )}
-            </section>
-
-            {/* Section 3: Practice & Visibility Mode */}
-            <section className="rounded-xl border border-border-subtle bg-surface p-5">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-border-subtle pb-4">
                 <div>
-                  <h2 className="font-semibold text-foreground">3. Choose who can see it</h2>
-                  <p className="mt-0.5 text-sm text-foreground">
-                    {validation?.valid
-                      ? 'Pick how long it is kept and who can open it.'
-                      : 'Paste a valid challenge in step 2 first. The buttons below stay off until then.'}
-                  </p>
+                  <span className={labelClass}>Kind of work</span>
+                  <CustomSelect value={challengeType} onChange={setChallengeType} options={CHALLENGE_TYPE_OPTIONS} aria-label="Kind of work" />
+                  {challengeType === 'Other' && (
+                    <input value={customType} onChange={(event) => setCustomType(event.target.value)} maxLength={40} aria-label="Your kind of work" placeholder="For example: Performance tuning" className={`${fieldClass} mt-2`} />
+                  )}
                 </div>
-              </div>
+              </>
+            )}
+            <div>
+              <span className={labelClass}>Language</span>
+              <CustomSelect value={language} onChange={setLanguage} options={LANGUAGE_OPTIONS} aria-label="Language" />
+            </div>
+            <div>
+              <span className={labelClass}>Level</span>
+              <CustomSelect value={level} onChange={setLevel} options={LEVEL_OPTIONS} aria-label="Level" />
+            </div>
+          </div>
 
-              {/* 3-Tab Segmented Practice Selector */}
-              <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-2 p-1 rounded-xl bg-canvas border border-border-subtle">
-                <button
-                  type="button"
-                  onClick={() => setVisibility('temporary')}
-                  aria-pressed={visibility === 'temporary'}
-                  className={`flex flex-col items-start p-3 rounded-lg text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
-                    visibility === 'temporary'
-                      ? 'bg-surface-elevated text-foreground border border-border-subtle'
-                      : 'border border-transparent text-foreground hover:text-foreground hover:bg-surface-hover'
-                  }`}
-                >
-                  <span className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                    <Clock className="w-3.5 h-3.5 text-brand-primary" aria-hidden="true" />
-                    Practice once
-                    {visibility === 'temporary' && <Check className="w-3.5 h-3.5 text-foreground" aria-hidden="true" />}
-                  </span>
-                  <span className="text-xs text-foreground mt-1">
-                    Opens in this browser tab only. Not saved to your account or the library.
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setVisibility('private')}
-                  aria-pressed={visibility === 'private'}
-                  className={`flex flex-col items-start p-3 rounded-lg text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
-                    visibility === 'private'
-                      ? 'bg-surface-elevated text-foreground border border-border-subtle'
-                      : 'border border-transparent text-foreground hover:text-foreground hover:bg-surface-hover'
-                  }`}
-                >
-                  <span className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                    <Lock className="w-3.5 h-3.5 text-brand-primary" aria-hidden="true" />
-                    Private
-                    {visibility === 'private' && <Check className="w-3.5 h-3.5 text-foreground" aria-hidden="true" />}
-                  </span>
-                  <span className="text-xs text-foreground mt-1">
-                    Saved to your account. Only you and people you invite can open it.
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setVisibility('public')}
-                  aria-pressed={visibility === 'public'}
-                  className={`flex flex-col items-start p-3 rounded-lg text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
-                    visibility === 'public'
-                      ? 'bg-surface-elevated text-foreground border border-border-subtle'
-                      : 'border border-transparent text-foreground hover:text-foreground hover:bg-surface-hover'
-                  }`}
-                >
-                  <span className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                    <Globe className="w-3.5 h-3.5 text-brand-primary" aria-hidden="true" />
-                    Public
-                    {visibility === 'public' && <Check className="w-3.5 h-3.5 text-foreground" aria-hidden="true" />}
-                  </span>
-                  <span className="text-xs text-foreground mt-1">
-                    Listed in the community library. Anyone with an account can find and solve it.
-                  </span>
-                </button>
-              </div>
-
-              {/* Mode-specific content */}
-              {visibility === 'temporary' && (
-                <div className="mt-5 rounded-lg border border-border-subtle bg-canvas p-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                    <div>
-                      <h3 className="text-sm font-semibold text-foreground">Practice it now</h3>
-                      <p className="mt-1 text-sm text-foreground max-w-xl">
-                        Opens the editor with this challenge. If you close the tab, it is gone. Save it as private to keep it.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void saveChallenge()}
-                      disabled={!validation?.valid}
-                      className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-brand-primary px-5 text-sm font-semibold text-brand-primary-foreground hover:bg-brand-primary-hover disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
-                    >
-                      <ArrowRight size={16} aria-hidden="true" />
-                      Open in editor
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {visibility === 'private' && (
-                <div className="mt-5 space-y-4">
-                  <div className="rounded-lg border border-border-subtle bg-canvas p-4">
-                    <p className="text-sm text-foreground">
-                      We filled in the title and topic from your challenge. Change them if you want.
-                    </p>
-                    <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                      <div>
-                        <span className={labelClass}>Challenge Title</span>
-                        <input
-                          className={fieldClass}
-                          maxLength={120}
-                          value={title}
-                          onChange={(e) => setTitle(e.target.value)}
-                          placeholder="Auto-extracted title..."
-                        />
-                      </div>
-                      <div>
-                        <span className={labelClass}>Topic</span>
-                        <input
-                          className={fieldClass}
-                          maxLength={80}
-                          value={topic}
-                          onChange={(e) => setTopic(e.target.value)}
-                          placeholder="Auto-extracted topic..."
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Collapsible optional reflections for private */}
-                  <div className="pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowOptionalReflections(!showOptionalReflections)}
-                      aria-expanded={showOptionalReflections}
-                      className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-foreground hover:text-foreground hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary rounded p-1"
-                    >
-                      <ChevronDown
-                        className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                          showOptionalReflections ? 'rotate-180' : ''
-                        }`}
-                        aria-hidden="true"
-                      />
-                      <span>
-                        {showOptionalReflections
-                          ? 'Hide optional notes'
-                          : 'Add optional notes (why it matters, learning goal)'}
-                      </span>
-                    </button>
-
-                    {showOptionalReflections && (
-                      <div className="mt-3 grid gap-3 sm:grid-cols-2 pt-2 ">
-                        <div>
-                          <span className={labelClass}>Why this problem matters (Optional)</span>
-                          <textarea
-                            className={`${fieldClass} min-h-20`}
-                            maxLength={2000}
-                            value={reason}
-                            onChange={(e) => setReason(e.target.value)}
-                            placeholder="What real situation inspired it?"
-                          />
-                        </div>
-                        <div>
-                          <span className={labelClass}>What should solvers learn? (Optional)</span>
-                          <textarea
-                            className={`${fieldClass} min-h-20`}
-                            maxLength={500}
-                            value={learningGoal}
-                            onChange={(e) => setLearningGoal(e.target.value)}
-                            placeholder="The core skill or invariant to practice."
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex justify-end pt-2">
-                    <button
-                      type="submit"
-                      disabled={saving || !validation?.valid}
-                      className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-brand-primary px-5 text-sm font-semibold text-brand-primary-foreground hover:bg-brand-primary-hover disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
-                    >
-                      <Save size={16} aria-hidden="true" />
-                      {saving ? 'Saving…' : 'Save as private'}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {visibility === 'public' && (
-                <div className="mt-5 space-y-4">
-                  <div className="rounded-lg border border-border-subtle bg-canvas p-4">
-                    <p className="text-sm text-foreground">
-                      Everyone with an account will see this title, topic and summary. The reference answer stays hidden from solvers.
-                    </p>
-                    <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                      <div>
-                        <span className={labelClass}>Title *</span>
-                        <input
-                          className={fieldClass}
-                          required
-                          minLength={3}
-                          maxLength={120}
-                          value={title}
-                          onChange={(e) => setTitle(e.target.value)}
-                          placeholder="e.g. Reject expired login tokens"
-                        />
-                      </div>
-                      <div>
-                        <span className={labelClass}>Topic *</span>
-                        <input
-                          className={fieldClass}
-                          required
-                          maxLength={80}
-                          value={topic}
-                          onChange={(e) => setTopic(e.target.value)}
-                          placeholder="e.g. Authentication"
-                        />
-                      </div>
-                      <div className="sm:col-span-2">
-                        <span className={labelClass}>Short summary *</span>
-                        <textarea
-                          className={`${fieldClass} min-h-20`}
-                          required
-                          minLength={10}
-                          maxLength={500}
-                          value={summary}
-                          onChange={(e) => setSummary(e.target.value)}
-                          placeholder="A concise description that helps solvers understand what they will practice."
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Collapsible optional reflections for public */}
-                  <div className="pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowOptionalReflections(!showOptionalReflections)}
-                      aria-expanded={showOptionalReflections}
-                      className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-foreground hover:text-foreground hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary rounded p-1"
-                    >
-                      <ChevronDown
-                        className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                          showOptionalReflections ? 'rotate-180' : ''
-                        }`}
-                        aria-hidden="true"
-                      />
-                      <span>
-                        {showOptionalReflections
-                          ? 'Hide optional notes'
-                          : 'Add optional notes (why it matters, learning goal, explanation, sources)'}
-                      </span>
-                    </button>
-
-                    {showOptionalReflections && (
-                      <div className="mt-3 grid gap-3 sm:grid-cols-2 pt-2 ">
-                        <div>
-                          <span className={labelClass}>Why this problem matters (Optional)</span>
-                          <textarea
-                            className={`${fieldClass} min-h-20`}
-                            maxLength={2000}
-                            value={reason}
-                            onChange={(e) => setReason(e.target.value)}
-                            placeholder="What real situation inspired it?"
-                          />
-                        </div>
-                        <div>
-                          <span className={labelClass}>What should solvers learn? (Optional)</span>
-                          <textarea
-                            className={`${fieldClass} min-h-20`}
-                            maxLength={500}
-                            value={learningGoal}
-                            onChange={(e) => setLearningGoal(e.target.value)}
-                            placeholder="The core skill or invariant to practice."
-                          />
-                        </div>
-                        <div className="sm:col-span-2">
-                          <span className={labelClass}>Author explanation shown after solving (Optional)</span>
-                          <textarea
-                            className={`${fieldClass} min-h-20`}
-                            maxLength={8000}
-                            value={explanation}
-                            onChange={(e) => setExplanation(e.target.value)}
-                            placeholder="Explain key architecture decisions and trade-offs."
-                          />
-                        </div>
-                        <div className="sm:col-span-2">
-                          <span className={labelClass}>Optional source links, one per line</span>
-                          <textarea
-                            className={`${fieldClass} min-h-16 font-mono text-xs`}
-                            value={sourcesText}
-                            onChange={(e) => setSourcesText(e.target.value)}
-                            placeholder="Repository files or article URLs. Use Label | https://example.com"
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex justify-end pt-2">
-                    <button
-                      type="submit"
-                      disabled={saving || !validation?.valid}
-                      className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-brand-primary px-5 text-sm font-semibold text-brand-primary-foreground hover:bg-brand-primary-hover disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
-                    >
-                      <Save size={16} aria-hidden="true" />
-                      {saving ? 'Publishing…' : 'Publish to the community library'}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </section>
-          </form>
-
-          {error && (
-            <p className="mt-4 rounded-lg border border-border-subtle px-4 py-3 text-sm text-status-fail" role="alert">
-              {error}{' '}
-              {error.toLowerCase().includes('sign in') && (
-                <Link href="/login?next=/challenges/create" className="underline">Sign in</Link>
-              )}
+          <div className="mt-8 flex flex-wrap items-center gap-x-6 gap-y-3">
+            <button type="button" disabled={mode === 'suggest' && (!effectiveType || !effectiveDomain)} onClick={() => void copyPrompt()} className={primaryButton}>
+              {promptCopied ? <Check size={20} aria-hidden="true" /> : <Copy size={20} aria-hidden="true" />}
+              {promptCopied ? 'Copied' : 'Copy prompt'}
+            </button>
+            <p role="status" aria-live="polite" className="text-secondary">
+              {promptCopied ? 'Now send it in your AI chat and copy the whole reply.' : ''}
             </p>
+          </div>
+          {manualCopyText && (
+            <div className="mt-4">
+              <ManualCopyFallback label="Challenge prompt" text={manualCopyText} onClose={() => setManualCopyText(null)} />
+            </div>
           )}
-          {saved && <p className="mt-4 text-sm text-status-pass" role="status">Challenge saved successfully.</p>}
-        </div>
+        </Step>
+
+        <form onSubmit={saveChallenge}>
+          <Step id="paste-challenge" number={2} title="Paste the reply" text="Copy everything the AI answered and paste it here. You do not need to change it." light>
+            <label className="block">
+              <span className="sr-only">Reply from your AI</span>
+              <textarea
+                className="min-h-72 w-full border-2 border-[#09090b] bg-white p-4 font-mono text-sm leading-6 text-[#09090b] outline-none placeholder:text-[#52525b] focus-visible:outline-4 focus-visible:outline-offset-0 focus-visible:outline-[#88bda4]"
+                required
+                value={rawText}
+                onChange={(event) => handleRawTextChange(event.target.value)}
+                placeholder="Paste the whole reply here"
+              />
+            </label>
+
+            <p className="mt-5 font-semibold">We look for these five parts</p>
+            <ul className="mt-2 flex flex-wrap gap-2">
+              {REPLY_PARTS.map((part) => {
+                const found = Boolean(validation?.valid) || part.tag.test(rawText);
+                return (
+                  <li key={part.label} className={`inline-flex min-h-10 items-center gap-2 border border-[#09090b] px-3 ${found ? 'bg-[#88bda4] font-semibold' : ''}`}>
+                    {found && <Check size={18} aria-hidden="true" />}
+                    {part.label}
+                    {found && <span className="sr-only"> found</span>}
+                  </li>
+                );
+              })}
+            </ul>
+
+            <div role="status">
+              {validation?.valid && (
+                <p className="mt-6 flex items-center gap-3 text-lg font-semibold">
+                  <Check size={24} aria-hidden="true" />
+                  {`Ready to use, with ${fileCount} ${fileCount === 1 ? 'file' : 'files'}. Go to step 3.`}
+                </p>
+              )}
+              {validation && !validation.valid && (
+                <div className="mt-6 border-l-4 border-[#ee4b10] pl-4">
+                  <p className="font-semibold">Something is missing. Ask the AI to fix this, then paste again:</p>
+                  <ul className="mt-2 list-disc space-y-1 pl-5">
+                    {validation.errors.slice(0, 5).map((message) => (
+                      <li key={message} className="break-words">{message}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          </Step>
+
+          <Step id="use-challenge" number={3} title="Solve or share it" text="Choose what happens with this challenge.">
+            <div role="group" aria-label="Who can see it" className="grid gap-3 xl:grid-cols-3">
+              <Choice selected={visibility === 'temporary'} onClick={() => setVisibility('temporary')} title="Solve it once" text="Nothing is saved. It is gone when you close the tab." />
+              <Choice selected={visibility === 'private'} onClick={() => setVisibility('private')} title="Keep it private" text="Saved for you and the people you invite." />
+              <Choice selected={isPublic} onClick={() => setVisibility('public')} title="Share with everyone" text="Listed in the library for all members." />
+            </div>
+
+            {visibility !== 'temporary' && (
+              <>
+                <p className="mt-8 text-secondary">
+                  {isPublic
+                    ? 'Everyone sees this title, topic and summary. The answer stays hidden from solvers.'
+                    : 'We fill in the title and topic from your challenge. Change them if you want.'}
+                </p>
+                <div className="mt-4 grid gap-5 sm:grid-cols-2">
+                  <label className="block">
+                    <span className={labelClass}>Title</span>
+                    <input className={fieldClass} required={isPublic} minLength={isPublic ? 3 : undefined} maxLength={120} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="For example: Reject expired login tokens" />
+                  </label>
+                  <label className="block">
+                    <span className={labelClass}>Topic</span>
+                    <input className={fieldClass} required={isPublic} maxLength={80} value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="For example: Authentication" />
+                  </label>
+                  {isPublic && (
+                    <label className="block sm:col-span-2">
+                      <span className={labelClass}>Short summary</span>
+                      <textarea className={`${fieldClass} min-h-24`} required minLength={10} maxLength={500} value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="What will people practice?" />
+                    </label>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowOptionalReflections(!showOptionalReflections)}
+                  aria-expanded={showOptionalReflections}
+                  className="mt-4 inline-flex min-h-11 cursor-pointer items-center gap-2 font-medium underline-offset-4 hover:underline"
+                >
+                  <ChevronDown size={18} className={showOptionalReflections ? 'rotate-180' : ''} aria-hidden="true" />
+                  {showOptionalReflections ? 'Hide extra notes' : 'Add extra notes (optional)'}
+                </button>
+
+                {showOptionalReflections && (
+                  <div className="mt-3 grid gap-5 sm:grid-cols-2">
+                    <label className="block">
+                      <span className={labelClass}>Why does this problem matter?</span>
+                      <textarea className={`${fieldClass} min-h-24`} maxLength={2000} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="What real situation is it from?" />
+                    </label>
+                    <label className="block">
+                      <span className={labelClass}>What should people learn?</span>
+                      <textarea className={`${fieldClass} min-h-24`} maxLength={500} value={learningGoal} onChange={(e) => setLearningGoal(e.target.value)} placeholder="The main skill to practice" />
+                    </label>
+                    {isPublic && (
+                      <>
+                        <label className="block sm:col-span-2">
+                          <span className={labelClass}>Explanation, shown after solving</span>
+                          <textarea className={`${fieldClass} min-h-24`} maxLength={8000} value={explanation} onChange={(e) => setExplanation(e.target.value)} placeholder="Why is this the right solution?" />
+                        </label>
+                        <label className="block sm:col-span-2">
+                          <span className={labelClass}>Links, one on each line</span>
+                          <textarea className={`${fieldClass} min-h-20 font-mono`} value={sourcesText} onChange={(e) => setSourcesText(e.target.value)} placeholder="Name | https://example.com" />
+                        </label>
+                      </>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+
+            <div className="mt-8 flex flex-wrap items-center gap-x-6 gap-y-3">
+              <button type="submit" disabled={saving || !validation?.valid} className={primaryButton}>
+                {visibility === 'temporary' ? <ArrowRight size={20} aria-hidden="true" /> : <Save size={20} aria-hidden="true" />}
+                {saving ? 'Saving…' : visibility === 'temporary' ? 'Open in editor' : isPublic ? 'Publish to the library' : 'Save as private'}
+              </button>
+              {!validation?.valid && <p className="text-secondary">Finish step 2 to turn this on.</p>}
+            </div>
+
+            {error && (
+              <p className="mt-6 border-l-4 border-[#ee4b10] pl-4" role="alert">
+                {error}{' '}
+                {error.toLowerCase().includes('sign in') && (
+                  <Link href="/login?next=/challenges/create" className="underline">Sign in</Link>
+                )}
+              </p>
+            )}
+            {saved && <p className="mt-6 text-status-pass" role="status">Challenge saved.</p>}
+          </Step>
+        </form>
       </main>
     </div>
   );

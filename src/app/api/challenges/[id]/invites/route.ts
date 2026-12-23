@@ -21,6 +21,9 @@ export async function GET(
 
   try {
     const { id } = await context.params;
+    if (!uuidSchema.safeParse(id).success) {
+      return NextResponse.json({ error: 'Invalid challenge ID.' }, { status: 400 });
+    }
     const supabase = await createSupabaseServerClient();
     const { data: { user } } = await supabase.auth.getUser();
 
@@ -29,13 +32,22 @@ export async function GET(
     }
 
     // Verify ownership
-    const { data: challenge } = await supabase
+    const { data: challenge, error: challengeError } = await supabase
       .from('challenges')
       .select('id, owner_id')
       .eq('id', id)
       .maybeSingle();
 
-    if (!challenge || challenge.owner_id !== user.id) {
+    if (challengeError) {
+      const { body, status } = apiErrorPayload(challengeError, 'Could not load challenge.', 503);
+      return NextResponse.json(body, { status });
+    }
+
+    if (!challenge) {
+      return NextResponse.json({ error: 'Challenge not found.' }, { status: 404 });
+    }
+
+    if (challenge.owner_id !== user.id) {
       return NextResponse.json({ error: 'Not authorized' }, { status: 403 });
     }
 
@@ -68,6 +80,12 @@ export async function POST(
 
   try {
     const { id } = await context.params;
+    if (!uuidSchema.safeParse(id).success) {
+      return NextResponse.json({ error: 'Invalid challenge ID.' }, { status: 400 });
+    }
+    if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
+      return NextResponse.json({ error: 'Invites are not configured right now.' }, { status: 503 });
+    }
     const supabase = await createSupabaseServerClient();
     const { data: { user } } = await supabase.auth.getUser();
 
@@ -111,9 +129,11 @@ export async function POST(
     const expiresInDays = Number.isFinite(rawDays) && rawDays > 0 ? Math.min(365, Math.floor(rawDays)) : 0;
     const rawMaxUses = Number(body.maxUses);
     const maxUses = body.maxUses && Number.isFinite(rawMaxUses) ? Math.max(1, Math.floor(rawMaxUses)) : null;
-    const recipientEmail = typeof body.recipientEmail === 'string' && body.recipientEmail.trim()
-      ? body.recipientEmail.trim().toLowerCase()
-      : null;
+    const rawRecipient = typeof body.recipientEmail === 'string' ? body.recipientEmail.trim().toLowerCase() : '';
+    if (rawRecipient && (rawRecipient.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawRecipient))) {
+      return NextResponse.json({ error: 'Enter a valid recipient email address.' }, { status: 400 });
+    }
+    const recipientEmail = rawRecipient || null;
 
     let expiresAt: string | null = null;
     if (expiresInDays > 0) {

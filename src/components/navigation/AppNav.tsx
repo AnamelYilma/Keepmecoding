@@ -2,10 +2,10 @@
 
 import { Suspense, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import Image from 'next/image';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { LogOut, Plus, User } from 'lucide-react';
+import { LogOut } from 'lucide-react';
 import { createSupabaseBrowserClient, hasSupabaseBrowserConfig } from '@/lib/supabase/client';
+import BrandMark from '@/components/ui/BrandMark';
 import { signOutAction } from '@/app/auth/actions';
 import { clearUserLocalData } from '@/lib/storage/clear-user-data';
 
@@ -50,7 +50,7 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
           setClientUser({
             id: user.id,
             email: user.email,
-            name: (user.user_metadata?.full_name as string) || user.email?.split('@')[0] || 'KeepCoding developer',
+            name: (user.user_metadata?.full_name as string) || user.email?.split('@')[0] || 'Keep Me Coding developer',
           });
         } else {
           setClientUser(null);
@@ -83,7 +83,7 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
   const isMineActive = pathname === '/challenges' && currentTab === 'mine';
   const isCreateActive = pathname === '/challenges/create';
   const isHistoryActive = pathname === '/history';
-  const isAgentsActive = pathname === '/settings/agents';
+  const isAgentsActive = pathname === '/mcp' || pathname === '/settings/agents';
   const isAccountActive = pathname === '/settings/account';
 
   const mobileLinks = [
@@ -93,143 +93,74 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
     ['/history', 'History', isHistoryActive],
   ] as const;
 
+  const linkClass =
+    'inline-flex min-h-11 items-center whitespace-nowrap font-medium underline-offset-8 decoration-2 hover:underline aria-[current=page]:underline';
+  const desktopLinks = [
+    ['/challenges', 'Challenges', isHomeActive],
+    ['/challenges?tab=mine', 'Mine', isMineActive],
+    ['/history', 'History', isHistoryActive],
+    ['/mcp', 'MCP', isAgentsActive],
+  ] as const;
+
   return (
-    <header className="app-navigation sticky top-0 z-30 w-full border-b border-border-subtle bg-canvas">
-      <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-4 sm:px-6">
-        {/* Brand / Logo */}
-        <div className="flex items-center gap-6">
-          <Link
-            href="/challenges"
-            className="flex items-center gap-2 transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-primary rounded-md p-1"
-            aria-label="KeepCoding home"
-          >
-            <div className="relative h-7 w-7 overflow-hidden rounded-lg">
-              <Image
-                src="/logo2nd.png"
-                alt="KeepCoding logo"
-                width={28}
-                height={28}
-                className="h-full w-full object-contain"
-                priority
-              />
-            </div>
-            <div className="flex flex-col">
-              <span className="text-sm font-semibold tracking-tight text-foreground">KeepCoding</span>
-            </div>
-          </Link>
+    <header className="app-navigation kmc kmc-mint relative z-30 w-full">
+      <div className="mx-auto flex min-h-18 max-w-[1600px] items-center gap-4 px-4 sm:px-6 lg:gap-8 lg:px-12">
+        <Link href="/challenges" className="mr-auto inline-flex min-h-11 items-center">
+          <BrandMark />
+        </Link>
 
-          {/* Navigation Links */}
-          <nav className="hidden items-center gap-1 lg:flex" aria-label="Main navigation">
-            <Link
-              href="/challenges"
-              aria-current={isHomeActive ? 'page' : undefined}
-              className={`rounded-md px-3 py-2 text-xs font-medium transition-colors ${
-                isHomeActive
-                  ? 'bg-selected text-foreground underline underline-offset-4'
-                  : 'text-secondary hover:bg-surface-hover hover:text-foreground'
-              }`}
-            >
-              Library
+        <nav className="hidden items-center gap-8 text-base lg:flex" aria-label="Main navigation">
+          {desktopLinks.map(([href, label, active]) => (
+            <Link key={href} href={href} aria-current={active ? 'page' : undefined} className={linkClass}>
+              {label}
             </Link>
+          ))}
+        </nav>
 
-            <Link
-              href="/challenges?tab=mine"
-              aria-current={isMineActive ? 'page' : undefined}
-              className={`rounded-md px-3 py-2 text-xs font-medium transition-colors ${
-                isMineActive
-                  ? 'bg-selected text-foreground underline underline-offset-4'
-                  : 'text-secondary hover:bg-surface-hover hover:text-foreground'
-              }`}
-            >
-              My challenges
-            </Link>
-
-            <Link
-              href="/history"
-              aria-current={isHistoryActive ? 'page' : undefined}
-              className={`rounded-md px-3 py-2 text-xs font-medium transition-colors ${
-                isHistoryActive
-                  ? 'bg-selected text-foreground underline underline-offset-4'
-                  : 'text-secondary hover:bg-surface-hover hover:text-foreground'
-              }`}
-            >
-              History
-            </Link>
-
-            <Link
-              href="/settings/agents"
-              aria-current={isAgentsActive ? 'page' : undefined}
-              className={`rounded-md px-3 py-2 text-xs font-medium transition-colors ${
-                isAgentsActive
-                  ? 'bg-selected text-foreground underline underline-offset-4'
-                  : 'text-secondary hover:bg-surface-hover hover:text-foreground'
-              }`}
-            >
-              AI agents
-            </Link>
-          </nav>
-        </div>
-
-        {/* Right side: User profile & Actions */}
-        <div className="flex items-center gap-3">
-          {pathname !== '/challenges' && (
-            <Link
-              href="/challenges/create"
-              aria-current={isCreateActive ? "page" : undefined}
-              className="hidden items-center gap-1 rounded-lg bg-brand-primary px-3 py-2 text-xs font-semibold text-brand-primary-foreground hover:bg-brand-primary-hover transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-primary lg:inline-flex"
-            >
-              <Plus size={14} aria-hidden="true" />
-              <span>Create challenge</span>
-            </Link>
-          )}
-
+        <div className="flex items-center gap-4 text-base lg:gap-8">
           {currentUser ? (
-            <div className="flex items-center gap-2">
+            <>
               <Link
                 href="/settings/account"
-                className={`flex items-center gap-2 rounded-lg border px-2 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-primary ${
-                  isAccountActive
-                    ? 'border-control bg-selected text-foreground'
-                    : 'border-border-subtle bg-surface text-foreground hover:border-control hover:text-foreground'
-                }`}
+                aria-current={isAccountActive ? 'page' : undefined}
+                className={`${linkClass} max-sm:hidden`}
                 title="Account settings"
               >
-                <User size={13} className="text-secondary" aria-hidden="true" />
-                <span className="max-w-[120px] truncate font-medium text-foreground">{currentUser.name}</span>
+                <span className="max-w-[120px] truncate">{currentUser.name}</span>
               </Link>
               <button
                 type="button"
                 onClick={() => void handleSignOut()}
                 title="Sign out"
-                className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-surface p-1 text-secondary hover:border-control hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-primary"
+                className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center"
                 aria-label="Sign out"
               >
-                <LogOut size={14} aria-hidden="true" />
+                <LogOut size={18} aria-hidden="true" />
               </button>
-            </div>
+            </>
           ) : authResolved ? (
-            <div className="flex items-center gap-2">
-              <Link
-                href="/login"
-                className="inline-flex items-center rounded-lg border border-border-subtle bg-surface px-3 py-2 text-xs font-medium text-foreground hover:border-control hover:text-foreground"
-              >
-                Log in
-              </Link>
-              <Link
-                href="/signup"
-                className="inline-flex items-center rounded-lg bg-foreground px-3 py-2 text-xs font-semibold text-brand-primary-foreground hover:bg-secondary"
-              >
-                Sign up
-              </Link>
-            </div>
+            <>
+              <Link href="/login" className={linkClass}>Log in</Link>
+              <Link href="/signup" className={linkClass}>Sign up</Link>
+            </>
           ) : null}
+          <Link
+            href="/challenges/create"
+            aria-current={isCreateActive ? 'page' : undefined}
+            className="kmc-ink hidden min-h-12 items-center whitespace-nowrap px-6 font-semibold lg:inline-flex"
+          >
+            Create challenge
+          </Link>
         </div>
       </div>
 
-      <nav aria-label="Practice navigation" className="flex justify-around border-t border-border-subtle text-xs lg:hidden">
-        {mobileLinks.filter(([href]) => pathname !== '/challenges' || href !== '/challenges/create').map(([href, label, active]) => (
+      <nav
+        aria-label="Practice navigation"
+        className="fixed inset-x-0 bottom-0 z-40 flex justify-around border-t border-[#3f3f46] bg-[#09090b] pb-[env(safe-area-inset-bottom)] text-sm text-[#f4f4f5] lg:hidden"
+      >
+        {mobileLinks.map(([href, label, active]) => (
           <Link key={href} href={href} aria-current={active ? 'page' : undefined}
-            className="inline-flex items-center justify-center px-2 text-secondary hover:text-foreground aria-[current=page]:text-foreground aria-[current=page]:underline underline-offset-4">
+            className="inline-flex min-h-16 items-center justify-center px-2 underline-offset-8 decoration-2 aria-[current=page]:underline">
             {label}
           </Link>
         ))}
@@ -246,12 +177,12 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
             if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
           }}
         >
-          <summary className="flex items-center justify-center px-2 cursor-pointer">
-            {isAgentsActive ? 'AI agents' : isAccountActive ? 'Account' : 'More'}
+          <summary className="flex min-h-16 cursor-pointer items-center justify-center px-2">
+            {isAgentsActive ? 'MCP' : isAccountActive ? 'Account' : 'More'}
           </summary>
-          <div className="absolute right-0 top-full z-10 w-40 rounded-lg border border-control bg-surface-elevated p-1">
-            <Link className="flex items-center px-3 hover:bg-surface-hover" onClick={closeMore} href="/settings/agents" aria-current={isAgentsActive ? 'page' : undefined}>AI agents</Link>
-            <Link className="flex items-center px-3 hover:bg-surface-hover" onClick={closeMore} href="/settings/account" aria-current={isAccountActive ? 'page' : undefined}>Account</Link>
+          <div className="absolute bottom-full right-0 z-10 w-40 border border-[#85858f] bg-[#161619] p-1">
+            <Link className="flex items-center px-3 hover:bg-[#1c1c20]" onClick={closeMore} href="/mcp" aria-current={isAgentsActive ? 'page' : undefined}>MCP</Link>
+            <Link className="flex items-center px-3 hover:bg-[#1c1c20]" onClick={closeMore} href="/settings/account" aria-current={isAccountActive ? 'page' : undefined}>Account</Link>
           </div>
         </details>
       </nav>
@@ -261,9 +192,7 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
 
 export default function AppNav(props: AppNavProps) {
   return (
-    <Suspense fallback={
-      <header className="sticky top-0 z-30 h-14 w-full border-b border-border-subtle bg-canvas" />
-    }>
+    <Suspense fallback={<header className="kmc-mint min-h-18 w-full" />}>
       <AppNavInner {...props} />
     </Suspense>
   );

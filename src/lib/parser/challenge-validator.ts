@@ -1,4 +1,4 @@
-// KeepCoding - Tagged Challenge Validator
+// Keep Me Coding - Tagged Challenge Validator
 // Enforces plan constraints and generates actionable fix prompts for AI chat
 
 import { Challenge, ValidationResult } from '../types/challenge';
@@ -29,7 +29,7 @@ export function createFixPrompt(errors: string[]): string {
   return `The generated challenge failed validation with the following errors:
 ${bulletList}
 
-Please regenerate the challenge adhering strictly to the KeepCoding format:
+Please regenerate the challenge adhering strictly to the Keep Me Coding format:
 
 ---METADATA---
 track: [1 to 4]

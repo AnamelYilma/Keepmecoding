@@ -17,7 +17,7 @@ export default function AppError({
   }, [error]);
 
   return (
-    <main className="flex min-h-dvh items-center justify-center bg-canvas px-4 py-16 font-sans text-foreground">
+    <main className="kmc kmc-mint flex min-h-dvh items-center justify-center px-4 py-16 font-sans text-foreground">
       <div className="w-full max-w-md" role="alert">
         <h1 className="text-2xl font-semibold">This page could not load</h1>
         <p className="mt-3 text-base leading-relaxed text-secondary">
@@ -32,17 +32,17 @@ export default function AppError({
           <button
             type="button"
             onClick={reset}
-            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-md bg-brand-primary px-5 text-base font-semibold text-brand-primary-foreground transition-colors hover:bg-brand-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-md kmc-ink px-5 text-base font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
           >
             <RotateCcw size={16} aria-hidden="true" />
             <span>Try again</span>
           </button>
           <Link
             href="/"
-            className="inline-flex min-h-[44px] items-center justify-center gap-2 text-base text-foreground underline decoration-brand-primary underline-offset-4 hover:decoration-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 text-base text-foreground underline underline-offset-4 hover:decoration-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
           >
             <ArrowLeft size={16} aria-hidden="true" />
-            <span>KeepCoding home</span>
+            <span>Keep Me Coding home</span>
           </Link>
         </div>
       </div>

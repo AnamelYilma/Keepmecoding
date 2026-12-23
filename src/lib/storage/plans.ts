@@ -1,4 +1,4 @@
-// KeepCoding - Workspace Plan & Notes Storage
+// Keep Me Coding - Workspace Plan & Notes Storage
 // Persists the developer's plain-word plan and companion file notes per challenge and per user.
 
 import { detectEditorLanguageKey } from '../editor/languages';

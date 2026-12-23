@@ -11,7 +11,7 @@ import ts from 'typescript';
 import { validateRawChallenge } from '../../src/lib/parser/challenge-validator';
 import { prepareChallenge } from '../../src/lib/challenges/prepare';
 import { buildReturnableSnippet } from '../../src/lib/runner/local-runner';
-import { CHALLENGE_TYPES } from '../../src/lib/prompts/master-prompt';
+import { CHALLENGE_TYPES, OPENING_WORD_LIMIT, countOpeningWords } from '../../src/lib/prompts/master-prompt';
 import type { Challenge, ChallengeFile } from '../../src/lib/types/challenge';
 
 type Issue = { level: 'error' | 'warn'; msg: string };
@@ -22,6 +22,10 @@ const BUZZWORDS = [
   'best-in-class', 'synergy', 'paradigm', 'effortless', 'unlock the power', 'in today\'s',
 ];
 
+const TASK_HEADERS = ['GOAL:', 'THE PROBLEM:', 'EXAMPLE:', 'RULES:', 'NEW IDEA:', 'WORDS:', 'HINTS:'];
+const OPTIONAL_HEADERS = new Set(['NEW IDEA:', 'WORDS:']);
+
+// Old long layout. Challenges written before the short layout still use it until they are rewritten.
 const GUIDED_HEADERS = [
   'ACTION:', 'REAL-LIFE STORY:', 'GOAL:', 'CURRENT VS EXPECTED BEHAVIOR:', 'LEARN FIRST:', 'BUSINESS LOGIC:',
   'WHERE TO WORK:', 'HOW TO APPROACH THIS:', 'EDGE CASES TO WATCH:', 'FINISH CHECKLIST:', 'HINTS:',
@@ -60,10 +64,24 @@ function lintText(raw: string, c: Challenge): Issue[] {
     issues.push({ level: 'error', msg: `type "${m.type}" is not one of: ${CHALLENGE_TYPES.join(', ')}` });
   }
 
-  const headers = m.level <= 5 ? GUIDED_HEADERS : ADVANCED_HEADERS;
+  const isOldLayout = /^REAL-LIFE STORY:/m.test(c.task);
+  const headers = !isOldLayout ? TASK_HEADERS : m.level <= 5 ? GUIDED_HEADERS : ADVANCED_HEADERS;
+  if (isOldLayout) {
+    issues.push({ level: 'warn', msg: 'Old long layout. New and rewritten challenges must use the short layout in RULES.md section 4.' });
+  } else {
+    const words = countOpeningWords(c.task);
+    if (words > OPENING_WORD_LIMIT) {
+      issues.push({ level: 'error', msg: `GOAL + THE PROBLEM + EXAMPLE have ${words} words. The limit is ${OPENING_WORD_LIMIT}.` });
+    }
+    const example = c.task.split(/^EXAMPLE:/m)[1]?.split(/^RULES:/m)[0] ?? '';
+    for (const label of ['Input', ...(m.type === 'Fix Bug' ? ['Now'] : []), 'Expected', 'Why']) {
+      if (!example.includes(`\n- ${label}:`)) issues.push({ level: 'error', msg: `EXAMPLE needs a "- ${label}:" line.` });
+    }
+  }
   let cursor = -1;
   for (const h of headers) {
     const idx = c.task.indexOf(`\n${h}`) >= 0 ? c.task.indexOf(`\n${h}`) : c.task.startsWith(h) ? 0 : -1;
+    if (idx < 0 && OPTIONAL_HEADERS.has(h)) continue;
     if (idx < 0) issues.push({ level: 'error', msg: `TASK missing header "${h}"` });
     else if (idx < cursor) issues.push({ level: 'error', msg: `TASK header "${h}" is out of order.` });
     else cursor = idx;

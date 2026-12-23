@@ -2,7 +2,8 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Clock, RotateCcw, ArrowRight, Check } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
+import { LanguageLogo } from '@/components/ui/LanguageLogo';
 import {
   SpacedRepetitionItem,
   formatDueLabel,
@@ -10,9 +11,6 @@ import {
   rescheduleSrsItem,
   stopRepeatingSrsItem,
 } from '@/lib/storage/spaced-repetition';
-import { SAMPLE_CHALLENGES } from '@/lib/sample-challenges';
-import { validateRawChallenge } from '@/lib/parser/challenge-validator';
-
 interface SpacedRepetitionPanelProps {
   userId: string | null;
 }
@@ -32,14 +30,6 @@ export function SpacedRepetitionPanel({ userId }: SpacedRepetitionPanelProps) {
     sessionStorage.setItem('pending_fresh', '1');
 
     if (item.builtinId) {
-      const sample = SAMPLE_CHALLENGES.find((s) => s.id === item.builtinId);
-      const parsed = sample ? validateRawChallenge(sample.raw).challenge : null;
-      if (parsed) {
-        sessionStorage.setItem('active_workspace_challenge', JSON.stringify(parsed));
-        sessionStorage.setItem('active_workspace_id', `builtin:${item.builtinId}`);
-        sessionStorage.setItem('pending_challenge', JSON.stringify(parsed));
-        sessionStorage.setItem('pending_challenge_id', `builtin:${item.builtinId}`);
-      }
       router.push(`/studio?builtin=${encodeURIComponent(item.builtinId)}&fresh=1`);
       return;
     }
@@ -69,137 +59,73 @@ export function SpacedRepetitionPanel({ userId }: SpacedRepetitionPanelProps) {
     setItems(stopRepeatingSrsItem(userId, key).filter((i) => i.active));
   };
 
+  const smallButton =
+    'min-h-11 cursor-pointer font-medium focus-visible:outline-2 underline-offset-[6px] hover:underline aria-pressed:text-brand-primary aria-pressed:underline';
+
   return (
     <section
       aria-label="Spaced repetition review queue"
-      className="mt-6 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5 space-y-4"
+      className="mb-8 border-t border-border-subtle pt-6"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-lg bg-canvas border border-border-subtle flex items-center justify-center text-brand-primary">
-            <Clock className="w-4 h-4" aria-hidden="true" />
-          </div>
-          <div>
-            <h2 className="text-sm font-semibold text-foreground">
-              Spaced Repetition Queue
-            </h2>
-            <p className="text-xs text-secondary">
-              {dueItems.length > 0
-                ? `${dueItems.length} ${dueItems.length === 1 ? 'drill is' : 'drills are'} due to solve again from scratch.`
-                : `${items.length} scheduled ${items.length === 1 ? 'drill' : 'drills'} waiting for review.`}
-            </p>
-          </div>
+      <h2>Solve again</h2>
+      <div className="min-w-0">
+        <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-6 text-secondary">
+          <p>
+            {dueItems.length > 0
+              ? `${dueItems.length} ${dueItems.length === 1 ? 'challenge is' : 'challenges are'} due to solve again from scratch.`
+              : `${items.length} scheduled ${items.length === 1 ? 'challenge' : 'challenges'} waiting for review.`}
+          </p>
+          {dueItems.length > 0 && items.length > dueItems.length && (
+            <button type="button" onClick={() => setShowUpcoming((prev) => !prev)} className={`${smallButton} text-foreground underline`}>
+              {showUpcoming ? `Show due only (${dueItems.length})` : `Show all scheduled (${items.length})`}
+            </button>
+          )}
         </div>
-
-        {dueItems.length > 0 && items.length > dueItems.length && (
-          <button
-            type="button"
-            onClick={() => setShowUpcoming((prev) => !prev)}
-            className="text-xs font-mono text-foreground hover:text-foreground border border-control bg-canvas px-3 py-2 rounded-lg cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
-          >
-            {showUpcoming ? `Show Due Only (${dueItems.length})` : `Show All Scheduled (${items.length})`}
-          </button>
-        )}
-      </div>
-
-      <div className="grid gap-3 md:grid-cols-2">
-        {visibleItems.slice(0, 6).map((item) => {
-          const isDue = item.nextReviewAt <= now;
-          const dueLabel = formatDueLabel(item.nextReviewAt, now);
-
-          return (
-            <div
+        <ul>
+          {visibleItems.slice(0, 6).map((item) => (
+            <li
               key={item.key}
-              className={`rounded-xl border p-4 flex flex-col justify-between gap-3 ${
-                isDue
-                  ? 'bg-canvas border-brand-primary'
-                  : 'bg-canvas border-border-subtle'
-              }`}
+              className="grid grid-cols-[40px_minmax(0,1fr)] gap-x-4 gap-y-2 border-b border-border-subtle py-6 sm:grid-cols-[48px_minmax(0,1fr)] sm:gap-x-6 xl:grid-cols-[48px_minmax(0,1fr)_170px]"
             >
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1 text-xs font-mono">
-                    <span className="px-2 py-0.5 rounded bg-surface border border-border-subtle text-foreground font-semibold">
-                      {item.language}
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-surface border border-border-subtle text-secondary">
-                      L{item.level}
-                    </span>
-                    <span className="text-secondary">Rep #{item.repetitionCount + 1}</span>
-                  </div>
-
-                  <span
-                    className={`font-mono text-xs font-semibold px-2 py-0.5 rounded border ${
-                      isDue
-                        ? 'text-brand-primary border-brand-primary bg-surface'
-                        : 'text-secondary border-border-subtle bg-surface'
-                    }`}
-                  >
-                    {dueLabel}
+              <LanguageLogo language={item.language} className="size-10 sm:size-12" />
+              <div className="min-w-0">
+                <h3 className="text-[1.375rem]!">{item.title}</h3>
+                <p className="mt-2 flex flex-wrap gap-x-4 text-secondary">
+                  <span className={item.nextReviewAt <= now ? 'text-brand-primary' : undefined}>{formatDueLabel(item.nextReviewAt, now)}</span>
+                  <span>{item.language}, level {item.level}, try {item.repetitionCount + 1}</span>
+                  <span>
+                    Last result:{' '}
+                    {item.lastVerdict === 'GAVE_UP' ? 'gave up' : item.lastVerdict.toLowerCase()}
                   </span>
-                </div>
-
-                <h3 className="text-sm font-medium text-foreground line-clamp-1">
-                  {item.title}
-                </h3>
-
-                <div className="text-xs font-mono text-secondary">
-                  Last result:{' '}
-                  <span
-                    className={
-                      item.lastVerdict === 'PASS'
-                        ? 'text-status-pass'
-                        : item.lastVerdict === 'PARTIAL'
-                        ? 'text-status-warn'
-                        : 'text-status-fail'
-                    }
-                  >
-                    {item.lastVerdict === 'GAVE_UP' ? 'Studied (Give Up)' : item.lastVerdict}
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border-subtle">
-                <div className="flex items-center gap-1">
+                </p>
+                <div className="flex flex-wrap items-center gap-x-4 text-secondary">
+                  <span>Ask me again in</span>
                   {[1, 3, 10].map((days) => (
                     <button
                       key={days}
                       type="button"
                       onClick={() => handleReschedule(item.key, days)}
-                      title={`Ask again in ${days} day${days > 1 ? 's' : ''}`}
-                      className={`px-2 py-1 rounded text-xs font-mono border cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
-                        item.intervalDays === days
-                          ? 'border-brand-primary text-brand-primary bg-surface'
-                          : 'border-border-subtle text-secondary hover:text-foreground bg-surface'
-                      }`}
+                      aria-pressed={item.intervalDays === days}
+                      className={smallButton}
                     >
-                      {days}d
+                      {days} {days === 1 ? 'day' : 'days'}
                     </button>
                   ))}
-                  <button
-                    type="button"
-                    onClick={() => handleStopRepeating(item.key)}
-                    title="Stop repeating this drill"
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-mono border border-border-subtle text-secondary hover:text-status-fail hover:border-control bg-surface cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
-                  >
-                    <Check className="w-2.5 h-2.5" aria-hidden="true" />
-                    <span>Stop</span>
+                  <button type="button" onClick={() => handleStopRepeating(item.key)} title="Stop repeating this challenge" className={smallButton}>
+                    never
                   </button>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={() => handleSolveFromScratch(item)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-brand-primary hover:bg-brand-primary-hover px-3 py-2 text-xs font-semibold text-brand-primary-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
-                >
-                  <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                  <span>Solve from Scratch</span>
-                  <ArrowRight className="w-3 h-3" aria-hidden="true" />
-                </button>
               </div>
-            </div>
-          );
-        })}
+              <button
+                type="button"
+                onClick={() => handleSolveFromScratch(item)}
+                className="col-start-2 inline-flex min-h-12 cursor-pointer items-center gap-2 self-start justify-self-start whitespace-nowrap bg-brand-primary px-4 font-semibold text-brand-primary-foreground transition-colors hover:bg-brand-primary-hover xl:col-start-3"
+              >
+                Solve from scratch <ArrowRight size={16} aria-hidden="true" />
+              </button>
+            </li>
+          ))}
+        </ul>
       </div>
     </section>
   );

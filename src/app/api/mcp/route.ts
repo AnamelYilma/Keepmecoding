@@ -31,8 +31,8 @@ function agentKeyFrom(ctx: { http?: { authInfo?: { token?: string } } }): string
 }
 
 const AGENT_INSTRUCTIONS = `
-AGENT MODE (KeepCoding MCP):
-- You are connected to the developer's KeepCoding account. Talk with the developer in this chat as described above.
+AGENT MODE (Keep Me Coding MCP):
+- You are connected to the developer's Keep Me Coding account. Talk with the developer in this chat as described above.
 - When the challenge is ready, call the create_challenge tool with the full tagged text (starting at ---METADATA---) as challenge_text. Do not paste the challenge into the chat.
 - If create_challenge returns validation errors, fix exactly those problems and call it again.
 - Call list_my_challenges first to avoid repeating topics the developer already has.`;
@@ -44,7 +44,7 @@ const mcpHandler = createMcpHandler(
       {
         title: 'Get challenge format',
         description:
-          'Returns the KeepCoding authoring instructions and exact tagged format for a challenge at the given track, level, type and language. Call this before create_challenge.',
+          'Returns the Keep Me Coding authoring instructions and exact tagged format for a challenge at the given track, level, type and language. Call this before create_challenge.',
         inputSchema: z.object({
           track: z.number().int().min(1).max(10).describe(
             Object.entries(TRACK_DEFINITIONS).map(([n, t]) => `${n}: ${t.title}`).join('; ')
@@ -65,7 +65,7 @@ const mcpHandler = createMcpHandler(
       {
         title: 'Create challenge',
         description:
-          'Validates a KeepCoding tagged challenge and saves it as a private challenge in the developer\'s account. Returns a link to open it, or validation errors to fix and retry.',
+          'Validates a Keep Me Coding tagged challenge and saves it as a private challenge in the developer\'s account. Returns a link to open it, or validation errors to fix and retry.',
         inputSchema: z.object({
           challenge_text: z.string().min(1).max(300_000).describe('Full tagged challenge text starting at ---METADATA---'),
           title: z.string().max(120).optional(),
@@ -94,6 +94,14 @@ const mcpHandler = createMcpHandler(
         }
 
         const c = prepared.challenge;
+        let siteUrl: string;
+        try {
+          siteUrl = getSiteUrl();
+        } catch (configErr) {
+          console.error('[API /api/mcp] Missing NEXT_PUBLIC_SITE_URL:', configErr);
+          return text('Challenge saving is temporarily unavailable (site URL not configured). Please try again later.', true);
+        }
+
         const { data: id, error } = await getSupabase().rpc('agent_create_challenge', {
           p_key: agentKeyFrom(ctx),
           p_title: c.title,
@@ -115,10 +123,11 @@ const mcpHandler = createMcpHandler(
           if (error?.message?.includes('Hourly challenge limit reached')) {
             return text('Hourly limit reached: 20 new challenges per hour across your account. Try again later.', true);
           }
+          console.error('[API /api/mcp] agent_create_challenge failed:', error?.code ?? 'unknown');
           return text('Could not save the challenge. Please retry.', true);
         }
 
-        return text(`Saved as a private challenge "${c.title}". Open it: ${getSiteUrl()}/challenges/${id}`);
+        return text(`Saved as a private challenge "${c.title}". Open it: ${siteUrl}/challenges/${id}`);
       }
     );
 
@@ -135,7 +144,10 @@ const mcpHandler = createMcpHandler(
           p_key: agentKeyFrom(ctx),
           p_limit: limit ?? 20,
         });
-        if (error) return text('Could not load challenges. Please retry.', true);
+        if (error) {
+          console.error('[API /api/mcp] agent_list_challenges failed:', error.code ?? 'unknown');
+          return text('Could not load challenges. Please retry.', true);
+        }
         return text(JSON.stringify(data ?? []));
       }
     );
@@ -185,20 +197,25 @@ async function handler(req: Request): Promise<Response> {
   const contentLength = Number(req.headers.get('content-length') ?? 0);
   if (!Number.isFinite(contentLength) || contentLength > MAX_BODY_BYTES) return tooLarge();
 
-  const [scheme, token] = req.headers.get('authorization')?.split(' ') ?? [];
+  const authParts = req.headers.get('authorization')?.trim().split(/\s+/) ?? [];
+  const [scheme, token] = authParts.length === 2 ? authParts : [];
   if (scheme?.toLowerCase() !== 'bearer' || !token || !isAgentKeyFormat(token)) {
-    return unauthorized('Missing or malformed KeepCoding agent key.');
+    return unauthorized('Missing or malformed Keep Me Coding agent key.');
   }
 
   let userId: unknown;
   try {
     const { data, error } = await getSupabase().rpc('agent_key_owner', { p_key: token });
-    if (error) return Response.json({ error: 'Could not verify the agent key.' }, { status: 503 });
+    if (error) {
+      console.error('[API /api/mcp] agent_key_owner failed:', error.code ?? 'unknown');
+      return Response.json({ error: 'Could not verify the agent key.' }, { status: 503 });
+    }
     userId = data;
-  } catch {
+  } catch (err) {
+    console.error('[API /api/mcp] Supabase client init failed:', err instanceof Error ? err.message : 'unknown');
     return Response.json({ error: 'Challenge storage is not configured.' }, { status: 503 });
   }
-  if (typeof userId !== 'string') return unauthorized('Invalid or revoked KeepCoding agent key.');
+  if (typeof userId !== 'string') return unauthorized('Invalid or revoked Keep Me Coding agent key.');
 
   let forwarded = req;
   if (req.method === 'POST') {

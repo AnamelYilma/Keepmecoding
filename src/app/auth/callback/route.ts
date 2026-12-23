@@ -1,22 +1,42 @@
 import type { EmailOtpType } from '@supabase/supabase-js';
-import { NextRequest, NextResponse } from 'next/server';
-import { createSupabaseServerClient } from '@/lib/supabase/server';
+import { NextRequest, NextResponse, connection } from 'next/server';
+import { createSupabaseServerClient, isSupabaseConfigured } from '@/lib/supabase/server';
 import { safeDestination } from '@/lib/utils';
 
+function resolveRedirectOrigin(request: NextRequest): string {
+  const configured = process.env.NEXT_PUBLIC_SITE_URL?.trim();
+  if (configured) return configured.replace(/\/$/, '');
+  const forwardedHost = request.headers.get('x-forwarded-host')?.split(',')[0].trim();
+  const forwardedProto = request.headers.get('x-forwarded-proto')?.split(',')[0].trim() || 'https';
+  if (forwardedHost) return `${forwardedProto}://${forwardedHost}`;
+  return new URL(request.url).origin;
+}
+
 export async function GET(request: NextRequest) {
-  const { searchParams, origin } = new URL(request.url);
+  await connection();
+  const origin = resolveRedirectOrigin(request);
+  if (!isSupabaseConfigured()) {
+    return NextResponse.redirect(`${origin}/auth/link-error`);
+  }
+
+  const { searchParams } = new URL(request.url);
   const destination = safeDestination(searchParams.get('next'));
-  const supabase = await createSupabaseServerClient();
   const tokenHash = searchParams.get('token_hash');
   const type = searchParams.get('type') as EmailOtpType | null;
   const code = searchParams.get('code');
 
-  if (tokenHash && type) {
-    const { error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type });
-    if (!error) return NextResponse.redirect(`${origin}${destination}`);
-  } else if (code) {
-    const { error } = await supabase.auth.exchangeCodeForSession(code);
-    if (!error) return NextResponse.redirect(`${origin}${destination}`);
+  try {
+    const supabase = await createSupabaseServerClient();
+
+    if (tokenHash && type) {
+      const { error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type });
+      if (!error) return NextResponse.redirect(`${origin}${destination}`);
+    } else if (code) {
+      const { error } = await supabase.auth.exchangeCodeForSession(code);
+      if (!error) return NextResponse.redirect(`${origin}${destination}`);
+    }
+  } catch (err) {
+    console.error('[Auth callback] Verification failed:', err instanceof Error ? err.message : 'unknown');
   }
 
   return NextResponse.redirect(`${origin}/auth/link-error`);

@@ -25,6 +25,11 @@ export async function updateSupabaseSession(request: NextRequest) {
 
   if (!url || !key) return response;
 
+  // These GET handlers verify the user and refresh session cookies themselves.
+  if (request.method === 'GET' && /^\/api\/challenges(?:\/[^/]+)?$/.test(request.nextUrl.pathname)) {
+    return response;
+  }
+
   const supabase = createServerClient(url, key, {
     cookies: {
       getAll: () => request.cookies.getAll(),
@@ -37,16 +42,19 @@ export async function updateSupabaseSession(request: NextRequest) {
   });
 
   let user = null;
+  let authLookupFailed = false;
   try {
     const {
       data: { user: authUser },
     } = await supabase.auth.getUser();
     user = authUser;
   } catch {
-    // Allow public routes to render if the auth service is paused or unreachable.
+    authLookupFailed = true;
+    // Allow public routes to render and avoid kicking cookie-holding users to /login during brief outages.
   }
 
   const pathname = request.nextUrl.pathname;
+  const hasAuthCookie = request.cookies.getAll().some((c) => c.name.startsWith('sb-') && c.name.includes('auth-token'));
 
   // 1. Authenticated users cannot view login, signup, or forgot-password (redirect to next or /challenges)
   const isAuthPage =
@@ -62,14 +70,15 @@ export async function updateSupabaseSession(request: NextRequest) {
     return buildRedirectWithCookies(request, targetUrl.pathname, targetUrl.search, response);
   }
 
-  // 2. Unauthenticated visitors cannot view challenges, studio, prompt wizard, or settings (redirect to /login?next=...)
+  // 2. Unauthenticated visitors cannot view practice or account pages (redirect to /login?next=...)
   const isProtectedPage =
     pathname.startsWith('/challenges') ||
     pathname.startsWith('/studio') ||
     pathname.startsWith('/prompt') ||
+    pathname.startsWith('/history') ||
     pathname.startsWith('/settings');
 
-  if (!user && isProtectedPage) {
+  if (!user && isProtectedPage && !(authLookupFailed && hasAuthCookie)) {
     const nextPath = `${pathname}${request.nextUrl.search}`;
     return buildRedirectWithCookies(request, '/login', `?next=${encodeURIComponent(nextPath)}`, response);
   }

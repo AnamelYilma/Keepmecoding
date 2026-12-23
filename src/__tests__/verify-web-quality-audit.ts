@@ -110,13 +110,6 @@ assert(
 
 // Focus-visible rings on interactive UI elements
 const interactiveFiles = [
-  'src/components/marketing/MarketingNav.tsx',
-  'src/components/marketing/HeroSection.tsx',
-  'src/components/marketing/StudioFeatureSection.tsx',
-  'src/components/marketing/StudioCodeBox.tsx',
-  'src/components/marketing/McpFeatureSection.tsx',
-  'src/components/marketing/InvitesFeatureSection.tsx',
-  'src/components/marketing/TrackGrid.tsx',
   'src/components/home/MasterPromptCard.tsx',
   'src/components/home/PasteChallengeBox.tsx',
   'src/components/workspace/WorkspaceHeader.tsx',
@@ -169,8 +162,11 @@ assert(authFrame.includes('<aside'), 'AuthFrame renders semantic <aside> for sto
 assert(authFrame.includes('<section'), 'AuthFrame renders semantic <section> for auth form panel');
 
 // Aria live announcements
-const trackGrid = fs.readFileSync(path.join(projectRoot, 'src/components/marketing/TrackGrid.tsx'), 'utf8');
-assert(trackGrid.includes('aria-live="polite"'), 'TrackGrid has aria-live="polite" for filter count announcement');
+const judgeDemo = fs.readFileSync(path.join(projectRoot, 'src/components/marketing/JudgeDemo.tsx'), 'utf8');
+assert(judgeDemo.includes('aria-live="polite"'), 'JudgeDemo announces each new question');
+
+const landingCss = fs.readFileSync(path.join(projectRoot, 'src/components/marketing/landing.module.css'), 'utf8');
+assert(landingCss.includes(':focus-visible'), 'Landing page keeps a visible focus ring');
 
 const resultModal = fs.readFileSync(path.join(projectRoot, 'src/components/result/ResultModal.tsx'), 'utf8');
 assert(resultModal.includes('aria-live="polite"'), 'ResultModal has aria-live="polite" for evaluation announcement');

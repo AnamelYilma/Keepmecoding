@@ -5,7 +5,7 @@ import ChallengeDetailsPage from './ChallengeDetailsPage';
 import { getServerUser, isSupabaseConfigured } from '@/lib/supabase/server';
 
 export const metadata: Metadata = {
-  title: 'Challenge Details | KeepCoding',
+  title: 'Challenge Details | Keep Me Coding',
 };
 
 async function ChallengeDetailsContent({ params }: { params: Promise<{ id: string }> }) {
@@ -22,7 +22,7 @@ async function ChallengeDetailsContent({ params }: { params: Promise<{ id: strin
       name:
         (currentUser.user_metadata?.full_name as string) ||
         currentUser.email?.split('@')[0] ||
-        'KeepCoding developer',
+        'Keep Me Coding developer',
     };
   }
 
@@ -31,7 +31,7 @@ async function ChallengeDetailsContent({ params }: { params: Promise<{ id: strin
 
 export default function ChallengeDetailsRoute({ params }: { params: Promise<{ id: string }> }) {
   return (
-    <Suspense fallback={<div className="min-h-dvh bg-canvas" />}>
+    <Suspense fallback={<div role="status" className="min-h-dvh bg-canvas p-8 text-center text-sm text-secondary">Loading challenge...</div>}>
       <ChallengeDetailsContent params={params} />
     </Suspense>
   );

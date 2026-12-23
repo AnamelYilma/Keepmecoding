@@ -3,7 +3,7 @@ import type { Metadata } from 'next';
 import { ArrowRight } from 'lucide-react';
 import AuthFrame from '../AuthFrame';
 
-export const metadata: Metadata = { title: 'Email link no longer works | KeepCoding' };
+export const metadata: Metadata = { title: 'Email link no longer works | Keep Me Coding' };
 
 // Reached when an email link is missing its code, expired or already used.
 // Nothing was changed, so the page never says a reset worked.

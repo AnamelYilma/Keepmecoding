@@ -14,6 +14,7 @@ import {
   parseLibraryQueryParams,
   sanitizePostgrestSearch,
   sortBuiltInItems,
+  sortLibraryIndex,
 } from '../lib/challenges/libraryQuery';
 import { formatChallengeDate } from '../lib/challenges/library';
 import { historyQuerySchema, postHistoryBodySchema } from '../lib/history/schemas';
@@ -208,6 +209,22 @@ function run() {
   const sortedByLevelAsc = sortBuiltInItems(builtIns, 'level_asc');
   assert.ok(sortedByLevelAsc[0].level <= sortedByLevelAsc[sortedByLevelAsc.length - 1].level, 'Sorts built-ins by level ascending');
 
+  const search = (q: string) => filterBuiltInItems(builtIns, parseLibraryQueryParams(new URLSearchParams({ q })));
+  assert.ok(search('go').length > 0 && search('go').every((item) => item.language === 'Go'), 'A language name finds only that language');
+  assert.deepEqual(search('go token').map((i) => i.id).sort(), search('token  GO').map((i) => i.id).sort(), 'Word order and case do not matter');
+  assert.ok(search('go token').length > 0 && search('go token').length < search('go').length, 'Every word narrows the search');
+  assert.ok(search('distributed').length > 0, 'Search finds the topic names people see');
+  assert.equal(search('zzzz').length, 0);
+
+  const mixed = sortLibraryIndex(builtIns, 'mixed', 'day-1');
+  const ids = (rows: { id: string }[]) => rows.map((row) => row.id);
+  assert.deepEqual(ids(sortLibraryIndex([...builtIns].reverse(), 'mixed', 'day-1')), ids(mixed), 'Mixed order is the same on every page load');
+  assert.deepEqual([...ids(mixed)].sort(), ids(builtIns).sort(), 'Mixed order keeps every challenge once');
+  assert.notDeepEqual(ids(sortLibraryIndex(builtIns, 'mixed', 'day-2')), ids(mixed), 'A new seed gives a new order');
+  assert.ok(new Set(mixed.slice(0, 10).map((row) => row.level)).size >= 4, 'The first rows show several levels');
+  const merged = sortLibraryIndex([...builtIns, { id: 'db-1', title: 'AAA first', level: 1 }], 'title_asc', '');
+  assert.equal(merged[0].id, 'db-1', 'Community challenges sort together with built-ins');
+
   assert.equal(formatChallengeDate(''), '');
   assert.equal(formatChallengeDate('not-a-date'), '');
   assert.ok(formatChallengeDate('2026-12-20T10:00:00Z').includes('2026'), 'Formats valid ISO date');
@@ -224,6 +241,10 @@ function run() {
   assert.ok(libraryRoute.includes(".eq('owner_id', user.id)"), 'POST /api/challenges scopes cleanup delete to owner');
 
   const libraryPage = read('src/app/challenges/ChallengeLibraryPage.tsx');
+  assert.ok(libraryPage.includes('window.history.replaceState') && !libraryPage.includes('router.replace('), 'Filters avoid a server page navigation');
+  for (const source of [libraryPage, read('src/components/challenges/SpacedRepetitionPanel.tsx')]) {
+    assert.ok(!source.includes('sample-challenges') && source.includes('/studio?builtin='), 'Studio loads the selected built-in');
+  }
   assert.ok(libraryPage.includes('updateSearchParams'), 'ChallengeLibraryPage syncs filters/pagination to URL');
   assert.ok(libraryPage.includes('Sort challenges') && libraryPage.includes('Newest first'), 'ChallengeLibraryPage renders sort control');
   assert.ok(libraryPage.includes('formatChallengeDate'), 'ChallengeLibraryPage renders challenge date');

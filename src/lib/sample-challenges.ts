@@ -1,4 +1,4 @@
-// KeepCoding - Built-in Multi-Language Production Curriculum (60 Challenges)
+// Keep Me Coding - Built-in Multi-Language Production Curriculum (60 Challenges)
 // 12 Challenges per Language: TypeScript, Go, Python, PHP, Rust
 // Level Distribution per Language: Level 1 (2), Level 3 (3), Level 4 (3), Level 6 (2, multi-file), Level 10 (2, multi-file)
 

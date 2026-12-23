@@ -1,4 +1,4 @@
-// KeepCoding - Master Prompt Generator
+// Keep Me Coding - Master Prompt Generator
 // Generates instructions for external chat AI to produce valid tagged challenges
 
 import { formatHistoryForPrompt, HistoryRecord } from '../storage/history';
@@ -133,99 +133,96 @@ export const SUPPORTED_LANGUAGES = [
   'Python',
   'Go',
   'Rust',
+  'PHP',
   'SQL',
   'HTML/CSS',
 ] as const;
 
-const LEARNER_TASK_RULES = `CRITICAL CLARITY RULE: Write for a beginner whose first language is not English. Use short sentences and plain, common words. Show an example before you state a rule. Give a 1-line meaning the first time you use any technical or business word.
-TASK TEXT LAYOUT RULE: The task text is shown line by line. Start every content line with "- " or "1. ". Never start a line with a word followed by a colon (like "Hint 1:") unless it is a section header. Indent every line of example code by 4 spaces and keep each code line short.`;
+/** Most words allowed in GOAL + THE PROBLEM + EXAMPLE together, at every level. Also enforced by content/tools/gate.ts. */
+export const OPENING_WORD_LIMIT = 120;
 
-const GUIDED_TASK_FORMAT = `---TASK---
-Write the task explanation using EXACTLY these section headers, in this order.
-${LEARNER_TASK_RULES}
+/** Counts the words a learner reads before RULES (GOAL, THE PROBLEM and EXAMPLE, without their headers). */
+export function countOpeningWords(task: string): number {
+  const opening = task.split(/^RULES:/m)[0].replace(/^(GOAL|THE PROBLEM|EXAMPLE):[ \t]*$/gm, '');
+  return opening.split(/\s+/).filter((word) => word && word !== '-').length;
+}
 
-ACTION:
-[1 or 2 words: BUILD, FIX BUG, REFACTOR, FIND BUG, or EDGE CASES]
+const TASK_FORMAT = `---TASK---
+Solving the challenge may be hard. Understanding the question must be easy.
+Write for a reader whose first language is not English and who is not an expert in this topic. Experts read the same text, so keep it short.
 
-REAL-LIFE STORY:
-2 to 3 short lines: where this code lives in a real product and who uses it. Use familiar domains only (a shop, a bank account, a library, a bus ticket, a to-do app).
-- Then give a 1-line meaning for every business word, e.g. "- discount = money taken off the price".
+LANGUAGE RULES (same at every level; a higher level makes the code harder, never the English):
+- One idea per sentence. Use short sentences and common words.
+- Use the same name for the same thing every time.
+- State each fact once. Never repeat a rule in another section.
+- Use real values (times, prices, names), not abstract descriptions.
+- GOAL, THE PROBLEM and EXAMPLE together: at most ${OPENING_WORD_LIMIT} words.
+
+LAYOUT RULES:
+- Start every content line with "- ". Only example code is different: indent it by 4 spaces.
+- No tables, checkboxes, bold text or links. The page cannot show them.
+- Use EXACTLY these section headers, in this order. The page keeps NEW IDEA, WORDS and HINTS closed until the learner opens them.
 
 GOAL:
-1 to 2 short sentences stating the exact objective in plain English.
+1 to 3 lines. Start with the action. Name the function and the file to edit. Say what result it must give.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: What the code currently does wrong or what is missing.
-- Expected: What the code must do when working correctly.
+THE PROBLEM:
+2 to 3 lines. Who uses this in real life, and what goes wrong or is missing for them now. Use one familiar situation. Leave out every detail the task does not need.
 
-LEARN FIRST:
-Teach only the 1 or 2 NEW code ideas this task needs. Every other idea must be something a learner at this level already knows. For each new idea:
-- [Idea name] = 1-line simple meaning.
-- A small COMPLETE runnable example on a DIFFERENT toy problem (never the task answer, never the task domain). It has an entry point (main function or top-level call), prints output, and a comment shows the printed result, e.g. "// prints: 7". Indent each code line by 4 spaces.
-Do NOT send the learner to search links or outside pages. Everything needed is on this page.
+EXAMPLE:
+One small case taken from this challenge, with real values:
+- Input: the values, using their real names from the code. Say what a name means if it is not clear.
+- Now: what the starter code gives today. Work it out from the starter code, never guess. Leave this line out if the function is still empty.
+- Expected: the exact correct result.
+- Why: one short sentence that says why this result is correct.
 
-BUSINESS LOGIC:
-- One line per rule: the rule, then why it exists in the real world, e.g. "- Quantity must be 1 or more. Quantity -5 would mean the shop pays the customer, so reject it."
+RULES:
+- One line per rule that GOAL and EXAMPLE do not already show, with a short reason when it helps.
+- Include limits, exact boundaries, empty input, bad input and what must not change.
+- Every behavior the tests check must be visible in GOAL, EXAMPLE or RULES. Never hide a requirement in a closed section.
+- Say WHAT must happen, never HOW to code it. Do not give the operator, formula or line to change.
 
-WHERE TO WORK:
-- Edit: [file path and function name to inspect/modify]
-- Reference: [read-only companion files and what each is for]
+NEW IDEA:
+Only for the one code idea that is most likely new to the learner. Leave this section out if nothing is new.
+- Old way: how people did it before.
+- Its problem: what went wrong.
+- The idea: what fixes it, in one line.
+- How it works: 1 to 2 short lines.
+- Then a small complete example on a DIFFERENT toy problem, with the printed result in a comment, e.g. "// prints: 7".
 
-HOW TO APPROACH THIS:
-3 to 4 numbered steps showing how a senior developer thinks, e.g. 1. Check the input. 2. Do the math. 3. Apply the business rule. 4. Return a clean result or a clear error. Guide the reasoning only. DO NOT write solution code.
-
-EDGE CASES TO WATCH:
-Show edge cases as an input and output table, one row per line, e.g. "- applyDiscount(100, 0) -> 100 (no discount)". Cover boundary inputs, equal-value thresholds, and empty or invalid values.
-
-FINISH CHECKLIST:
-- One line per exact function the learner must write or fix, with its name and what it returns, matched to the tests (e.g. "- calculateTotal(items) returns the total in cents (tests 1 to 3)").
-
-HINTS:
-- Hint 1, a small nudge: which idea or line to look at first.
-- Hint 2, a bigger push: the key check or step that is missing.
-- Hint 3, the shape of the code (for example the order of the if checks) without the real answer.`;
-
-const ADVANCED_TASK_FORMAT = `---TASK---
-Write the task specification using EXACTLY these section headers, in this order.
-${LEARNER_TASK_RULES}
-
-ACTION:
-[1 or 2 words: BUILD, FIX BUG, REFACTOR, FIND BUG, or EDGE CASES]
-
-REAL-LIFE STORY:
-2 to 3 short lines: which real product uses this code and who depends on it. Give a 1-line meaning for every business word.
-
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-1-2 simple sentences stating the system goal, layer, and purpose in plain English without unnecessary academic words.
-
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: What the code currently does wrong or what is missing.
-- Expected: What the code must do when working correctly.
-
-LEARN FIRST:
-- Only for a code idea that is new at this level (max 1): a 1-line meaning plus a short complete runnable example on a different toy problem, with printed output shown in a comment. Indent code by 4 spaces. Skip this section if nothing is new. Never use search links.
-
-BUSINESS LOGIC:
-- One line per rule and why it exists in the real world.
-
-TARGET BOUNDARY:
-- Editable: [target file(s) and entrypoints]
-- System Contracts: [interfaces, schemas, or companion modules]
-
-FAILURE MODES & SYSTEM INVARIANTS:
-State invariants, concurrency, or integrity rules that must be maintained. Keep sentences simple and direct.
-
-HOW TO APPROACH THIS:
-3 to 4 numbered senior-developer thinking steps. No solution code.
-
-EDGE CASES & CONSTRAINTS:
-Boundary conditions, exploit vectors, or scale/timing limits. An input -> output table is fine.
-
-FINISH CHECKLIST:
-- One line per exact function to write or fix, matched to the tests.
+WORDS:
+- word = plain meaning in one line. Include every technical or business word used above. Leave this section out if there are none.
 
 HINTS:
-- Hint 1, a small nudge. Hint 2, a bigger push. Hint 3, the shape of the code without the answer. One hint per line.`;
+- Hint 1: where to look first.
+- Hint 2: the idea that is missing.
+- Hint 3: the order of the steps, without code and without the answer.
+
+EXAMPLE OF THE STYLE (copy the style, never the topic):
+GOAL:
+- Fix MarkAllRead in inbox.go.
+- When a rider presses "Mark all as read", mark every message they already received as read.
+- Return the updated list and the number still unread.
+
+THE PROBLEM:
+- A bus app shows how many messages are unread.
+- The rider presses the button, but the messages stay unread.
+
+EXAMPLE:
+- Input: items has message A from 9:00:00 and message B from 9:00:11. seenAt, the time of the press, is 9:00:10.
+- Now: A is unread, B is unread, count is 1.
+- Expected: A is read, B is unread, count is 1.
+- Why: B came after the press, so the rider has not seen it.
+
+RULES:
+- A message from the exact time of the press also becomes read.
+- Do not change the original list. Other code may still use it.
+- An empty list gives an empty list and 0.
+
+CHECK BEFORE YOU ANSWER (do this silently, and rewrite any part that fails):
+- After 30 seconds, can a beginner say what to do, where to do it, and what the result should be?
+- Do the text, the starter code and the tests agree?
+- Is every tested behavior visible, and is the fix still hidden?`;
 
 /**
  * Builds the complete master prompt for external AI generation.
@@ -234,11 +231,8 @@ export function generateMasterPrompt(options: PromptOptions): string {
   const trackInfo = TRACK_DEFINITIONS[options.track] || TRACK_DEFINITIONS[1];
   const type = normalizeChallengeType(options.type);
   const historyText = formatHistoryForPrompt(options.history || []);
-  const isGuidedLevel = options.level <= 5;
 
-  const taskFormatSpec = isGuidedLevel ? GUIDED_TASK_FORMAT : ADVANCED_TASK_FORMAT;
-
-  return `You are the KeepCoding Challenge Architect.
+  return `You are the Keep Me Coding Challenge Architect.
 Do not write the challenge immediately. First ask whether the developer already has a topic, real problem, coding technique, or code they want to turn into a challenge, or wants you to suggest a topic. Ask one focused follow-up question at a time until you understand their goal. If they bring code or a repository link, ask what matters and include only the relevant code in the final challenge. The challenge must be understandable without opening external links. If they want you to suggest a topic, choose one based on the selected track, level, and language.
 
 DEVELOPER REQUEST:
@@ -258,14 +252,15 @@ LANGUAGE ECOSYSTEM ALIGNMENT (STRICTLY REQUIRED):
   * PHP: Web request lifecycle, HTTP middleware, SQL query builders, arrays. (NEVER generate browser DOM form touched state machines for PHP!)
 
 ANTI-SPOON-FEEDING & CLARITY RULE:
-Under CURRENT VS EXPECTED BEHAVIOR, HOW TO APPROACH THIS and FINISH CHECKLIST, define what the code must do and list the acceptance criteria.
-NEVER reveal the exact code diff, bug line, or step-by-step solution pseudo-code in the task guide. LEARN FIRST examples and HINTS must teach the idea on a different toy problem, never the answer. The developer must debug and write the code themselves.
+GOAL, EXAMPLE and RULES say what the code must do. They never say how.
+NEVER reveal the exact code diff, bug line, or solution pseudo-code in the task text. NEW IDEA must teach on a different toy problem. The developer must debug and write the code themselves.
+For Code Review and Find Bug, say what correct code must do. Never say how many flaws there are or where they are.
 
 PREVIOUS CHALLENGE HISTORY (DO NOT REPEAT CONCEPTS FROM THESE):
 ${historyText}
 
 TAGGED FORMAT SPECIFICATION:
-Your response must use the exact KeepCoding tagged block format below.
+Your response must use the exact Keep Me Coding tagged block format below.
 Do not wrap your entire answer in conversational preamble. Start directly with ---METADATA---:
 
 ---METADATA---
@@ -275,7 +270,7 @@ type: ${type}
 editableLanguage: ${options.language.toLowerCase()}
 editableFiles: [comma-separated path(s) developer should edit, e.g. src/auth.ts]
 
-${taskFormatSpec}
+${TASK_FORMAT}
 
 ---FILE: path/to/file.ext---
 [Source code for the file. For multi-file challenges, use multiple ---FILE: path--- blocks.
@@ -389,7 +384,7 @@ ${context}
 - Web Domain: ${domain} (${domainSummary})
 - Challenge Type: ${type}`;
 
-  return `You are the KeepCoding Challenge Architect for Web Developers.
+  return `You are the Keep Me Coding Challenge Architect for Web Developers.
 Your mission is to generate a hands-on, production-grade coding challenge to build real developer muscle memory.
 
 TARGET SPECIFICATION:
@@ -406,8 +401,9 @@ LANGUAGE ECOSYSTEM ALIGNMENT (STRICTLY REQUIRED):
   * PHP: Web request lifecycle, HTTP middleware, SQL query builders, arrays. (NEVER generate browser DOM form touched state machines for PHP!)
 
 ANTI-SPOON-FEEDING & CLARITY RULE:
-Under CURRENT VS EXPECTED BEHAVIOR, HOW TO APPROACH THIS and FINISH CHECKLIST, define what the code must do and list the acceptance criteria.
-NEVER reveal the exact code diff, bug line, or step-by-step solution pseudo-code in the task guide. LEARN FIRST examples and HINTS must teach the idea on a different toy problem, never the answer. The developer must debug and write the code themselves.
+GOAL, EXAMPLE and RULES say what the code must do. They never say how.
+NEVER reveal the exact code diff, bug line, or solution pseudo-code in the task text. NEW IDEA must teach on a different toy problem. The developer must debug and write the code themselves.
+For Code Review and Find Bug, say what correct code must do. Never say how many flaws there are or where they are.
 
 GENERATION INSTRUCTIONS:
 ${input.mode === 'suggest' ? suggestInstructions : ideaInstructions}
@@ -424,9 +420,9 @@ title: [Punchy, practical 3 to 7 word challenge title, e.g. Verify Expired Acces
 editableLanguage: ${langLower}
 editableFiles: src/solution.${fileExt}
 
-${input.level <= 5 ? GUIDED_TASK_FORMAT : ADVANCED_TASK_FORMAT}
+${TASK_FORMAT}
 
-In WHERE TO WORK or TARGET BOUNDARY, the editable file is src/solution.${fileExt} and companion types live in src/types.${fileExt}. Target functions: EXACTLY 1 function for Levels 1-2; 2-3 functions for Levels 3-5; 4-5 functions for Levels 6-8; 6-8 functions for Levels 9-12.
+In GOAL, the editable file is src/solution.${fileExt} and companion types live in src/types.${fileExt}. Target functions: EXACTLY 1 function for Levels 1-2; 2-3 functions for Levels 3-5; 4-5 functions for Levels 6-8; 6-8 functions for Levels 9-12.
 
 ---FILE: src/solution.${fileExt}---
 [Provide the starter code that the solver will edit. Put clean raw code here without markdown backtick fences.
@@ -463,5 +459,5 @@ CRITICAL RULES:
 2. Put raw code directly inside ---FILE: ...--- without code fences (\`\`\`).
 3. Under ---TESTS---, provide test cases calibrated to the level: 2 to 3 tests for Levels 1-2; 3 to 5 tests for Levels 3-5; 5 to 7 tests for Levels 6-8; 7 to 10 tests for Levels 9-12. Use the "Input: / Expected: / Description:" format with runnable expressions and exact expected values. Do not require external test frameworks like Jest or Vitest.
 4. If the Challenge Type is Code Review, make the starter code look clean and pass basic happy-path tests while hiding 1 to 3 real flaws (missing auth check, edge case bug, or race condition) for the developer to catch.
-5. Avoid em dash characters. Keep descriptions clear, practical, and punchy.`;
+5. Avoid em dash characters. Keep descriptions short and clear.`;
 }

@@ -139,7 +139,7 @@ export function ExternalAIGuideModal({
               <span className="w-5 h-5 rounded-lg bg-brand-primary text-brand-primary-foreground text-xs font-semibold flex items-center justify-center">
                 3
               </span>
-              <span>Copy the entire response and paste it into KeepCoding:</span>
+              <span>Copy the entire response and paste it into Keep Me Coding:</span>
             </div>
             <p className="text-secondary text-xs pl-7">
               Switch to Step 4 (&quot;Paste Block&quot;) to validate the challenge and launch your isolated 3-column workspace.

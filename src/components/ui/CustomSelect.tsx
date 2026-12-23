@@ -18,6 +18,8 @@ export interface CustomSelectProps<T extends string | number = string> {
   placeholder?: string;
   className?: string;
   disabled?: boolean;
+  /** Underlined text inside a sentence instead of a boxed field. */
+  inline?: boolean;
   'aria-label'?: string;
 }
 
@@ -29,6 +31,7 @@ export function CustomSelect<T extends string | number = string>({
   placeholder = 'Select option...',
   className = '',
   disabled = false,
+  inline = false,
   'aria-label': ariaLabel,
 }: CustomSelectProps<T>) {
   const generatedId = useId();
@@ -65,7 +68,7 @@ export function CustomSelect<T extends string | number = string>({
       : 'bottom-full mb-1 origin-bottom';
 
   return (
-    <div className={`relative w-full ${className}`}>
+    <div className={`relative ${inline ? 'inline-block' : 'w-full'} ${className}`}>
       <button
         id={selectId}
         ref={(node) => { triggerRef.current = node; }}
@@ -82,21 +85,21 @@ export function CustomSelect<T extends string | number = string>({
         aria-haspopup="listbox"
         aria-expanded={isOpen}
         aria-label={ariaLabel}
-        className={`w-full min-h-11 flex items-center justify-between rounded-lg border bg-canvas px-3 py-2 text-sm text-foreground cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed select-none text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-primary ${
+        className={inline ? 'wish-trigger' : `w-full min-h-11 flex items-center justify-between rounded-lg border bg-canvas px-3 py-2 text-sm text-foreground cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed select-none text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-primary ${
           isOpen
             ? 'border-brand-primary ring-1 ring-brand-primary bg-surface'
             : 'border-control hover:border-foreground hover:bg-surface-hover'
         }`}
       >
-        <span className="truncate">
+        <span className={inline ? undefined : 'truncate'}>
           {selectedOption ? selectedOption.label : placeholder}
         </span>
-        <ChevronDown
+        {!inline && <ChevronDown
           className={`w-4 h-4 text-secondary shrink-0 ml-2 transition-transform duration-200 ${
             isOpen ? 'rotate-180 text-brand-primary' : ''
           }`}
           aria-hidden="true"
-        />
+        />}
       </button>
 
       {isOpen && (
@@ -127,7 +130,7 @@ export function CustomSelect<T extends string | number = string>({
           }}
           aria-labelledby={selectId}
           style={{ maxHeight: `${maxHeight}px` }}
-          className={`absolute left-0 ${positionClass} z-50 w-full min-w-0 rounded-xl border border-border-subtle bg-surface p-1 overflow-y-auto `}
+          className={`absolute left-0 ${positionClass} z-50 ${inline ? 'w-80 font-sans' : 'w-full'} min-w-0 rounded-xl border border-border-subtle bg-surface p-1 overflow-y-auto `}
         >
           {options.map((option) => {
             const isSelected = option.value === value;

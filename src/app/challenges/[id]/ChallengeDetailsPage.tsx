@@ -37,7 +37,7 @@ function ChallengeDetailsSkeleton() {
           <div className={`mt-2 h-4 w-2/3 ${block}`} />
           <div className={`mt-4 h-3 w-28 ${block}`} />
         </div>
-        <div className="grid gap-5 py-6 lg:grid-cols-[minmax(0,1fr)_280px]">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-5 py-6 lg:grid-cols-[minmax(0,1fr)_320px]">
           <div className="space-y-5">
             <div className="rounded-xl border border-border-subtle bg-surface p-5 space-y-3">
               <div className={`h-4 w-40 ${block}`} />
@@ -206,7 +206,7 @@ export default function ChallengeDetailsPage({
 
   if (error && !challenge) {
     return (
-      <div className="min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
+      <div className="kmc kmc-app min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
         <AppNav user={initialUser} />
         <main className="flex-1 px-4 py-16">
           <div className="mx-auto max-w-3xl">
@@ -231,7 +231,7 @@ export default function ChallengeDetailsPage({
 
   if (!challenge) {
     return (
-      <div className="min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
+      <div className="kmc kmc-app min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
         <AppNav user={initialUser} />
         <ChallengeDetailsSkeleton />
       </div>
@@ -239,10 +239,11 @@ export default function ChallengeDetailsPage({
   }
 
   return (
-    <div className="min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
+    <div className="kmc kmc-app min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
       <AppNav user={initialUser} />
       <main className="flex-1">
-        <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
+        <div className="mx-auto max-w-6xl px-4 pb-12 sm:px-6">
+          <div className="kmc-mint kmc-band pt-4!">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <Link href="/challenges" className="inline-flex min-h-11 items-center gap-2 text-sm text-foreground hover:text-foreground">
               <ArrowLeft size={15} aria-hidden="true" /> Challenge Library
@@ -300,16 +301,7 @@ export default function ChallengeDetailsPage({
               </button>
             </div>
           </div>
-          {statusMessage && (
-            <p
-              role="status"
-              aria-live="polite"
-              className="mt-4 rounded-lg border border-border-subtle bg-surface px-4 py-2 text-xs text-status-pass"
-            >
-              {statusMessage}
-            </p>
-          )}
-          <header className="mt-5 border-b border-border-subtle pb-6">
+          <header className="mt-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2 text-xs text-secondary">
                 <span className="font-mono bg-selected px-2 py-0.5 rounded border border-control text-foreground font-semibold">{challenge.language}</span>
@@ -333,8 +325,8 @@ export default function ChallengeDetailsPage({
                 )}
               </div>
             </div>
-            <h1 className="mt-3 text-3xl font-semibold tracking-tight">{challenge.title}</h1>
-            <p className="mt-3 max-w-3xl leading-6 text-foreground">{challenge.summary}</p>
+            <h1 className="mt-4 max-w-4xl">{challenge.title}</h1>
+            <p className="mt-3 max-w-3xl text-lg leading-7 text-foreground">{challenge.summary}</p>
             <p className="mt-3 text-xs text-secondary">
               Created by {challenge.owner_name}
               {challenge.created_at && (
@@ -345,25 +337,35 @@ export default function ChallengeDetailsPage({
               )}
             </p>
           </header>
+          </div>
+          {statusMessage && (
+            <p
+              role="status"
+              aria-live="polite"
+              className="mt-4 rounded-lg border border-border-subtle bg-surface px-4 py-2 text-xs text-status-pass"
+            >
+              {statusMessage}
+            </p>
+          )}
 
-          <div className="grid gap-5 py-6 lg:grid-cols-[minmax(0,1fr)_280px]">
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-5 py-6 lg:grid-cols-[minmax(0,1fr)_320px]">
             <div className="space-y-5">
               {challenge.reason && (
                 <section className="rounded-xl border border-border-subtle bg-surface p-5">
-                  <h2 className="text-sm font-semibold">Why this problem matters</h2>
+                  <h2 className="mb-3">Why this problem matters</h2>
                   <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-foreground">{challenge.reason}</p>
                 </section>
               )}
               {challenge.learning_goal && (
                 <section className="rounded-xl border border-border-subtle bg-surface p-5">
-                  <h2 className="text-sm font-semibold">Practice goal</h2>
+                  <h2 className="mb-3">Practice goal</h2>
                   <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-foreground">{challenge.learning_goal}</p>
                 </section>
               )}
               <section className="rounded-xl border border-border-subtle bg-surface p-5">
-                <h2 className="text-sm font-semibold mb-3">Task Specification</h2>
+                <h2 className="mb-3">Task Specification</h2>
                 <TaskSpecificationView task={challenge.challenge.task} challengeType={challenge.challenge_type} />
-                <h3 className="mt-5 text-xs font-semibold text-secondary">Files in this challenge</h3>
+                <h3 className="mt-8">Files in this challenge</h3>
                 <ul className="mt-2 space-y-2 font-mono text-xs text-foreground">
                   {challenge.challenge.files.map((file) => (
                     <li key={file.path} className="flex items-center gap-2">
@@ -372,7 +374,7 @@ export default function ChallengeDetailsPage({
                     </li>
                   ))}
                 </ul>
-                <h3 className="mt-5 text-xs font-semibold text-secondary">Examples</h3>
+                <h3 className="mt-8">Examples</h3>
                 <ul className="mt-2 space-y-2">
                   {challenge.challenge.tests.map((test, index) => (
                     <li key={`${test.input}-${index}`} className="rounded-lg bg-canvas p-3 text-xs">
@@ -388,7 +390,7 @@ export default function ChallengeDetailsPage({
             <aside className="space-y-4">
               <section className="rounded-xl border border-border-subtle bg-surface p-5">
                 <h2 className="font-semibold">Ready to practice?</h2>
-                <p className="mt-2 text-sm leading-6 text-secondary">Work through the task in the KeepCoding workspace.</p>
+                <p className="mt-2 text-sm leading-6 text-secondary">Work through the task in the Keep Me Coding workspace.</p>
                 <button
                   type="button"
                   onClick={() => void start()}

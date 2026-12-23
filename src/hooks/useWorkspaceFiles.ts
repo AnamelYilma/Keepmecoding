@@ -1,4 +1,4 @@
-// KeepCoding - Workspace Files Hook
+// Keep Me Coding - Workspace Files Hook
 // Manages challenge file state, tracking modifications and providing reset operations
 
 import { useState, useCallback, useMemo, useEffect } from 'react';
@@ -12,6 +12,7 @@ export interface UseWorkspaceFilesReturn {
   setActiveFilePath: (path: string) => void;
   updateFileContent: (path: string, content: string) => void;
   isDirty: boolean;
+  draftSaveFailed: boolean;
   isFileDirty: (path: string) => boolean;
   resetFile: (path: string) => void;
   resetAllFiles: () => void;
@@ -74,12 +75,19 @@ export function useWorkspaceFiles(initialFiles: ChallengeFile[], draftKey: strin
     return files.some((f) => f.content !== f.startContent);
   }, [files]);
 
+  const [draftSaveFailed, setDraftSaveFailed] = useState(false);
+
   // Autosave: debounce edits into a local draft so a refresh or tab close does not lose work
   useEffect(() => {
     if (!draftKey) return;
     const timer = window.setTimeout(() => {
-      if (isDirty) saveDraft(draftKey, files);
-      else clearDraft(draftKey);
+      if (isDirty) {
+        const ok = saveDraft(draftKey, files);
+        setDraftSaveFailed(!ok);
+      } else {
+        clearDraft(draftKey);
+        setDraftSaveFailed(false);
+      }
     }, 1000);
     return () => window.clearTimeout(timer);
   }, [draftKey, files, isDirty]);
@@ -123,6 +131,7 @@ export function useWorkspaceFiles(initialFiles: ChallengeFile[], draftKey: strin
     setActiveFilePath,
     updateFileContent,
     isDirty,
+    draftSaveFailed,
     isFileDirty,
     resetFile,
     resetAllFiles,

@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Generated TypeScript lib definitions copied by scripts/copy-ts-lib.mjs
+    "public/ts-lib/**",
   ]),
 ]);
 

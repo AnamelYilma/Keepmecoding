@@ -1,4 +1,4 @@
-// KeepCoding - Spaced Repetition Storage & Scheduler
+// Keep Me Coding - Spaced Repetition Storage & Scheduler
 // Schedules completed or attempted challenges for future review from scratch until the user stops repeating.
 
 import { Challenge, Verdict } from '../types/challenge';

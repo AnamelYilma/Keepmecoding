@@ -1,4 +1,4 @@
-// KeepCoding - Judge Response Parser
+// Keep Me Coding - Judge Response Parser
 // Parses tagged output from the AI judge into a structured JudgeResult object
 
 import {
@@ -104,7 +104,7 @@ export function parseSolutions(raw?: string): SolutionVariety[] | undefined {
   return varieties.length > 0 ? varieties : undefined;
 }
 
-export function parseJudgeResponse(rawText: string, modelName: string = 'gemini-2.5-flash'): JudgeResult {
+export function parseJudgeResponse(rawText: string, modelName: string = 'gemini-flash-lite-latest'): JudgeResult {
   const clean = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const tagRegex = /(?:^|\n)\s*---+\s*([A-Z_]+)\s*---+\s*(?:\n|$)/g;
 
@@ -127,12 +127,12 @@ export function parseJudgeResponse(rawText: string, modelName: string = 'gemini-
     sections[cur.tag] = content;
   }
 
-  // Parse verdict (3-tier: PASS, PARTIAL, FAIL)
-  const rawVerdict = (sections['VERDICT'] || '').trim().toUpperCase();
+  // Parse verdict strictly (3-tier: PASS, PARTIAL, FAIL) so "NOT PASS" never scores as PASS
+  const rawVerdict = (sections['VERDICT'] || '').trim().toUpperCase().replace(/^[*_`]+|[*_`]+$/g, '');
   let verdict: Verdict = 'FAIL';
-  if (rawVerdict.includes('PARTIAL')) {
+  if (/^PARTIAL\b/.test(rawVerdict)) {
     verdict = 'PARTIAL';
-  } else if (rawVerdict.includes('PASS')) {
+  } else if (/^PASS\b/.test(rawVerdict)) {
     verdict = 'PASS';
   }
 

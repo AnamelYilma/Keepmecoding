@@ -1,4 +1,4 @@
-// KeepCoding - Local Sandbox Runner & Static Contract Checker
+// Keep Me Coding - Local Sandbox Runner & Static Contract Checker
 // Runs JS/TS tests and debug logs in an isolated Web Worker with timeout protection,
 // and provides syntax + contract diagnostics for all supported languages without AI calls.
 
@@ -241,7 +241,7 @@ export function buildReturnableSnippet(jsSnippet: string): string {
   return prefix ? `${prefix};\n${wrappedLast}` : wrappedLast;
 }
 
-const WORKER_SCRIPT = `
+const SANDBOX_EXECUTION_SCRIPT = `
 function deepEqual(a, b) {
   if (Object.is(a, b)) return true;
   if (typeof a !== typeof b || a === null || b === null) return false;
@@ -326,8 +326,13 @@ function resolveModulePath(fromPath, requestPath, modules) {
   return null;
 }
 
-self.onmessage = async (event) => {
-  const { modules, orderedPaths, tests, compiledInputs, testCodeJs, scratchBody } = event.data;
+window.addEventListener('message', async (event) => {
+  if (event.source !== window.parent) return;
+  const data = event.data;
+  if (!data || typeof data !== 'object' || !data.runId) return;
+  const { runId, modules, orderedPaths, tests, compiledInputs, testCodeJs, scratchBody } = data;
+  const reply = (payload) => window.parent.postMessage({ runId, result: payload }, '*');
+
   const globalLogs = [];
   let activeLogs = globalLogs;
 
@@ -371,7 +376,7 @@ self.onmessage = async (event) => {
       if (modules[path]) loadModule(path);
     }
   } catch (err) {
-    self.postMessage({
+    reply({
       fatalError: err && err.message ? err.message : String(err),
       logs: globalLogs,
       tests: [],
@@ -452,15 +457,21 @@ self.onmessage = async (event) => {
     }
   }
 
-  self.postMessage({
+  reply({
     logs: globalLogs,
     tests: testResults,
     scratchResult,
   });
-};
+});
+window.parent.postMessage({ ready: true }, '*');
 `;
 
-async function runInWorker(payload: {
+// Isolated opaque-origin iframe: no same-origin cookies, no network access, no parent DOM access.
+function buildSandboxSrcDoc(): string {
+  return `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; connect-src 'none';"></head><body><script>${SANDBOX_EXECUTION_SCRIPT}<\/script></body></html>`;
+}
+
+async function runInSandbox(payload: {
   modules: Record<string, string>;
   orderedPaths: string[];
   tests: ChallengeTest[];
@@ -474,48 +485,69 @@ async function runInWorker(payload: {
   scratchResult?: { output?: string; error?: string };
 }> {
   return new Promise((resolve) => {
-    const blob = new Blob([WORKER_SCRIPT], { type: 'application/javascript' });
-    const url = URL.createObjectURL(blob);
-    const worker = new Worker(url);
+    const runId = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    let iframe: HTMLIFrameElement | null = null;
     let settled = false;
+    let timer = 0;
 
     const cleanup = () => {
-      worker.terminate();
-      URL.revokeObjectURL(url);
+      window.clearTimeout(timer);
+      window.removeEventListener('message', onMessage);
+      if (iframe && iframe.parentNode) {
+        iframe.parentNode.removeChild(iframe);
+      }
+      iframe = null;
     };
 
-    const timer = window.setTimeout(() => {
+    const finish = (result: {
+      fatalError?: string;
+      logs: ConsoleLogEntry[];
+      tests: LocalTestCaseResult[];
+      scratchResult?: { output?: string; error?: string };
+    }) => {
       if (settled) return;
       settled = true;
       cleanup();
-      resolve({
-        fatalError: 'Execution timed out after 2.5 seconds (possible infinite loop).',
-        logs: [{ level: 'error', text: 'Execution timed out after 2.5s.' }],
+      resolve(result);
+    };
+
+    const onMessage = (event: MessageEvent) => {
+      if (!iframe || event.source !== iframe.contentWindow) return;
+      const msg = event.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.ready === true) {
+        iframe.contentWindow?.postMessage({ runId, ...payload }, '*');
+        return;
+      }
+      if (msg.runId === runId && msg.result) {
+        finish(msg.result);
+      }
+    };
+
+    try {
+      iframe = document.createElement('iframe');
+      iframe.setAttribute('sandbox', 'allow-scripts');
+      iframe.setAttribute('aria-hidden', 'true');
+      iframe.style.display = 'none';
+      iframe.srcdoc = buildSandboxSrcDoc();
+
+      window.addEventListener('message', onMessage);
+      timer = window.setTimeout(() => {
+        finish({
+          fatalError: 'Execution timed out after 2.5 seconds (possible infinite loop).',
+          logs: [{ level: 'error', text: 'Execution timed out after 2.5s.' }],
+          tests: [],
+        });
+      }, 2500);
+
+      document.body.appendChild(iframe);
+    } catch (err) {
+      finish({
+        fatalError: err instanceof Error ? err.message : 'Could not start the code sandbox.',
+        logs: [{ level: 'error', text: 'Could not start the isolated code sandbox in this browser.' }],
         tests: [],
       });
-    }, 2500);
-
-    worker.onmessage = (e) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      cleanup();
-      resolve(e.data);
-    };
-
-    worker.onerror = (err) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      cleanup();
-      resolve({
-        fatalError: err.message || 'Runtime execution error in worker.',
-        logs: [{ level: 'error', text: err.message || 'Runtime error' }],
-        tests: [],
-      });
-    };
-
-    worker.postMessage(payload);
+    }
   });
 }
 
@@ -525,7 +557,7 @@ export async function runChallengeLocally(
   scratchExpression?: string
 ): Promise<LocalRunReport> {
   const language = challenge.metadata.editableLanguage || 'code';
-  if (!isJsOrTs(language, files) || typeof window === 'undefined' || typeof Worker === 'undefined') {
+  if (!isJsOrTs(language, files) || typeof window === 'undefined' || typeof document === 'undefined') {
     return runStaticContractCheck(challenge, files);
   }
 
@@ -545,6 +577,7 @@ export async function runChallengeLocally(
     const res = await fetch('/api/transpile', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(12_000),
       body: JSON.stringify({
         files: codeFiles.map((f) => ({ path: f.path, content: f.content })),
         expressions: rawExpressions,
@@ -553,7 +586,20 @@ export async function runChallengeLocally(
     });
 
     if (!res.ok) {
-      throw new Error('Transpile request failed');
+      const staticReport = runStaticContractCheck(challenge, files);
+      const reason =
+        res.status === 401
+          ? 'Sign in to run full TypeScript/JavaScript execution.'
+          : res.status === 429
+            ? 'Too many test runs in a short time. Wait a moment and try again.'
+            : 'The TypeScript compiler service could not run right now. Showing static checks only.';
+      staticReport.diagnostics.unshift({
+        file: codeFiles[0]?.path || 'solution',
+        line: 1,
+        message: reason,
+        severity: 'warning',
+      });
+      return staticReport;
     }
     const data = await res.json();
     modules = data.modules || {};
@@ -570,7 +616,14 @@ export async function runChallengeLocally(
       }
     }
   } catch {
-    return runStaticContractCheck(challenge, files);
+    const staticReport = runStaticContractCheck(challenge, files);
+    staticReport.diagnostics.unshift({
+      file: codeFiles[0]?.path || 'solution',
+      line: 1,
+      message: 'Could not reach the code compiler service. Showing static checks only; check your connection and try again.',
+      severity: 'warning',
+    });
+    return staticReport;
   }
 
   const compiledInputs = challenge.tests.map((_, idx) => {
@@ -588,7 +641,7 @@ export async function runChallengeLocally(
     ...codeFiles.filter((f) => f.isEditable).map((f) => f.path),
   ];
 
-  const workerResult = await runInWorker({
+  const workerResult = await runInSandbox({
     modules,
     orderedPaths,
     tests: challenge.tests,

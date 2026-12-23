@@ -1,4 +1,4 @@
-// KeepCoding - Local Draft Storage
+// Keep Me Coding - Local Draft Storage
 // Persists in-progress workspace code per challenge and per user so a refresh or tab close does not lose work
 
 import { Challenge, ChallengeFile } from '../types/challenge';

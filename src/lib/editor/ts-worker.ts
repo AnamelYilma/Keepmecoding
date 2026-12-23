@@ -27,8 +27,21 @@ const isJs = (path: string) => /\.(js|jsx|mjs|cjs)$/i.test(path);
 
 async function loadLibs(): Promise<Map<string, string>> {
   const base = `/ts-lib/${ts.version}`;
-  const names: string[] = await fetch(`${base}/manifest.json`).then((r) => r.json());
-  const texts = await Promise.all(names.map((n) => fetch(`${base}/${n}`).then((r) => r.text())));
+  const manifestRes = await fetch(`${base}/manifest.json`);
+  if (!manifestRes.ok) {
+    throw new Error(`Could not load TypeScript lib manifest (status ${manifestRes.status}).`);
+  }
+  const names: string[] = await manifestRes.json();
+  if (!Array.isArray(names) || names.length === 0) {
+    throw new Error('TypeScript lib manifest is empty.');
+  }
+  const texts = await Promise.all(
+    names.map(async (n) => {
+      const res = await fetch(`${base}/${n}`);
+      if (!res.ok) throw new Error(`Could not load TypeScript lib ${n} (status ${res.status}).`);
+      return res.text();
+    })
+  );
   return new Map(names.map((n, i) => [`/${n}`, texts[i]]));
 }
 
@@ -65,8 +78,9 @@ const api = {
     const env = base.getEnv();
     if (!env?.getSourceFile(path)) return null;
     const help = env.languageService.getSignatureHelpItems(path, pos, undefined);
-    if (!help) return null;
-    const item = help.items[help.selectedItemIndex];
+    if (!help || !help.items?.length) return null;
+    const item = help.items[help.selectedItemIndex] ?? help.items[0];
+    if (!item) return null;
     const params = item.parameters.map((p) => flatten(p.displayParts));
     return {
       prefix: flatten(item.prefixDisplayParts),

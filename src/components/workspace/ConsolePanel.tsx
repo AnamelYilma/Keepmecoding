@@ -19,7 +19,7 @@ interface ConsolePanelProps {
   isOpen: boolean;
   onToggleOpen: () => void;
   onRunTests: (scratchExpr?: string) => void;
-  onJumpToLine?: (line: number) => void;
+  onJumpToLine?: (line: number, filePath?: string) => void;
 }
 
 export function ConsolePanel({
@@ -157,7 +157,7 @@ export function ConsolePanel({
                       <button
                         key={idx}
                         type="button"
-                        onClick={() => onJumpToLine?.(diag.line)}
+                        onClick={() => onJumpToLine?.(diag.line, diag.file)}
                         className="w-full text-left flex items-start gap-2 text-xs font-mono text-status-fail hover:text-status-fail cursor-pointer"
                       >
                         <AlertCircle className="w-3.5 h-3.5 text-status-fail shrink-0 mt-0.5" aria-hidden="true" />
@@ -244,7 +244,7 @@ export function ConsolePanel({
                 <button
                   key={`diag-${idx}`}
                   type="button"
-                  onClick={() => onJumpToLine?.(diag.line)}
+                  onClick={() => onJumpToLine?.(diag.line, diag.file)}
                   className={`w-full text-left p-2 rounded-lg border flex items-start gap-2 cursor-pointer ${
                     diag.severity === 'error'
                       ? 'bg-surface border-border-subtle text-status-fail'

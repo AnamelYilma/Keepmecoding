@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createSupabaseServerClient, isSupabaseConfigured } from '@/lib/supabase/server';
+import { uuidSchema } from '@/lib/challenges/schemas';
 import { apiErrorPayload } from '@/lib/errors';
 
 // DELETE /api/agent-keys/[id] - Revoke a key. It stops working on the agent's next call.
@@ -13,6 +14,9 @@ export async function DELETE(
 
   try {
     const { id } = await context.params;
+    if (!uuidSchema.safeParse(id).success) {
+      return NextResponse.json({ error: 'Invalid key ID.' }, { status: 400 });
+    }
     const supabase = await createSupabaseServerClient();
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return NextResponse.json({ error: 'Sign in required' }, { status: 401 });

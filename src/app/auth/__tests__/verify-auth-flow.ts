@@ -9,7 +9,7 @@ function assert(condition: boolean, message: string) {
   console.log(`[PASS] ${message}`);
 }
 
-console.log('--- Verifying KeepCoding Auth Flow & Obsidian/Mint Design System (Stage 3) ---');
+console.log('--- Verifying Keep Me Coding Auth Flow & Obsidian/Mint Design System (Stage 3) ---');
 
 const projectRoot = path.resolve(__dirname, '../../../..');
 
