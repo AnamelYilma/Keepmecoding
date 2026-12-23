@@ -1,0 +1,91 @@
+---METADATA---
+track: 3
+level: 3
+type: Build Feature
+topic: Database & SQL Schemas
+title: API Pagination Query Parser with Boundary Clamping
+editableLanguage: rust
+editableFiles: src/solution.rs
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Parse and clamp pagination query parameters (page and limit) into safe database SQL query offset and limit values in Rust.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Uses default constants (page: 1, limit: 20, offset: 0) without processing inputs.
+- Expected: Clamps page to >= 1 (default 1) and limit to range [1, 100] (using clamp(1, 100)), calculating offset = (page - 1) * limit.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: SQL OFFSET and LIMIT pagination formulas (Search: "sql offset limit pagination formula")
+- Syntax: Rust i64 clamp method and arithmetic (Search: "rust number clamp min max")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: When page is 1, offset is always 0.
+- Tip: If page is 0 or negative, clamp it to 1. If limit is less than 1, clamp it to 1. If limit exceeds 100, clamp to 100.
+
+WHERE TO WORK:
+- Edit: src/solution.rs (Target function: parse_pagination)
+
+HOW TO APPROACH THIS:
+1. Ensure page is at least 1 (e.g., if page < 1 { 1 } else { page }).
+2. Clamp limit to the inclusive range [1, 100] using limit.clamp(1, 100).
+3. Calculate offset as (safe_page - 1) * safe_limit.
+4. Construct and return PaginationParams.
+
+EDGE CASES TO WATCH:
+- Zero or negative page: page = -1 -> page = 1, offset = 0.
+- Extreme limit: limit = 500 -> limit = 100.
+- Zero limit: limit = 0 -> limit = 1.
+
+---FILE: src/solution.rs---
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub struct PaginationParams {
+    pub page: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+pub fn parse_pagination(page: i64, limit: i64) -> PaginationParams {
+    // TODO: Clamp page to >= 1, clamp limit to 1..=100, and calculate SQL offset
+    PaginationParams {
+        page: 1,
+        limit: 20,
+        offset: 0,
+    }
+}
+
+---TESTS---
+Input: parse_pagination(2, 25)
+Expected: PaginationParams { page: 2, limit: 25, offset: 25 }
+Description: Page 2 with limit 25 produces offset 25
+
+Input: parse_pagination(-1, 500)
+Expected: PaginationParams { page: 1, limit: 100, offset: 0 }
+Description: Negative page clamps to 1 and limit over 100 clamps to 100
+
+Input: parse_pagination(0, 0)
+Expected: PaginationParams { page: 1, limit: 1, offset: 0 }
+Description: Zero page clamps to 1 and zero limit clamps to 1
+
+---REFERENCE---
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub struct PaginationParams {
+    pub page: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+pub fn parse_pagination(page: i64, limit: i64) -> PaginationParams {
+    let safe_page = if page >= 1 { page } else { 1 };
+    let safe_limit = limit.clamp(1, 100);
+    let offset = (safe_page - 1) * safe_limit;
+
+    PaginationParams {
+        page: safe_page,
+        limit: safe_limit,
+        offset,
+    }
+}
