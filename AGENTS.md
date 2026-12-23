@@ -34,6 +34,8 @@ Keep Me Coding is a site that helps people practice coding every day.
 | `content/RULES.md` | Rules for writing challenge content |
 | `content/WORKER_BRIEF.md` | Brief for writing new challenges |
 | `content/LEGACY_BRIEF.md` | Brief for rewriting built-in challenges |
+| `content/REWRITE_PROMPT.md` | Guide for shortening challenge explanations to the short layout |
+| `content/HANDOFF.md` | Current content status and database push steps |
 
 ## Purpose
 
@@ -42,7 +44,7 @@ Keep Me Coding is a site that helps people practice coding every day.
 
 ## Project layout
 
-- `src/app`: pages and API routes (`/api/judge`, `/auth/callback`, and others).
+- `src/app`: pages and API routes (`/api/judge`, `/api/challenges`, `/api/mcp`, `/api/ai-key`, `/api/admin/reports`, `/auth/callback`, and others).
 - `src/components`: UI, including the 3-column workspace.
 - `src/lib`: logic (challenges, parser, judge, runner, editor, storage, Supabase).
 - `supabase/migrations`: database. Change with care.
