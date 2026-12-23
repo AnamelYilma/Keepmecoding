@@ -114,4 +114,13 @@ for (const clientFile of ['src/app/auth/AuthFrame.tsx', 'src/app/auth/AuthForm.t
   assert(!content.includes('AI_API_KEY'), `No AI API key in ${clientFile}`);
 }
 
+// 9. An accepted email link never ends on an error page, and the error page offers the right next step
+const callbackContent = fs.readFileSync(path.join(projectRoot, 'src/app/auth/callback/route.ts'), 'utf8');
+const linkErrorContent = fs.readFileSync(path.join(projectRoot, 'src/app/auth/link-error/page.tsx'), 'utf8');
+assert(/if \(code\) return NextResponse\.redirect\(`\$\{origin\}\/login\?confirmed=1/.test(callbackContent), 'Callback sends a confirmed user to sign in');
+assert(callbackContent.indexOf("link-error?type=reset") < callbackContent.indexOf('/login?confirmed=1'), 'A failed password reset is never shown as confirmed');
+assert(formContent.includes('Your email is confirmed'), 'Sign-in page says the email is confirmed');
+assert(linkErrorContent.includes('/resend-confirmation'), 'Link error page offers a new confirmation email');
+assert(actionsContent.includes("type: 'signup'"), 'actions.ts can resend the confirmation email');
+
 console.log('--- Auth Flow & Obsidian/Mint Design System: All checks passed! ---');
