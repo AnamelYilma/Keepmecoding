@@ -17,6 +17,8 @@ import { scheduleSrsItem } from '@/lib/storage/spaced-repetition';
 import { runChallengeLocally, LocalRunReport } from '@/lib/runner/local-runner';
 import { SAMPLE_CHALLENGES } from '@/lib/sample-challenges';
 import { validateRawChallenge } from '@/lib/parser/challenge-validator';
+import { USER_AI_KEY_HEADER } from '@/lib/ai-key';
+import { loadAiKey } from '@/lib/storage/ai-key';
 import { humanizeClientError, readJsonSafely, responseErrorMessage } from '@/lib/errors';
 import { Challenge, ChallengeFile, JudgeResult } from '@/lib/types/challenge';
 
@@ -424,10 +426,11 @@ export default function Home() {
     setJudgeError(null);
 
     try {
+      const ownAiKey = loadAiKey(await getDraftUserId());
       const response = await fetch('/api/judge', {
         method: 'POST',
         signal: controller.signal,
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(ownAiKey ? { [USER_AI_KEY_HEADER]: ownAiKey } : {}) },
         body: JSON.stringify({
           challenge: activeChallenge,
           ...(activeChallengeId && !activeChallengeId.startsWith('builtin:')

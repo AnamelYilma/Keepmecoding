@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { AlertCircle, CheckCircle2, Eye, EyeOff, Loader2, Trash2 } from 'lucide-react';
+import { AiKeySection } from './AiKeySection';
 import AppNav from '@/components/navigation/AppNav';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { clearUserLocalData } from '@/lib/storage/clear-user-data';
@@ -207,7 +208,7 @@ export default function AccountSettingsPage({
       <main className="mx-auto w-full max-w-3xl flex-1 space-y-6 px-4 pb-12 sm:px-6">
         <header className="kmc-mint kmc-band">
           <h1>Account settings</h1>
-          <p className="mt-1 text-base text-secondary">Change your display name or password, or delete your account.</p>
+          <p className="mt-1 text-base text-secondary">Change your display name or password, add your own AI key, or delete your account.</p>
         </header>
 
         {loadState === 'loading' && (
@@ -415,6 +416,16 @@ export default function AccountSettingsPage({
               </button>
             </form>
           </section>
+        )}
+
+        {showForms && profile && (
+          <AiKeySection
+            userId={profile.id}
+            inputClass={inputClass}
+            labelClass={labelClass}
+            primaryButton={primaryButton}
+            secondaryButton={secondaryButton}
+          />
         )}
 
         {showForms && profile && (

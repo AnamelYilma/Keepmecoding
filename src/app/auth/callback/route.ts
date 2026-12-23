@@ -12,6 +12,14 @@ function resolveRedirectOrigin(request: NextRequest): string {
   return new URL(request.url).origin;
 }
 
+// Email templates pass next={{ .RedirectTo }}, our own callback URL with the real destination inside it.
+function destinationFrom(next: string | null, origin: string): string {
+  if (next?.startsWith(`${origin}/auth/callback`)) {
+    return safeDestination(new URL(next).searchParams.get('next'));
+  }
+  return safeDestination(next);
+}
+
 export async function GET(request: NextRequest) {
   await connection();
   const origin = resolveRedirectOrigin(request);
@@ -20,7 +28,7 @@ export async function GET(request: NextRequest) {
   }
 
   const { searchParams } = new URL(request.url);
-  const destination = safeDestination(searchParams.get('next'));
+  const destination = destinationFrom(searchParams.get('next'), origin);
   const tokenHash = searchParams.get('token_hash');
   const type = searchParams.get('type') as EmailOtpType | null;
   const code = searchParams.get('code');

@@ -12,6 +12,7 @@ import { normalizeSources } from '@/lib/challenges/library';
 import { uuidSchema } from '@/lib/challenges/schemas';
 import { checkRateLimit, clientIpFromRequest } from '@/lib/rate-limit';
 import { apiErrorPayload } from '@/lib/errors';
+import { FREE_DAILY_CHECKS, USER_AI_KEY_HEADER, isAiKeyFormat, isRejectedKey } from '@/lib/ai-key';
 
 interface JudgeRequestBody {
   challenge: Challenge;
@@ -20,6 +21,9 @@ interface JudgeRequestBody {
   mode?: JudgeMode;
   userExplanation?: string;
 }
+
+// The whole prompt is what costs money, including tests and the reference sent with pasted challenges.
+const MAX_PROMPT_CHARS = 300_000;
 
 function ensureSolutionVarieties(
   result: JudgeResult,
@@ -66,6 +70,9 @@ export async function POST(req: NextRequest) {
     } catch {
       return NextResponse.json({ error: 'Invalid JSON request payload.' }, { status: 400 });
     }
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Invalid JSON request payload.' }, { status: 400 });
+    }
     let { challenge } = body;
     const { challengeId, userFiles } = body;
     const mode: JudgeMode =
@@ -80,6 +87,8 @@ export async function POST(req: NextRequest) {
       solution: { reference_solution: string; author_explanation: string; source_urls: unknown };
     } | null = null;
 
+    let userId: string | null = null;
+    let userClient: Awaited<ReturnType<typeof createSupabaseServerClient>> | null = null;
     let rateKey = `judge:ip:${clientIpFromRequest(req)}`;
 
     if (isSupabaseConfigured()) {
@@ -92,6 +101,8 @@ export async function POST(req: NextRequest) {
         );
       }
       rateKey = `judge:user:${user.id}`;
+      userClient = supabase;
+      userId = user.id;
 
       if (challengeId) {
         if (!uuidSchema.safeParse(challengeId).success) {
@@ -182,6 +193,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (
+      !Array.isArray(challenge.tests) ||
+      challenge.tests.some((t) => !t || typeof t !== 'object') ||
+      (challenge.reference != null && typeof challenge.reference !== 'string')
+    ) {
+      return NextResponse.json({ error: 'Invalid request payload: challenge is malformed.' }, { status: 400 });
+    }
+
     // Defensive validation: protect against oversized payloads and malformed file entries
     if (userFiles.length > 20) {
       return NextResponse.json(
@@ -208,7 +227,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const apiKey = process.env.AI_API_KEY?.trim();
+    // A user's own key is used for this request only. Never store it, log it, or fall back from it to the site's key.
+    const userKey = req.headers.get(USER_AI_KEY_HEADER)?.trim();
+    if (userKey && !isAiKeyFormat(userKey)) {
+      return NextResponse.json({ error: 'Your Gemini key is not valid. Replace or remove it in Account settings.' }, { status: 400 });
+    }
+    const apiKey = userKey || process.env.AI_API_KEY?.trim();
 
     // Check if real key is configured (not missing, dummy, or placeholder)
     const isRealApiKey =
@@ -238,7 +262,30 @@ export async function POST(req: NextRequest) {
     const modelsToTry = Array.from(new Set([preferredModel, 'gemini-flash-lite-latest', 'gemini-flash-latest']));
     const systemPrompt = buildJudgeSystemPrompt(mode);
     const userPrompt = buildJudgeUserPrompt({ challenge, userFiles, mode, userExplanation });
+    if (userPrompt.length > MAX_PROMPT_CHARS) {
+      return NextResponse.json({ error: 'Payload size exceeds allowable threshold.' }, { status: 413 });
+    }
 
+    // One use is counted per submission, however many models are tried. A user's own key has no daily limit here.
+    if (userClient && !userKey) {
+      const { data: allowed, error: quotaError } = await userClient.rpc('consume_judge_use', { p_limit: FREE_DAILY_CHECKS });
+      if (quotaError) {
+        console.error('[API /api/judge] consume_judge_use failed:', quotaError.code ?? 'unknown');
+        return NextResponse.json(
+          { error: 'The AI judge is temporarily unavailable right now. Please try again shortly.' },
+          { status: 503 }
+        );
+      }
+      if (!allowed) {
+        return NextResponse.json(
+          { error: `You have used today's ${FREE_DAILY_CHECKS} free AI checks. They reset at midnight UTC. To keep going, add your own Gemini key in Account settings.` },
+          { status: 429 }
+        );
+      }
+    }
+
+    let rateLimited = false;
+    let googleAnswered = false;
     for (const model of modelsToTry) {
       if (req.signal.aborted) break;
       const targetUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
@@ -262,6 +309,7 @@ export async function POST(req: NextRequest) {
 
         if (res.ok) {
           const data = await res.json();
+          googleAnswered = true;
           const rawResponseText = data.candidates?.[0]?.content?.parts?.[0]?.text;
           if (rawResponseText && rawResponseText.trim().length > 0) {
             const parsedJudgeResult = parseJudgeResponse(rawResponseText, model);
@@ -273,6 +321,13 @@ export async function POST(req: NextRequest) {
           }
         } else {
           console.warn(`Model ${model} returned status ${res.status}.`);
+          if (res.status === 429) rateLimited = true;
+          if (userKey && isRejectedKey(res.status, await res.text())) {
+            return NextResponse.json(
+              { error: 'Google did not accept your Gemini key. Replace or remove it in Account settings.' },
+              { status: 400 }
+            );
+          }
         }
       } catch (networkErr) {
         if (req.signal.aborted) {
@@ -280,6 +335,20 @@ export async function POST(req: NextRequest) {
         }
         console.warn(`Network error contacting model ${model}:`, networkErr);
       }
+    }
+
+    // Google failed, so the user gets the check back. A cancelled request or an unusable answer still counts.
+    if (userId && !userKey && !googleAnswered && !req.signal.aborted) await refundJudgeUse(userId);
+
+    if (rateLimited) {
+      return NextResponse.json(
+        {
+          error: userKey
+            ? 'Your Gemini key has reached its Google limit. Wait and try again, or remove the key in Account settings to use the free checks.'
+            : 'The free AI checks are busy right now. Try again later, or add your own Gemini key in Account settings.',
+        },
+        { status: 429 }
+      );
     }
 
     if (mode === 'evaluate' && (libraryAttempt || process.env.NODE_ENV === 'production')) {
@@ -301,6 +370,16 @@ export async function POST(req: NextRequest) {
     console.error('Unexpected error in Judge route.', err);
     const { body, status } = apiErrorPayload(err, 'Judge evaluation failed due to an unexpected internal error.');
     return NextResponse.json(body, { status });
+  }
+}
+
+// Only the service role can refund; a refund that fails must not hide the judge's own error.
+async function refundJudgeUse(userId: string) {
+  try {
+    const { error } = await createSupabaseAdminClient().rpc('refund_judge_use', { p_user_id: userId });
+    if (error) console.error('[API /api/judge] refund_judge_use failed:', error.code ?? 'unknown');
+  } catch {
+    console.error('[API /api/judge] refund_judge_use could not run.');
   }
 }
 

@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, ArrowRight, Lock, Timer, Globe, Share2, Pencil, Trash2, EyeOff } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Lock, Timer, Globe, Share2, Pencil, Trash2, EyeOff, Flag } from 'lucide-react';
 import type { ChallengeAttempt, PublicChallengeRecord } from '@/lib/challenges/library';
 import { formatChallengeDate } from '@/lib/challenges/library';
 import type { Challenge } from '@/lib/types/challenge';
@@ -11,10 +11,11 @@ import AppNav from '@/components/navigation/AppNav';
 import { TaskSpecificationView } from '@/components/workspace/TaskGuidePane';
 import { InviteModal } from '@/components/challenges/InviteModal';
 import { ChallengeEditModal, type EditableChallengeData } from '@/components/challenges/ChallengeEditModal';
+import { ReportDialog } from '@/components/challenges/ReportDialog';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { humanizeClientError, readJsonSafely, responseErrorMessage } from '@/lib/errors';
 
-type ChallengeDetailsRecord = Omit<PublicChallengeRecord, 'challenge'> & { challenge: Challenge };
+type ChallengeDetailsRecord = Omit<PublicChallengeRecord, 'challenge'> & { challenge: Challenge; hidden_at?: string | null };
 
 function ChallengeDetailsSkeleton() {
   const block = 'rounded bg-selected animate-pulse';
@@ -84,6 +85,7 @@ export default function ChallengeDetailsPage({
   const [inviteOpen, setInviteOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
   // Load failures that may pass on their own (server or network) get a Retry; 4xx answers do not.
   const [loadRetryable, setLoadRetryable] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -348,6 +350,12 @@ export default function ChallengeDetailsPage({
             </p>
           )}
 
+          {isOwner && challenge.hidden_at && (
+            <p className="mt-4 border border-border-subtle bg-surface px-4 py-2 text-sm text-status-warn">
+              The site admin hid this challenge from the public library. You and people you invited can still open it.
+            </p>
+          )}
+
           <div className="grid grid-cols-[minmax(0,1fr)] gap-5 py-6 lg:grid-cols-[minmax(0,1fr)_320px]">
             <div className="space-y-5">
               {challenge.reason && (
@@ -407,6 +415,16 @@ export default function ChallengeDetailsPage({
                   <Share2 size={14} className="text-brand-primary" aria-hidden="true" />
                   <span>{challenge.visibility === 'public' ? 'Share Challenge' : 'Invite Developers'}</span>
                 </button>
+                {!isOwner && challenge.visibility === 'public' && (
+                  <button
+                    type="button"
+                    onClick={() => setReportOpen(true)}
+                    className="mt-2 inline-flex min-h-11 w-full items-center justify-center gap-2 text-sm text-secondary underline underline-offset-4 hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
+                  >
+                    <Flag size={14} aria-hidden="true" />
+                    <span>Report this challenge</span>
+                  </button>
+                )}
                 {error && (
                   <p className="mt-3 text-xs text-status-fail" role="alert">
                     {error}{' '}
@@ -449,6 +467,17 @@ export default function ChallengeDetailsPage({
           isOwner={isOwner}
           isOpen={inviteOpen}
           onClose={() => setInviteOpen(false)}
+        />
+      )}
+
+      {reportOpen && (
+        <ReportDialog
+          challengeId={id}
+          onClose={() => setReportOpen(false)}
+          onSent={() => {
+            setReportOpen(false);
+            setStatusMessage('Report sent. Thank you for telling us.');
+          }}
         />
       )}
 

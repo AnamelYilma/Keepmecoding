@@ -39,3 +39,19 @@ export const removeMemberSchema = z
     userId: uuidSchema,
   })
   .strict();
+
+export const REPORT_REASONS = ['spam', 'offensive', 'incorrect', 'other'] as const;
+
+export const reportChallengeSchema = z
+  .object({
+    reason: z.enum(REPORT_REASONS, { error: 'Choose a reason.' }),
+    details: z.string().trim().max(500, 'Details must be 500 characters or fewer.').default(''),
+  })
+  .strict();
+
+export const resolveReportsSchema = z
+  .object({
+    challengeId: uuidSchema,
+    action: z.enum(['hide', 'unhide', 'dismiss']),
+  })
+  .strict();

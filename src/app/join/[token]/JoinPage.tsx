@@ -43,12 +43,18 @@ interface InviteData {
   } | null;
 }
 
-type LoadFailure = { title: string; message: string; canRetry: boolean };
+type LoadFailure = { title: string; message: string; canRetry: boolean; needsSignIn?: boolean };
 
 // Turns the invite API status into a specific, honest message. Server wording is kept for known invite states.
 function describeLoadFailure(status: number | null, serverMessage: string): LoadFailure {
   if (status === 404) {
     return { title: 'Invitation not found', message: `${serverMessage || 'This link is wrong or the challenge was deleted.'} Check the link or ask the author for a new one.`, canRetry: false };
+  }
+  if (status === 401) {
+    return { title: 'Sign in to see this invitation', message: 'It was sent to one email address. Sign in with that email to open it.', canRetry: false, needsSignIn: true };
+  }
+  if (status === 403) {
+    return { title: 'This invitation is for another email', message: 'You are signed in with a different email address. Sign in with the one it was sent to, or ask the author for a new link.', canRetry: false };
   }
   if (status === 410) {
     return { title: 'Invitation no longer works', message: `${serverMessage || 'This invitation has ended.'} Ask the author for a new link.`, canRetry: false };
@@ -174,6 +180,14 @@ export default function JoinPage({ token }: JoinPageProps) {
                 >
                   Try again
                 </button>
+              )}
+              {failure.needsSignIn && (
+                <Link
+                  href={`/login?next=${encodeURIComponent(`/join/${token}`)}`}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-brand-primary hover:bg-brand-primary-hover px-4 text-sm font-semibold text-brand-primary-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+                >
+                  Sign in
+                </Link>
               )}
               <Link
                 href="/challenges"

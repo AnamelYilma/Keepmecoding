@@ -76,7 +76,8 @@ export async function updateSupabaseSession(request: NextRequest) {
     pathname.startsWith('/studio') ||
     pathname.startsWith('/prompt') ||
     pathname.startsWith('/history') ||
-    pathname.startsWith('/settings');
+    pathname.startsWith('/settings') ||
+    pathname.startsWith('/admin');
 
   if (!user && isProtectedPage && !(authLookupFailed && hasAuthCookie)) {
     const nextPath = `${pathname}${request.nextUrl.search}`;

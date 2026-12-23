@@ -37,7 +37,7 @@ export async function GET(
     }
 
     if (!preview.ok) {
-      const status = preview.status === 410 ? 410 : 404;
+      const status = [401, 403, 410].includes(preview.status) ? preview.status : 404;
       return NextResponse.json(
         { error: typeof preview.error === 'string' ? preview.error : 'Invalid or unknown invitation link.' },
         { status }

@@ -222,13 +222,21 @@ Then follow [Supabase setup](#supabase-setup) and [AI judge](#ai-judge).
    - `challenge_invites`, `challenge_access`, and member removal and revoke support
    - `agent_api_keys` and the `agent_*` security definer functions
    - `practice_history` for account-synced history
+   - `judge_usage` (daily AI check allowance) and `challenge_reports` (reports for the admin page)
    - RLS policies, grants, and helper functions for each table
 
 3. In Supabase Auth URL Configuration:
    - Site URL: `http://localhost:3002` for development, or your production origin.
    - Redirect URLs include `http://localhost:3002/auth/callback` and your production `/auth/callback` URL.
-4. Optional: copy the email templates in `supabase/templates/` into Supabase Auth email templates. Update the logo and domain URLs in them if you deploy to a different domain.
+4. Copy the email templates in `supabase/templates/` into Supabase Auth email templates. Their links work on any device; the Supabase default links only work in the browser that asked for the email. Update the logo and domain URLs in them if you deploy to a different domain.
 5. Put the project URL, publishable key, service role key, and site URL into `.env.local`.
+6. Optional: make yourself the site admin, who reviews reports at `/admin/reports`. Run this in the SQL Editor with your own email:
+
+   ```sql
+   update auth.users
+   set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb) || '{"role":"admin"}'::jsonb
+   where email = 'you@example.com';
+   ```
 
 ## AI judge
 
@@ -242,7 +250,8 @@ Request handling:
 
 - Requires a signed-in user when Supabase is configured.
 - Loads the authoritative challenge and reference solution from the database when `challengeId` is present. The client cannot spoof the reference.
-- Rejects oversized payloads: more than 20 files or more than 200,000 total characters.
+- Rejects oversized payloads: more than 20 files, more than 200,000 characters of task and code, or a full AI prompt over 300,000 characters.
+- Allows 15 submissions a minute and 20 free AI checks a day for each user. Users who add their own Gemini key have no daily limit here. A free check is given back when Google fails.
 - Calls Gemini with a 25-second timeout per attempt, then tries the fallback models.
 - When no usable `AI_API_KEY` is configured, uses the deterministic local evaluator for pasted and built-in challenges. Library grading returns `503` instead of grading without the live judge.
 - Records a passing library attempt in `challenge_attempts` and unlocks the author explanation, reference solution, and sources.
@@ -463,6 +472,7 @@ Frontend rules live in `AGENTS.md` and `PRODUCT.md`. In short: dark zinc surface
 - Do not commit real keys, tokens, or passwords. Only `.env.example` with dummy values belongs in git.
 - `SUPABASE_SERVICE_ROLE_KEY` is server-only. Never expose it in client code or `NEXT_PUBLIC_` variables.
 - The judge route loads challenge data and reference solutions from the database instead of trusting client-supplied answers.
+- A user's own Gemini key stays in their browser (`src/lib/storage/ai-key.ts`). It lasts until the tab closes, or in `localStorage` as plain text if they choose to remember it, and is removed on sign-out. It is sent in the `x-user-ai-key` header to `/api/judge` and `/api/ai-key`, passed to Google for that request, and never stored, logged, or used for anyone else.
 - Submitted code is sent to the Keep Me Coding server judge. Depending on configuration, the judge may send it to Google Gemini for evaluation.
 - Challenge authors cannot read solver code from activity records. They can see who started and completed their challenge.
 - Private challenges are visible only to the creator and invited users. Public challenge reference solutions unlock after a passing submission.

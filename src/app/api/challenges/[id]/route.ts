@@ -8,7 +8,7 @@ import { patchChallengeSchema, uuidSchema } from '@/lib/challenges/schemas';
 import { validateRawChallenge } from '@/lib/parser/challenge-validator';
 
 const solverColumns =
-  'id,owner_id,owner_name,title,summary,topic,language,track,level,challenge_type,visibility,challenge,reason,learning_goal,created_at,updated_at';
+  'id,owner_id,owner_name,title,summary,topic,language,track,level,challenge_type,visibility,challenge,reason,learning_goal,created_at,updated_at,hidden_at';
 const publicMetadataColumns =
   'id,owner_id,owner_name,title,summary,topic,language,track,level,challenge_type,visibility,reason,learning_goal,created_at,updated_at';
 
@@ -55,7 +55,7 @@ export async function GET(
       const admin = createSupabaseAdminClient();
       const { data: invite } = await admin
         .from('challenge_invites')
-        .select('id,expires_at,max_uses,uses_count,is_revoked')
+        .select('id,expires_at,max_uses,uses_count,is_revoked,recipient_email')
         .eq('challenge_id', id)
         .eq('token', inviteToken)
         .eq('is_revoked', false)
@@ -63,7 +63,10 @@ export async function GET(
 
       const notExpired = !invite?.expires_at || new Date(invite.expires_at).getTime() > Date.now();
       const hasRemainingUses = invite?.max_uses === null || invite?.max_uses === undefined || invite.uses_count < invite.max_uses;
-      validInviteToken = Boolean(invite && notExpired && hasRemainingUses);
+      // An invite addressed to one email previews the challenge only for that account, the same rule as accepting it.
+      const recipient = invite?.recipient_email?.trim().toLowerCase();
+      const isForThisUser = !recipient || recipient === user.email?.toLowerCase();
+      validInviteToken = Boolean(invite && notExpired && hasRemainingUses && isForThisUser);
 
       if (!data && validInviteToken) {
         const adminRes = await admin

@@ -461,6 +461,13 @@ export async function POST(request: NextRequest) {
       .select('id')
       .single();
 
+    // The database enforces the same limit across all server instances and direct writes.
+    if (saveError?.message?.includes('Hourly challenge limit reached')) {
+      return NextResponse.json(
+        { error: 'Hourly limit reached: you can save up to 20 challenges per hour. Try again later.' },
+        { status: 429 }
+      );
+    }
     if (saveError || !saved) {
       const { body, status } = apiErrorPayload(saveError, 'Could not store this challenge. Please retry.');
       return NextResponse.json(body, { status });
