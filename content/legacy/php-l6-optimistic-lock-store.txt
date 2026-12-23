@@ -1,0 +1,213 @@
+---METADATA---
+track: 2
+level: 6
+type: Build Feature
+topic: State & Async Race Conditions
+title: Optimistic Locking Store with Conflict Resolution
+editableLanguage: php
+editableFiles: src/versioned_store.php, src/mutation_coordinator.php
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Build a multi-file optimistic concurrency store where updates check document version tags and automatic rollback is triggered when concurrent mutations conflict.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Last write wins, silently overwriting concurrent updates and losing data.
+- Expected: Verifies expectedVersion === current->version before applying updates and increments version; rejects and triggers callback on conflict.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: Optimistic Concurrency Control (OCC) and version vectors (Search: "optimistic concurrency control version field")
+- Syntax: PHP classes, array merges, and callback execution (Search: "php optimistic locking coordinator")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Always increment version by 1 on every successful mutation.
+- Tip: In mutation_coordinator.php, if update encounters conflict, invoke onConflict callback with the latest document.
+
+WHERE TO WORK:
+- Edit: src/versioned_store.php (Target methods: get, updateWithVersion, insert)
+- Edit: src/mutation_coordinator.php (Target function: executeOptimisticMutation)
+- Reference: src/models.php (VersionedDoc and MutationFailureReason)
+
+HOW TO APPROACH THIS:
+1. In src/versioned_store.php, check if the existing document's version matches expectedVersion.
+2. If matched, apply new data, bump version, and persist.
+3. If mismatched, return ['success' => false, 'reason' => 'conflict', 'currentVersion' => existing->version].
+4. If missing, return ['success' => false, 'reason' => 'not_found'].
+5. In src/mutation_coordinator.php, execute the update and invoke onConflict callback when conflict occurs.
+
+EDGE CASES TO WATCH:
+- Document not found: returns ['success' => false, 'reason' => 'not_found'].
+- Version mismatch: returns ['success' => false, 'reason' => 'conflict', 'currentVersion' => currentVersion].
+
+---FILE: src/models.php (readonly)---
+<?php
+
+declare(strict_types=1);
+
+final class VersionedDoc
+{
+    /**
+     * @param array<string, mixed> $data
+     */
+    public function __construct(
+        public string $id,
+        public int $version,
+        public array $data
+    ) {}
+}
+
+final class MutationFailureReason
+{
+    public const CONFLICT = 'conflict';
+    public const NOT_FOUND = 'not_found';
+}
+
+---FILE: src/versioned_store.php---
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/models.php';
+
+class VersionedStore
+{
+    /** @var array<string, VersionedDoc> */
+    private array $docs = [];
+
+    public function insert(VersionedDoc $doc): void
+    {
+        $this->docs[$doc->id] = new VersionedDoc($doc->id, $doc->version, $doc->data);
+    }
+
+    public function get(string $id): ?VersionedDoc
+    {
+        if (!isset($this->docs[$id])) {
+            return null;
+        }
+        $doc = $this->docs[$id];
+        return new VersionedDoc($doc->id, $doc->version, $doc->data);
+    }
+
+    /**
+     * @param array<string, mixed> $newData
+     * @return array{success: bool, doc?: VersionedDoc, reason?: string, currentVersion?: int}
+     */
+    public function updateWithVersion(string $id, int $expectedVersion, array $newData): array
+    {
+        // TODO: Verify expectedVersion matches current version, increment version, and save
+        return ['success' => false, 'reason' => MutationFailureReason::NOT_FOUND];
+    }
+}
+
+---FILE: src/mutation_coordinator.php---
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/models.php';
+require_once __DIR__ . '/versioned_store.php';
+
+/**
+ * @param array<string, mixed> $newData
+ * @param ?callable(VersionedDoc): void $onConflict
+ * @return array{success: bool, doc?: VersionedDoc, reason?: string, currentVersion?: int}
+ */
+function executeOptimisticMutation(
+    VersionedStore $store,
+    string $id,
+    int $expectedVersion,
+    array $newData,
+    ?callable $onConflict = null
+): array {
+    // TODO: Execute update, call onConflict callback if conflict occurs, return outcome
+    return $store->updateWithVersion($id, $expectedVersion, $newData);
+}
+
+---TESTS---
+Input: $s = new VersionedStore(); $s->insert(new VersionedDoc("doc1", 1, ["name" => "A"])); $s->updateWithVersion("doc1", 1, ["name" => "B"])
+Expected: ['success' => true, 'doc' => new VersionedDoc("doc1", 2, ["name" => "B"])]
+Description: Matching version successfully updates document and increments version to 2
+
+Input: $s = new VersionedStore(); $s->insert(new VersionedDoc("doc1", 2, ["name" => "A"])); $s->updateWithVersion("doc1", 1, ["name" => "C"])
+Expected: ['success' => false, 'reason' => 'conflict', 'currentVersion' => 2]
+Description: Stale version 1 on version 2 document is rejected with conflict reason
+
+Input: $s = new VersionedStore(); $s->updateWithVersion("missing", 1, ["name" => "X"])
+Expected: ['success' => false, 'reason' => 'not_found']
+Description: Non-existent document ID returns not_found
+
+---REFERENCE---
+<?php
+
+declare(strict_types=1);
+
+// src/versioned_store.php
+require_once __DIR__ . '/models.php';
+
+class VersionedStore
+{
+    /** @var array<string, VersionedDoc> */
+    private array $docs = [];
+
+    public function insert(VersionedDoc $doc): void
+    {
+        $this->docs[$doc->id] = new VersionedDoc($doc->id, $doc->version, $doc->data);
+    }
+
+    public function get(string $id): ?VersionedDoc
+    {
+        if (!isset($this->docs[$id])) {
+            return null;
+        }
+        $doc = $this->docs[$id];
+        return new VersionedDoc($doc->id, $doc->version, $doc->data);
+    }
+
+    public function updateWithVersion(string $id, int $expectedVersion, array $newData): array
+    {
+        $existing = $this->get($id);
+        if ($existing === null) {
+            return ['success' => false, 'reason' => MutationFailureReason::NOT_FOUND];
+        }
+
+        if ($existing->version !== $expectedVersion) {
+            return [
+                'success' => false,
+                'reason' => MutationFailureReason::CONFLICT,
+                'currentVersion' => $existing->version,
+            ];
+        }
+
+        $updated = new VersionedDoc(
+            $id,
+            $existing->version + 1,
+            array_merge($existing->data, $newData)
+        );
+
+        $this->docs[$id] = $updated;
+        return ['success' => true, 'doc' => $updated];
+    }
+}
+
+// src/mutation_coordinator.php
+function executeOptimisticMutation(
+    VersionedStore $store,
+    string $id,
+    int $expectedVersion,
+    array $newData,
+    ?callable $onConflict = null
+): array {
+    $result = $store->updateWithVersion($id, $expectedVersion, $newData);
+
+    if ($result['success'] === false && $result['reason'] === MutationFailureReason::CONFLICT && $onConflict !== null) {
+        $latest = $store->get($id);
+        if ($latest !== null) {
+            $onConflict($latest);
+        }
+    }
+
+    return $result;
+}
