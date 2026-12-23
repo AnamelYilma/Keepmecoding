@@ -1,0 +1,246 @@
+---METADATA---
+track: 5
+level: 10
+type: Security Hardening
+topic: Distributed Systems & Workers
+title: Idempotent Webhook Dispatcher with Lease Locks and Deduplication
+editableLanguage: php
+editableFiles: src/idempotency_registry.php, src/event_pipeline.php
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Build a distributed webhook delivery engine across idempotency_registry.php and event_pipeline.php that prevents duplicate executions, handles concurrency leases, and records delivery statuses.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Incoming webhook retries execute handlers multiple times, creating duplicate database writes or double billing.
+- Expected: Deduplicates events by eventId, uses lease locks with expiration to guard in-flight processing, and returns cached results on duplicate delivery.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: Idempotency keys, distributed leasing, and replay attacks (Search: "stripe webhook idempotency key pattern")
+- Syntax: Multi-file architecture and PHP lease management (Search: "php idempotency lock lease pattern")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: If a lock lease is expired (nowMs >= lease->expiresAtMs), consider the lease abandoned and allow re-acquisition.
+- Tip: When execution fails, release the lock so subsequent retries can proceed immediately.
+
+WHERE TO WORK:
+- Edit: src/idempotency_registry.php (Target methods: acquireLease, markCompleted, releaseLease, getRecord)
+- Edit: src/event_pipeline.php (Target function: processWebhookEvent)
+- Reference: src/types.php (WebhookEvent, EventStatus, DispatchStatus, LeaseRecord)
+
+HOW TO APPROACH THIS:
+1. In src/idempotency_registry.php, check if the event is already marked COMPLETED. If so, return false in acquireLease.
+2. Check if a current active lease exists (PROCESSING and nowMs < expiresAtMs). If active, return false.
+3. If unleased or expired, acquire lease with nowMs + leaseDurationMs.
+4. In src/event_pipeline.php, if record is COMPLETED, return cached response with status DUPLICATE.
+5. If acquireLease fails, return status LOCKED.
+6. On handler success, mark COMPLETED with response. On error, release lease and rethrow.
+
+EDGE CASES TO WATCH:
+- Expired in-flight lease: allows recovery and re-processing.
+- Concurrent duplicate: immediate rejection with status LOCKED without invoking the handler twice.
+
+---FILE: src/types.php (readonly)---
+<?php
+
+declare(strict_types=1);
+
+final class EventStatus
+{
+    public const PENDING = 'PENDING';
+    public const PROCESSING = 'PROCESSING';
+    public const COMPLETED = 'COMPLETED';
+    public const FAILED = 'FAILED';
+}
+
+final class DispatchStatus
+{
+    public const PROCESSED = 'PROCESSED';
+    public const DUPLICATE = 'DUPLICATE';
+    public const LOCKED = 'LOCKED';
+}
+
+final readonly class WebhookEvent
+{
+    /**
+     * @param array<string, mixed> $payload
+     */
+    public function __construct(
+        public string $id,
+        public string $eventType,
+        public array $payload
+    ) {}
+}
+
+final class LeaseRecord
+{
+    public function __construct(
+        public string $status,
+        public int $expiresAtMs,
+        public mixed $result = null
+    ) {}
+}
+
+---FILE: src/idempotency_registry.php---
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/types.php';
+
+class IdempotencyRegistry
+{
+    /** @var array<string, LeaseRecord> */
+    private array $records = [];
+
+    public function acquireLease(string $eventId, int $leaseDurationMs, int $nowMs): bool
+    {
+        // TODO: Return true if lease acquired; false if already processing or completed
+        return false;
+    }
+
+    public function markCompleted(string $eventId, mixed $result): void
+    {
+        // TODO: Set status to COMPLETED and store result
+    }
+
+    public function releaseLease(string $eventId): void
+    {
+        // TODO: Delete or reset lease on failure
+    }
+
+    public function getRecord(string $eventId): ?LeaseRecord
+    {
+        return $this->records[$eventId] ?? null;
+    }
+}
+
+---FILE: src/event_pipeline.php---
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/types.php';
+require_once __DIR__ . '/idempotency_registry.php';
+
+/**
+ * @param callable(WebhookEvent): mixed $handler
+ * @return array{status: string, eventId: string, response?: mixed}
+ */
+function processWebhookEvent(
+    IdempotencyRegistry $registry,
+    WebhookEvent $event,
+    int $nowMs,
+    callable $handler
+): array {
+    // TODO: 1. Check existing record for completion
+    // 2. Try acquire lease
+    // 3. Execute handler, mark completed, or release on error
+    return ['status' => DispatchStatus::LOCKED, 'eventId' => $event->id];
+}
+
+---TESTS---
+Input: $reg = new IdempotencyRegistry(); processWebhookEvent($reg, new WebhookEvent("evt_1", "payment", []), 1000, fn($e) => ["paid" => true])
+Expected: ['status' => 'PROCESSED', 'eventId' => 'evt_1', 'response' => ['paid' => true]]
+Description: First event delivery executes handler and records completion
+
+Input: $reg = new IdempotencyRegistry(); processWebhookEvent($reg, new WebhookEvent("evt_1", "payment", []), 1000, fn($e) => ["paid" => true]); processWebhookEvent($reg, new WebhookEvent("evt_1", "payment", []), 1100, fn($e) => ["paid" => false])
+Expected: ['status' => 'DUPLICATE', 'eventId' => 'evt_1', 'response' => ['paid' => true]]
+Description: Duplicate event returns cached response without re-executing handler
+
+Input: $reg = new IdempotencyRegistry(); $reg->acquireLease("evt_2", 5000, 1000); processWebhookEvent($reg, new WebhookEvent("evt_2", "payment", []), 2000, fn($e) => [])
+Expected: ['status' => 'LOCKED', 'eventId' => 'evt_2']
+Description: Concurrent request during active lease returns LOCKED status
+
+---REFERENCE---
+<?php
+
+declare(strict_types=1);
+
+// src/idempotency_registry.php
+require_once __DIR__ . '/types.php';
+
+class IdempotencyRegistry
+{
+    /** @var array<string, LeaseRecord> */
+    private array $records = [];
+
+    public function acquireLease(string $eventId, int $leaseDurationMs, int $nowMs): bool
+    {
+        $existing = $this->records[$eventId] ?? null;
+
+        if ($existing !== null) {
+            if ($existing->status === EventStatus::COMPLETED) {
+                return false;
+            }
+            if ($existing->status === EventStatus::PROCESSING && $nowMs < $existing->expiresAtMs) {
+                return false;
+            }
+        }
+
+        $this->records[$eventId] = new LeaseRecord(
+            status: EventStatus::PROCESSING,
+            expiresAtMs: $nowMs + $leaseDurationMs
+        );
+        return true;
+    }
+
+    public function markCompleted(string $eventId, mixed $result): void
+    {
+        $this->records[$eventId] = new LeaseRecord(
+            status: EventStatus::COMPLETED,
+            expiresAtMs: PHP_INT_MAX,
+            result: $result
+        );
+    }
+
+    public function releaseLease(string $eventId): void
+    {
+        if (isset($this->records[$eventId]) && $this->records[$eventId]->status !== EventStatus::COMPLETED) {
+            unset($this->records[$eventId]);
+        }
+    }
+
+    public function getRecord(string $eventId): ?LeaseRecord
+    {
+        return $this->records[$eventId] ?? null;
+    }
+}
+
+// src/event_pipeline.php
+function processWebhookEvent(
+    IdempotencyRegistry $registry,
+    WebhookEvent $event,
+    int $nowMs,
+    callable $handler
+): array {
+    $existing = $registry->getRecord($event->id);
+    if ($existing !== null && $existing->status === EventStatus::COMPLETED) {
+        return [
+            'status' => DispatchStatus::DUPLICATE,
+            'eventId' => $event->id,
+            'response' => $existing->result,
+        ];
+    }
+
+    $acquired = $registry->acquireLease($event->id, 5000, $nowMs);
+    if (!$acquired) {
+        return ['status' => DispatchStatus::LOCKED, 'eventId' => $event->id];
+    }
+
+    try {
+        $res = $handler($event);
+        $registry->markCompleted($event->id, $res);
+        return [
+            'status' => DispatchStatus::PROCESSED,
+            'eventId' => $event->id,
+            'response' => $res,
+        ];
+    } catch (\Throwable $err) {
+        $registry->releaseLease($event->id);
+        throw $err;
+    }
+}
