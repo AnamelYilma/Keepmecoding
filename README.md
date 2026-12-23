@@ -7,7 +7,7 @@
 <p align="center">
   Daily hands-on coding practice for developers who want to keep their coding intuition sharp.
   <br />
-  <a href="https://keepmecoding.ethiodeploy.app">Website</a>
+  <a href="https://keepmecoding.ethiodeploy.xy">Website</a>
   ·
   <a href="#quick-start">Quick start</a>
   ·
