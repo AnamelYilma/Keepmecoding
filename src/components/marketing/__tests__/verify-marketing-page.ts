@@ -49,7 +49,12 @@ for (const file of requiredFiles) {
 const read = (file: string) => fs.readFileSync(path.join(marketingDir, file), 'utf8');
 
 const heroContent = read('ThinkHero.tsx');
-assert(heroContent.includes('<textPath') && !heroContent.includes('img.decode()'), 'Hero code renders before image decoding and animation');
+assert(!heroContent.includes('<textPath') && heroContent.includes('<canvas'), 'Hero uses one code layer without oversized placeholder text');
+assert(
+  /document\.fonts\.ready\.then\([\s\S]*?fit\(\);\s*canvas\.dataset\.ready[\s\S]*?eye\.observe\(canvas\)/.test(heroContent) &&
+    !heroContent.includes('img.decode()'),
+  'Hero draws the first frame with loaded fonts before revealing and animating it, independent of image decoding',
+);
 assert(read('HowItWorks.tsx').includes('There is no AI autocomplete, on purpose.'), 'Landing says that people write the code by hand');
 assert(heroContent.includes('/images/thinker.webp') && heroContent.includes('alt="Marble statue'), 'Hero shows the thinker with alt text');
 for (const file of ['ThinkHero.tsx', 'BlackHole.tsx', 'JudgeDemo.tsx', 'LanguagePile.tsx']) {

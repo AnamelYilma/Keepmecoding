@@ -139,12 +139,13 @@ function startThoughts(canvas: HTMLCanvasElement, img: HTMLImageElement, pitch: 
     layout();
     draw(performance.now());
   };
-  // CSS sizes the statue before its pixels arrive. Paint the first frame immediately.
-  fit();
-  canvas.dataset.ready = 'true';
-  eye.observe(canvas);
-  addEventListener('resize', fit);
-  void document.fonts.ready.then(fit);
+  void document.fonts.ready.then(() => {
+    if (stopped) return;
+    fit();
+    canvas.dataset.ready = 'true';
+    eye.observe(canvas);
+    addEventListener('resize', fit);
+  });
   return () => {
     stopped = true;
     cancelAnimationFrame(raf);
@@ -167,16 +168,6 @@ export default function ThinkHero() {
     <section className={styles.think}>
       <h1 className={styles.giant}>Think</h1>
       <canvas ref={canvasRef} className={styles.thought} aria-hidden="true" />
-      <svg className={styles.stillCode} viewBox="0 0 1000 250" preserveAspectRatio="none" aria-hidden="true">
-        <defs>
-          <path id="thought-path" d="M-10 145 Q300 45 590 125 T970 100" />
-        </defs>
-        {Array.from({ length: LANES }, (_, i) => (
-          <text key={i} dy={(i - 4) * 21}>
-            <textPath href="#thought-path">{TEXT.slice(i * 41, i * 41 + 100)}</textPath>
-          </text>
-        ))}
-      </svg>
       <Image
         ref={imgRef}
         className={styles.thinker}
