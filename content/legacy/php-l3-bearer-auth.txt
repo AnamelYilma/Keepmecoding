@@ -1,0 +1,118 @@
+---METADATA---
+track: 1
+level: 3
+type: Build Feature
+topic: Auth, JWT & Sessions
+title: HTTP Authorization Bearer Token Parser
+editableLanguage: php
+editableFiles: src/solution.php
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Extract and validate the raw token from an HTTP Authorization header string, verifying the Bearer scheme and returning a typed associative array.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Returns null or unparsed headers without validating the Bearer scheme.
+- Expected: Returns ['valid' => true, 'token' => string] when header starts with "Bearer " and has a non-empty token; otherwise returns ['valid' => false, 'error' => string].
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: HTTP Bearer Authentication scheme RFC 6750 (Search: "http authorization header bearer format rfc 6750")
+- Syntax: PHP string functions stripos and substr (Search: "php parse bearer token header")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Match the scheme case-insensitively or check standard "Bearer " prefix.
+- Tip: Whitespace around the token must be trimmed. If no token remains after trimming, return missing_token error.
+
+WHERE TO WORK:
+- Edit: src/solution.php (Target function: parseBearerToken)
+- Reference: src/types.php (AuthHeaderError constants and result shape)
+
+HOW TO APPROACH THIS:
+1. Check if the header is null or empty after trimming. Return ['valid' => false, 'error' => 'missing_header'].
+2. Check if the header starts with "bearer " (case-insensitive). If not, return ['valid' => false, 'error' => 'invalid_scheme'].
+3. Extract the token substring (offset 7) and trim it. If empty, return ['valid' => false, 'error' => 'missing_token'].
+4. Return ['valid' => true, 'token' => $token].
+
+EDGE CASES TO WATCH:
+- Empty or null header: "" or null -> missing_header
+- Missing scheme: "token123" -> invalid_scheme
+- Bearer with only spaces: "Bearer    " -> missing_token
+
+---FILE: src/types.php (readonly)---
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Expected AuthHeaderResult associative array shape:
+ * When valid:   ['valid' => true, 'token' => string]
+ * When invalid: ['valid' => false, 'error' => 'missing_header' | 'invalid_scheme' | 'missing_token']
+ */
+final class AuthHeaderError
+{
+    public const MISSING_HEADER = 'missing_header';
+    public const INVALID_SCHEME = 'invalid_scheme';
+    public const MISSING_TOKEN = 'missing_token';
+}
+
+---FILE: src/solution.php---
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/types.php';
+
+/**
+ * @return array{valid: bool, token?: string, error?: string}
+ */
+function parseBearerToken(?string $headerValue): array
+{
+    // TODO: Parse and validate Bearer scheme
+    return ['valid' => false, 'error' => AuthHeaderError::MISSING_HEADER];
+}
+
+---TESTS---
+Input: parseBearerToken("Bearer eyJhbGciOiJIUzI1NiJ9")
+Expected: ['valid' => true, 'token' => 'eyJhbGciOiJIUzI1NiJ9']
+Description: Valid Bearer header returns parsed token
+
+Input: parseBearerToken("Basic dXNlcjpwYXNz")
+Expected: ['valid' => false, 'error' => 'invalid_scheme']
+Description: Non-Bearer scheme returns invalid_scheme error
+
+Input: parseBearerToken("Bearer    ")
+Expected: ['valid' => false, 'error' => 'missing_token']
+Description: Bearer header with empty token returns missing_token error
+
+---REFERENCE---
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/types.php';
+
+function parseBearerToken(?string $headerValue): array
+{
+    if ($headerValue === null) {
+        return ['valid' => false, 'error' => AuthHeaderError::MISSING_HEADER];
+    }
+
+    $trimmed = trim($headerValue);
+    if ($trimmed === '') {
+        return ['valid' => false, 'error' => AuthHeaderError::MISSING_HEADER];
+    }
+
+    if (stripos($trimmed, 'bearer ') !== 0) {
+        return ['valid' => false, 'error' => AuthHeaderError::INVALID_SCHEME];
+    }
+
+    $token = trim(substr($trimmed, 7));
+    if ($token === '') {
+        return ['valid' => false, 'error' => AuthHeaderError::MISSING_TOKEN];
+    }
+
+    return ['valid' => true, 'token' => $token];
+}
