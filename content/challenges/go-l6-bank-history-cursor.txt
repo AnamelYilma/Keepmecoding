@@ -9,97 +9,67 @@ editableLanguage: go
 editableFiles: cursor.go
 
 ---TASK---
-ACTION:
-FIX BUG
+GOAL:
+- Fix compare, decodeCursor and ListPage in cursor.go.
+- Scrolling to the end must show every payment exactly once, newest first.
 
-REAL-LIFE STORY:
-- A bank app shows the account history, newest payment first. The server sends a few rows at a time. The app asks for more when the user scrolls down.
-- Users report missing payments. A salary and two card payments booked in the same second show only one of them. People think money is gone and call the bank.
-- Some users also open an old or cut-off link and see "No payments". The server said nothing was wrong.
-- cursor = a bookmark string. It means "continue after this row". The server puts it in Next, and the app sends it back as after.
-- opaque = the app never reads or builds the cursor. It only passes it back.
-- tie = two rows with the same CreatedAt. Then the time cannot decide which row comes first.
+THE PROBLEM:
+- A bank app loads the account history a few payments at a time.
+- Users report missing payments, and a damaged link shows an empty list.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Fix cursor.go: compare, decodeCursor and ListPage. encodeCursor already works.
-- The question ListPage answers: which rows come after this bookmark, and is there anything left after this page?
+EXAMPLE:
+- Input: rows is history(), limit is 2. walkAll follows Next to the end. t5 is newest, t1 is oldest, and t2, t3, t4 share one second.
+- Now: t5, t2, t1
+- Expected: t5, t2, t3, t4, t1
+- Why: a page ended between payments from the same second, and the rest were skipped.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: when rows share a second and a page ends in the middle of them, the rest of them are skipped.
-- Current: a broken cursor gives an empty page and no error. The last page still has a Next cursor, so the app asks for an empty page.
-- Expected: following Next from the first page to the end gives every row exactly once, in one fixed order.
-- Expected: a broken cursor gives ErrBadCursor. Next is "" exactly when no rows are left.
+RULES:
+- Payments with the same CreatedAt are ordered by ID, smallest first, so the order never changes.
+- The next page starts with the first row that sorts after the bookmark.
+- This still works if the bookmark's own row was deleted, for example a cancelled payment.
+- Next is "" exactly when no rows are left, even if the page is full. Otherwise the app asks for an empty page.
+- A cursor that is not valid base64 or valid JSON gives ErrBadCursor.
+- A cursor with no ID or no time also gives ErrBadCursor. A broken link must never look like "no payments".
+- A limit below 1 or above 100 gives ErrBadLimit, as it does now.
+- No rows gives an empty Items list, not null, and Next "".
+- Do not reorder or change the caller's rows.
 
-LEARN FIRST:
-- base64.RawURLEncoding = a base64 style that is safe inside a web link. It uses "-" and "_" instead of "+" and "/", and drops the "=" padding.
-- DecodeString returns two values: the bytes and an error. Text from a user can be broken, so the error must be checked, never thrown away with "_".
+NEW IDEA:
+- Old way: sort a list by one value only, like a score.
+- Its problem: two items with the same value have no fixed order between them.
+- The idea: add a second value that decides only when the first one is equal.
+- How it works: cmp.Or returns the first result that is not zero.
     package main
 
     import (
-        "encoding/base64"
+        "cmp"
         "fmt"
+        "slices"
     )
 
-    func main() {
-        note := []byte("go>?")
-        fmt.Println(base64.StdEncoding.EncodeToString(note))
-        safe := base64.RawURLEncoding.EncodeToString(note)
-        fmt.Println(safe)
-
-        back, err := base64.RawURLEncoding.DecodeString(safe)
-        fmt.Println(string(back), err)
-
-        _, err = base64.RawURLEncoding.DecodeString("no way!")
-        fmt.Println(err != nil)
+    type Player struct {
+        Name  string
+        Score int
     }
-    // prints: Z28+Pw==
-    // prints: Z28-Pw
-    // prints: go>? <nil>
-    // prints: true
 
-BUSINESS LOGIC:
-- Rows are sorted newest first. Rows with the same CreatedAt are sorted by ID, smallest first. A fixed order is the only way a bookmark can point at one exact place.
-- The next page starts at the first row that sorts after the bookmark. With ties, the time alone cannot find that place. Three payments at 08:00:20 would look like one.
-- The bookmark is compared by its values, not found by its ID. A payment can be cancelled and removed between two scrolls, and paging must still continue.
-- A cursor must be valid base64 and valid JSON, with both an ID and a time. Anything else gives ErrBadCursor.
-- A broken cursor must never become an empty list. An empty list tells the user "you have no payments", which is a lie.
-- Next must be "" when this page holds the last row. A Next that leads to an empty page makes the app show a spinner and then nothing.
-- limit must be 1 to MaxLimit (100). The starter already checks this, keep it.
+    func main() {
+        players := []Player{{"Sam", 5}, {"Lia", 9}, {"Ana", 5}}
+        slices.SortFunc(players, func(a, b Player) int {
+            return cmp.Or(cmp.Compare(b.Score, a.Score), cmp.Compare(a.Name, b.Name))
+        })
+        fmt.Println(players) // prints: [{Lia 9} {Ana 5} {Sam 5}]
+    }
 
-TARGET BOUNDARY:
-- Edit: cursor.go, the functions compare, decodeCursor and ListPage.
-- Reference: history.go has Txn, Page, the errors, MaxLimit and the test helpers like history, walkAll and rawCursor. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- Walking every page gives each row exactly once. No row is skipped and no row is shown twice.
-- The same request always gives the same page. Sorting never depends on luck.
-- ListPage never changes the caller's slice. It sorts its own copy.
-- A bad cursor is always an error value. It is never a panic (a Go crash that stops the request) and never a quiet empty page.
-
-HOW TO APPROACH THIS:
-1. Run walkAll(history(), 2) on paper. Write the sorted rows, cut pages of 2, and see where the bookmark lands.
-2. Ask what compare must return for two rows with the same time. Then check every place that uses compare.
-3. Read decodeCursor and count the errors that are thrown away. Then ask: which zero values mean "this bookmark is empty"?
-4. Look at the line that sets Next. Ask: what does Next promise the app, and what does this line really check?
-
-EDGE CASES & CONSTRAINTS:
-- 5 rows, limit 2, no cursor -> t5, t2, and a Next cursor.
-- t2, t3 and t4 share 08:00:20, limit 2 -> walking all pages gives t5, t2, t3, t4, t1. This is the main trap.
-- limit 5 on 5 rows -> all rows, Next "". A page that ends on the last row has no next page.
-- Bookmark after t2, then t2 is deleted -> the next page is still t3, t4.
-- after = "%%%" or base64 of "hello" or of {"x":1} -> ErrBadCursor.
-- limit 0 or 101 -> ErrBadLimit. limit 100 works.
-- No rows at all -> Items is an empty list, Next "".
-
-FINISH CHECKLIST:
-- compare(a, b) returns a negative number when a comes first, using ID when the times are equal (tests 2, 6).
-- decodeCursor(s) returns ErrBadCursor for broken or empty bookmarks (test 4).
-- ListPage(rows, after, limit) returns the right page, and Next is "" only when no rows are left (tests 1 to 7).
+WORDS:
+- cursor = a bookmark string that means "continue after this row". The server sends it in Next, and the app sends it back as after.
+- tie = two rows with the same CreatedAt.
+- base64 = a way to write any data using only plain letters and digits.
+- JSON = a common text format for data.
 
 HINTS:
-- Hint 1: The skipped rows in test 2 are the clue. Look at what compare returns when two rows have the same time.
-- Hint 2: Equal times need a second rule that can never tie. For decodeCursor, ask what Unmarshal puts in a field that the JSON did not have.
-- Hint 3: Work in this order. First compare, because walkAll depends on it. Then decodeCursor: every error and every missing field. Last, the Next line: compare what it checks with what Next promises.
+- Hint 1: Follow t3 and t4. What does compare say about two rows with the same time?
+- Hint 2: For broken cursors, look for errors that are thrown away, and ask what a missing JSON field turns into.
+- Hint 3: Work in this order: fix the sort order, then reject bad cursors, then check what Next promises.
 
 ---FILE: history.go (readonly)---
 package main

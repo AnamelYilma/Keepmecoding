@@ -9,32 +9,34 @@ editableLanguage: typescript
 editableFiles: src/loader.ts
 
 ---TASK---
-ACTION:
-FIX BUG
+GOAL:
+- Fix createLoader and attachRestaurants in src/loader.ts.
+- A whole page of orders must cost one database query, and every order must show the right restaurant.
 
-REAL-LIFE STORY:
-- A food delivery app has a "My orders" page. Each order shows the name of the restaurant it came from.
-- The page sends one database query per order. A user with 40 orders causes 40 queries, and at lunch time the page becomes slow for everyone.
-- A teammate started a batch loader to fix this, but it has bugs. Names get swapped between orders.
-- Worse, when the database is down, every order says "Unknown restaurant" and nobody notices the outage.
-- query = one question sent to the database. Each one costs a trip over the network.
-- N+1 problem = one query for the list, then one extra query for each of the N items in it.
-- batch loader = a helper that collects many "load this one id" calls and answers them all with one query.
+THE PROBLEM:
+- A food delivery app lists your orders with restaurant names.
+- It asks the database once per order, so the page is slow. Shared batches also swap names.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Fix createLoader and attachRestaurants. The question: can one query answer every load on the page, and give each caller its own row?
-- tick = the current run of normal code, before JavaScript goes back to handle waiting promises.
+EXAMPLE:
+- Input: orders are for restaurantId r1, r2 and r3. loader is new.
+- Now: the names are right, but there are 3 queries.
+- Expected: the same names, with 1 query.
+- Why: all three ids can be asked for together.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: attachRestaurants makes one query per order. When several ids share a batch, names land on the wrong orders.
-- Current: repeated ids are sent many times. When the database fails, every order quietly shows "Unknown restaurant".
-- Expected: a whole page of orders costs one query, and each id is sent once.
-- Expected: each load gets the row with its own id, or null if there is none. A database error reaches every caller as an error.
+RULES:
+- attachRestaurants returns orderId and restaurantName for each order, in the same order.
+- All load calls made in the same tick share one query.
+- Each id is sent once per query, in the order first asked.
+- Each load gets the row with its own id. The database may return rows in another order.
+- An id with no row gives null, and the order shows "Unknown restaurant". Other names stay correct.
+- If the query fails, every waiting load fails with that same error. An outage must not look like a missing restaurant.
+- No orders means no query.
 
-LEARN FIRST:
-- Microtask = a small job JavaScript runs right after the current normal code ends.
-- Promise.resolve().then(fn) puts fn in that queue. Every call made before fn runs can still join the same batch.
-- An await pauses your function. Waiting microtasks run first, so a batch can be sent before your next line.
+NEW IDEA:
+- Old way: do each small job the moment it is asked for.
+- Its problem: ten calls in a row do ten separate jobs.
+- The idea: collect the calls, then do one job after the current code ends.
+- How it works: Promise.resolve().then(fn) runs fn later. An await in your own code can let it run before your next line.
     const waiting: string[] = [];
     function addToast(text: string): void {
       if (waiting.length === 0) {
@@ -57,47 +59,15 @@ LEARN FIRST:
     // prints: show: saved, synced
     // prints: show: late
 
-BUSINESS LOGIC:
-- All loads started in the same tick share one query. 40 orders on one page should cost 1 trip to the database, not 40.
-- Send each id only once, even if 10 orders come from the same restaurant. Repeated ids make the query bigger for nothing.
-- The database sends rows back sorted by name, not in the order you asked. Matching by position puts the wrong restaurant on an order, and users call support.
-- An id with no row gives null, and the page shows "Unknown restaurant". A restaurant can close and be deleted while old orders still point to it.
-- If the query fails, every waiting load must fail with that same error. "Unknown restaurant" during an outage hides the real problem.
-- No orders means zero queries.
-
-TARGET BOUNDARY:
-- Edit: src/loader.ts, createLoader (with its inner load and flush) and attachRestaurants.
-- Reference: src/types.ts has Restaurant, Order, OrderView and Loader. Do not change it.
-- Reference: src/repo.ts has FakeRestaurantRepo. It counts queries and records the ids of each one. makeRepo and ordersFor build test data. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- Every promise from load settles exactly once: with a row, with null, or with an error. A promise that never settles freezes the page.
-- A caller gets the row whose id equals the id it asked for. Never a neighbour's row.
-- The number of queries follows the number of ticks with loads, not the number of loads.
-
-HOW TO APPROACH THIS:
-1. Start with attachRestaurants. When the second load starts, has the first batch already been sent? Why?
-2. Then read flush. Look at the ids it sends. What if three orders share one restaurant?
-3. List what flush knows about each row and each waiter. Which field links them safely? Not the position.
-4. Last, follow the error path. Where does a failed query go today, and who should hear about it?
-
-EDGE CASES & CONSTRAINTS:
-- Orders for r1, r2, r3 -> 3 correct names, 1 query.
-- Orders for r1, r2, r1, r1 -> 1 query with ids ["r1", "r2"].
-- Order for "r404" next to an order for r2 -> "Unknown restaurant" and "Addis Grill".
-- No orders -> [], 0 queries.
-- load("r1") and load("r2") in the same tick -> each gets its own row, even though the database returns r2 first.
-- Query fails with Error("db down") -> every waiting load rejects with "db down".
-
-FINISH CHECKLIST:
-- createLoader(fetchMany, idOf) returns { load }. load(id) resolves to the row with that id or null, and rejects if the query fails (tests 3, 5, 6).
-- flush, inside createLoader, sends one query per batch with unique ids and settles every waiter (tests 2, 3, 5, 6).
-- attachRestaurants(orders, loader) returns { orderId, restaurantName } for each order, in order, from one batch (tests 1 to 4).
+WORDS:
+- query = one question sent to the database. Each one costs a trip over the network.
+- batch loader = a helper that collects many "load this id" calls and answers them with one query.
+- tick = the current run of normal code, before JavaScript handles waiting promises.
 
 HINTS:
-- Hint 1: Look at the await inside the for loop in attachRestaurants. Each await lets the batch flush before the next load joins.
-- Hint 2: Start every load before you await any of them. In flush, match rows to waiters by id, not by index. A Set can drop repeated ids.
-- Hint 3: The order in flush is: make the ids unique, fetch, build a lookup by id, then settle each waiter. On a failed fetch, each waiter needs the error.
+- Hint 1: In attachRestaurants, has the first query already left when the second load starts?
+- Hint 2: In the loader, a position in the list does not say which row belongs to which caller.
+- Hint 3: Work in this order: start all loads together, send each id once, match rows to callers, then handle a failed query.
 
 ---FILE: src/types.ts (readonly)---
 export interface Restaurant {

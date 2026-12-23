@@ -9,28 +9,35 @@ editableLanguage: go
 editableFiles: otp.go
 
 ---TASK---
-ACTION:
-FIX BUG
-
-REAL-LIFE STORY:
-- A bank app logs customers in with a 6-digit code sent by SMS. The server keeps a small record per phone number.
-- A security test found two holes. A script guessed codes for an hour and was never stopped. A code that already logged in worked a second time.
-- lock = for 15 minutes this phone gets no new code and no guess is checked.
-- cooldown = the 60 seconds a user must wait between two SMS codes.
-- wrong streak = how many wrong codes in a row this phone has sent since its last good login.
-
 GOAL:
-- Fix Send and Check in otp.go so wrong guesses are really counted, 5 in a row lock the phone, and a good code works only once.
+- Fix Send and Check in otp.go so wrong guesses are saved, 5 in a row lock the phone, and a good code works only once.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: Check answers "wrong" forever and never locks. A correct code can log in again and again.
-- Current: even after you fix the counting, asking for a new SMS wipes the wrong streak.
-- Expected: the 5th wrong code in a row returns ErrLocked and locks the phone for 15 minutes. A new SMS does not reset the streak.
-- Expected: a correct code returns nil once. After that, Check returns ErrNoCode until a new code is sent.
+THE PROBLEM:
+- A bank app logs users in with a 6-digit SMS code.
+- A thief can guess codes forever, and an already used code still logs in a second time.
 
-LEARN FIRST:
-- Map values are copies = "v := m[key]" gives you a copy of the struct. Changing v does not change the map until you write it back.
-- Map of pointers = map[string]*cup. Now v points at the same struct the map holds, so a change through v is seen in the map.
+EXAMPLE:
+- Input: Send sends "482913". Then Check gets 5 wrong codes followed by "482913".
+- Now: Check returns "wrong" 5 times and then "ok" for "482913".
+- Expected: Check returns "wrong" 4 times, then "locked" twice.
+- Why: the 5th wrong code locks the phone, so even the right code is refused.
+
+RULES:
+- Save every change to a phone's record: the wrong streak, the lock time, and a used-up code.
+- A correct code returns nil once, clears the code, and resets the wrong streak. Checking again returns ErrNoCode.
+- Checking a phone with no live code returns ErrNoCode.
+- Every wrong input counts, including an empty string.
+- The 5th wrong code in a row returns ErrLocked, drops the code, resets the streak to 0, and locks the phone for 15 minutes.
+- While locked, both Send and Check return ErrLocked. At exactly 15 minutes, the lock ends.
+- Sending a new code must keep the current wrong streak, so asking for a new SMS cannot give free guesses.
+- Keep the 60-second resend cooldown working: at 59 seconds return CooldownError with 1 second left; at 60 seconds allow resend.
+- Keep subtle.ConstantTimeCompare for checking codes so timing leaks nothing.
+
+NEW IDEA:
+- Old way: read a struct from a map and edit the local variable.
+- Its problem: Go maps return a copy of a struct value, so edits are lost when the function returns.
+- The idea: store pointers in the map, or write the changed struct back into the map.
+- How it works: with a pointer, changing a field updates the same record inside the map.
     package main
 
     import "fmt"
@@ -43,53 +50,21 @@ LEARN FIRST:
         c.coffees++
         fmt.Println(cards["ana"].coffees) // prints: 2
 
-        cards["ana"] = c
-        fmt.Println(cards["ana"].coffees) // prints: 3
-
         shared := map[string]*cup{"ben": {coffees: 1}}
         p := shared["ben"]
         p.coffees++
         fmt.Println(shared["ben"].coffees) // prints: 2
     }
 
-BUSINESS LOGIC:
-- Every wrong code adds 1 to the wrong streak, and the new number must be saved. A count that is never saved is no limit at all.
-- The 5th wrong code in a row returns ErrLocked and sets a lock that ends 15 minutes later. Five guesses out of 1,000,000 codes gives a thief almost no chance.
-- While locked, Send and Check both return ErrLocked. Exactly at the end time the lock is over.
-- A new SMS must keep the wrong streak. If resend wiped it, a script could guess 4 times, ask for a new code, and repeat forever.
-- When the lock starts, the streak goes back to 0 and the code is thrown away. After the lock the user starts clean with a new SMS.
-- A correct code resets the streak and is used up. An old SMS on a lost phone must not log anyone in again.
-- Any input that is not the code counts as wrong, even an empty string. Do not give guessers a free way to probe.
-- Codes are compared with subtle.ConstantTimeCompare. It takes the same time for a near miss and a far miss, so timing tells a guesser nothing. Keep it.
-
-WHERE TO WORK:
-- Edit: otp.go, methods Send and Check. You may change the map type if you prefer pointers.
-- Reference: support.go has the error values, CooldownError, a fake clock and test helpers. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Run test 3 in your head. After the first wrong guess, what is s.phones[phone].wrong? Why?
-2. Find every place where Check changes the record. Ask of each one: is this change ever stored?
-3. Pick one fix for the copy problem and use it in every branch, so you do not miss one.
-4. Then read Send as an attacker. Which line gives a guesser a fresh start for free?
-
-EDGE CASES TO WATCH:
-- Send, then Check with the right code -> nil. Check again -> ErrNoCode.
-- 5 wrong codes in a row -> wrong, wrong, wrong, wrong, locked. Then the right code -> locked.
-- 4 wrong codes, wait 60 seconds, Send a new code, 1 wrong code -> locked.
-- Lock started at time 0 -> Send at 14:59 is ErrLocked, Send at exactly 15:00 works.
-- Send twice 59 seconds apart -> CooldownError with 1 second left.
-- Check("") on a live code -> ErrWrongCode, and it counts.
-- Check on a phone that never got a code -> ErrNoCode.
-
-FINISH CHECKLIST:
-- Check(phone, input) saves every change: the streak, the lock, and the used-up code (tests 1, 3, 4, 5).
-- Send(phone, code) keeps the wrong streak when it stores a new code (test 4).
-- The cooldown already works. Keep it working (test 2).
+WORDS:
+- lock = block both new codes and code checks for 15 minutes.
+- cooldown = the 60 seconds a user must wait before asking for another SMS.
+- wrong streak = how many wrong codes in a row a phone has sent since its last good login.
 
 HINTS:
-- Hint 1: Check reads the record into st. Follow st to the end of each branch. Does it ever go back into s.phones?
-- Hint 2: There are two ways to fix it: write the struct back into the map, or store pointers in the map. Either way, every branch that changes the record must reach the map.
-- Hint 3: Fix Check first and run test 3. Then look at the line in Send that touches the streak, and ask whether a new SMS should change it.
+- Hint 1: In Check, follow the st variable to the end of each branch. Does any change reach s.phones?
+- Hint 2: Remember that reading a value from a map gives a copy. Either write it back in every branch or store pointers in the map.
+- Hint 3: Fix saving the record in Check first. Then read Send and find the line that resets the wrong streak on resend.
 
 ---FILE: support.go (readonly)---
 package main

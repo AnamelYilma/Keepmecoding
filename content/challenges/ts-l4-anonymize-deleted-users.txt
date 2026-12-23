@@ -9,80 +9,50 @@ editableLanguage: typescript
 editableFiles: src/anonymize.ts
 
 ---TASK---
-ACTION:
-FIX BUG
-
-REAL-LIFE STORY:
-- An online shop keeps every order and every product review. Each one stores the userId of the customer who made it.
-- When a customer deletes their account, the shop cannot delete the user row. The orders still need it for tax reports, and reviews still show an author name.
-- So a nightly job anonymizes deleted users instead. Last week a support worker found a deleted customer's phone number and home address still in the database. The privacy team is not happy.
-- anonymize = remove every personal detail from a row, but keep the row and its id.
-- personal data = anything that points to a real person: name, email, phone, address, photo.
-- pseudonym = a fake public name, like "Deleted user 1db5c00b". It replaces the real name on old reviews.
-- salt = a secret text mixed in before hashing. Without it, anyone who knows a user id could compute the same name.
-- hex characters = the digits 0 to 9 and the letters a to f.
-
 GOAL:
-- Fix anonymizeDeleted and write pseudonym in src/anonymize.ts.
-- anonymizeDeleted answers one question: what may the shop still keep about each deleted customer?
+- Write pseudonym and fix anonymizeDeleted in src/anonymize.ts.
+- Remove personal data from deleted customers while keeping their old orders linked.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: deleted users keep their phone and address. Their new name depends on their place in the list. So "Deleted user 1" tonight may be "Deleted user 2" tomorrow.
-- Expected: a deleted user keeps only id, createdAt and deletedAt. Every personal field is null, and the name is a pseudonym that is the same on every run.
+THE PROBLEM:
+- An online shop keeps old orders and reviews tied to each user id.
+- Today deleted users keep their phone and address, and their fake name changes with list order.
 
-LEARN FIRST:
-- Spread copies every field, even the ones you forgot about. Building the object field by field, with its type written on it, makes you decide about each field.
-- Rows from a database can have extra columns that your type does not list yet. Spread copies those too.
+EXAMPLE:
+- Input: deleted user u1 ("Ana Silva", phone "+1 555 0100", address "12 Market St", deletedAt 99) and salt "test_secret_123".
+- Now: name is "Deleted user 1", email is null, phone and address stay.
+- Expected: name is "Deleted user 1db5c00b", email, phone, and address are null.
+- Why: the fake name must stay the same on every run, and no personal data may survive.
+
+RULES:
+- For a deleted user (deletedAt is not null), keep only id, createdAt, and deletedAt.
+- Set email, phone, and address to null. Drop any extra fields the row may carry, such as avatarUrl.
+- pseudonym(userId, salt) returns "Deleted user " followed by hash32(salt + ":" + userId). Use hash32 from src/types.ts.
+- The same userId and salt always give the same name in any list order. A different userId or salt gives a different name.
+- Running anonymizeDeleted again on its own output must change nothing.
+- Leave active users (deletedAt is null) untouched.
+- Never change the input list or its objects. Return a new list in the same order.
+- An empty list returns an empty list.
+
+NEW IDEA:
+- Old way: copy a database row with object spread and clear a few fields.
+- Its problem: extra columns you forgot or did not know about are copied too.
+- The idea: build the new object field by field instead of spreading the old one.
+- How it works: only the fields you write down survive in the result.
     interface Pet { name: string; owner: string | null }
     const fromDb = JSON.parse('{"name":"Rex","owner":"Sam","chip":"981"}') as Pet;
-    const spread = { ...fromDb, owner: null };
     const picked: Pet = { name: fromDb.name, owner: null };
-    console.log(JSON.stringify(spread)); // prints: {"name":"Rex","owner":null,"chip":"981"}
     console.log(JSON.stringify(picked)); // prints: {"name":"Rex","owner":null}
-- Deterministic = the same input always gives the same output. A counter depends on what happened before. A value computed from the input does not.
-    let next = 0;
-    function ticketByCounter(name: string): string { next++; return name + next; }
-    function ticketByName(name: string): string { return name + name.length * 7; }
-    console.log(ticketByCounter("Mia"), ticketByCounter("Mia")); // prints: Mia1 Mia2
-    console.log(ticketByName("Mia"), ticketByName("Mia")); // prints: Mia21 Mia21
 
-BUSINESS LOGIC:
-- Keep the same id. Orders and reviews find their customer by userId. A new id would break the tax report and every old review.
-- Keep createdAt and deletedAt. They are not personal, and the shop needs them for reports and to prove when the data was removed.
-- Set email, phone and address to null. Drop any other field the row may carry, like a new avatarUrl column. A field you do not list could hold personal data.
-- The name is "Deleted user " plus hash32(salt + ":" + userId). Example: salt "test_secret_123" and id "u1" give "Deleted user 1db5c00b".
-- The same user must get the same pseudonym on every run and in any list order. Reviews by one person must still look like one person, and the nightly job may run twice.
-- Keeping the id means this is, strictly, pseudonymization, not full anonymization. It is allowed here because orders hold only ids and money, no personal data.
-- Users with deletedAt null are not touched. They are real customers who still use the shop.
-- Never change the input list or its objects. Return a new list in the same order.
-
-WHERE TO WORK:
-- Edit: src/anonymize.ts, functions pseudonym and anonymizeDeleted.
-- Reference: src/types.ts has the User and Order types and hash32. hash32 turns any text into 8 hex characters, always the same for the same text. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Run the current code in your head with two deleted users. Write down each new name. Then swap the users and do it again.
-2. Ask: which part of a user never changes from one run to the next? Build the pseudonym only from that and the salt.
-3. Look at the object that is returned for a deleted user. For every field, ask: is this personal? Where does a field you never named go?
-4. Check the result against an order list. Can every order still find its customer?
-
-EDGE CASES TO WATCH:
-- pseudonym("u1", "test_secret_123") -> "Deleted user 1db5c00b".
-- Same user, list order changed -> same pseudonym.
-- Run anonymizeDeleted again on its own output -> nothing changes.
-- A deleted row with an extra avatarUrl field -> avatarUrl is gone.
-- pseudonym with a different salt -> a different name.
-- anonymizeDeleted([], salt) -> [].
-- A user with deletedAt null -> returned exactly as it was.
-
-FINISH CHECKLIST:
-- pseudonym(userId, salt) returns "Deleted user " plus 8 hex characters. Same input, same name (tests 1, 3, 5).
-- anonymizeDeleted(users, salt) returns a new list. Deleted users keep only id, createdAt, deletedAt and a pseudonym (tests 1 to 5).
+WORDS:
+- anonymize = remove personal details from a record while keeping the record itself.
+- pseudonym = a fixed fake name that replaces a real person's name.
+- salt = a secret text mixed in before hashing so fake names cannot be guessed.
+- hash = a short fixed-length fingerprint computed from text.
 
 HINTS:
-- Hint 1: Look at the return line for a deleted user. Ask where the name comes from, and where every other field comes from.
-- Hint 2: A counter depends on how many deleted users came before, not on who this user is. And "...user" copies every field, even unknown ones.
-- Hint 3: First finish pseudonym, using the input from BUSINESS LOGIC. Then, for a deleted user, name each field you keep and decide its value. Put the User type on the new object.
+- Hint 1: Look at the return line for a deleted user in anonymizeDeleted and the body of pseudonym.
+- Hint 2: A counter depends on list order, and copying the whole row keeps unknown fields you never cleared.
+- Hint 3: Finish pseudonym using hash32 from src/types.ts, then build each deleted user with only the allowed fields.
 
 ---FILE: src/types.ts (readonly)---
 export interface User {

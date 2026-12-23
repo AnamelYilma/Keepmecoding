@@ -9,30 +9,38 @@ editableLanguage: go
 editableFiles: guard.go
 
 ---TASK---
-ACTION:
-FIX BUG
+GOAL:
+- Fix the Guard in guard.go so Check blocks people who guess passwords.
+- Count wrong passwords for each account and each IP address.
 
-REAL-LIFE STORY:
-- A school portal shows grades and lets parents sign forms. Students log in with a student id and a password.
-- Last exam week, a student guessed a teacher's password and changed grades. The login guard never stopped him.
-- brute force = trying password after password until one works.
-- lockout = for a while, the portal refuses to even look at the password.
-- IP address = the network address a request comes from, like "10.0.0.7". A computer lab can share one address.
+THE PROBLEM:
+- A school portal shows grades. A student guessed a teacher's password and changed grades.
+- The login guard never stopped the guessing.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Fix the Guard in guard.go. It answers one question: may this account, from this IP, try a password now?
-- The login handler calls Check first. After it checks the password, it calls Fail or Succeed.
-- The clock is a function field, so tests can move time by hand.
+EXAMPLE:
+- Input: Fail("t.abebe", "10.0.0.7") runs 5 times, then Check("t.abebe", "10.0.0.7").
+- Now: nil, so the guessing can go on.
+- Expected: a *LockedError with Scope "account" and RetryAfter of 10 minutes.
+- Why: 5 wrong passwords lock the account.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: nobody is ever locked. Wrong passwords are never counted, so a script can guess forever.
-- Current: a code review found two more holes. A lock can end after a few seconds, and a good login clears the IP counter.
-- Expected: 5 wrong passwords lock that account. 10 wrong passwords from one IP lock that IP.
-- Expected: each lock lasts the full 10 minutes. Check returns nil, a *LockedError, or ErrBadInput.
+RULES:
+- A locked account is locked from every IP. Other accounts on that IP stay open.
+- 10 wrong passwords from one IP, over all accounts, lock that IP. Its Scope is "ip".
+- A lock lasts 10 minutes from the failure that caused it, even a late one. At exactly 10 minutes it is open.
+- RetryAfter is the time still left.
+- Failures count in a 10 minute window that starts at the first failure. At 10 minutes the count starts again.
+- A good login clears that account's count only.
+- It never clears the IP count, because an attacker can log in to their own account between guesses.
+- If the IP and the account are both locked, Check returns the IP lock.
+- Check gives ErrBadInput for an empty account or IP. Fail then counts nothing.
+- Check returns nil when nothing is locked, and it never changes a count.
+- Many logins arrive at once, so the counts must stay safe to share.
 
-LEARN FIRST:
-- Value receiver = a method written as func (l Lamp). It gets a copy of the struct. Changes to the copy are lost.
-- A pointer receiver, func (l *Lamp), gets the address of the real struct. Its changes stay.
+NEW IDEA:
+- Old way: give a method a plain struct, written as func (l Lamp).
+- Its problem: the method gets a copy, so its changes are lost.
+- The idea: give the method the address of the real struct, written as func (l *Lamp).
+- How it works: a change through the address stays after the method ends.
     package main
 
     import "fmt"
@@ -48,59 +56,19 @@ LEARN FIRST:
         a.switchOnCopy()
         b := Lamp{}
         b.switchOn()
-        fmt.Println(a.on, b.on)
+        fmt.Println(a.on, b.on) // prints: false true
     }
-    // prints: false true
 
-BUSINESS LOGIC:
-- 5 failures on one account lock that account. This stops a script that attacks one teacher.
-- 10 failures from one IP, over all accounts, lock that IP. This stops a script that tries "school2026" on every account.
-- Failures count inside a 10 minute window. The window starts at the first failure. After it, the count starts at zero.
-- Why a window: a student who mistypes on Monday and again on Friday must never be locked.
-- A lock lasts 10 minutes from the failure that caused it. At exactly 10 minutes it is open again.
-- Why from that failure: an attacker who waits 9 minutes before his 5th guess must still wait the full 10 minutes.
-- A good login clears the counter of that account only. The IP counter stays.
-- Why the IP counter stays: an attacker can have his own real account. If his good login cleared his IP, he could guess 9 times, log in, and repeat forever.
-- An empty account or IP gets ErrBadInput, and Fail ignores it. A request without them is broken or fake.
-- If both the IP and the account are locked, return the IP lock. It is the bigger attack signal.
-
-TARGET BOUNDARY:
-- Edit: guard.go, the type counter, its method record, NewGuard, and the Guard methods Check, Fail and Succeed.
-- You may add one small helper, for example one that finds or creates a counter.
-- Reference: types.go has ErrBadInput, LockedError, Limits, a fake clock and test helpers. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- A student with no failures always gets nil from Check.
-- While a lock is active, Check never returns nil for that account or that IP.
-- A good login never resets an IP count, and never resets another account's count.
-- Check only reads. Fail and Succeed are the only methods that change counters.
-- Every method holds the mutex while it touches the maps, because many logins arrive at the same time.
-
-HOW TO APPROACH THIS:
-1. Start with the biggest symptom: failures never add up. Follow one Fail call into record. Which counter does record really change?
-2. When you change how record reaches its counter, let the compiler help. Read its error message slowly. It tells you about a second copy.
-3. Next, play the attacker with the clock. Guess 4 times, wait 9 minutes, guess once more. How long is the lock now?
-4. Last, read Succeed as an attacker. Which reset helps a real student, and which one helps the attacker?
-
-EDGE CASES & CONSTRAINTS:
-- New account, no failures -> Check returns nil.
-- 4 failures -> nil. The 5th failure -> LockedError{Scope: "account", RetryAfter: 10m}, from any IP.
-- 599 seconds after the lock -> RetryAfter 1s. Exactly 600 seconds after -> nil.
-- 4 failures, wait 590 seconds, 1 more failure -> RetryAfter 10m, not 10s.
-- 9 failures from one IP, a good login on the attacker's own account, 1 more failure -> the IP is locked.
-- 4 failures, then exactly 10 minutes later 1 failure -> nil. The old 4 are gone.
-- Check("", ip) or Check(account, "") -> ErrBadInput.
-
-FINISH CHECKLIST:
-- record(max, window, now) changes the stored counter and sets the lock from now (tests 1 to 7).
-- Check(account, ip) returns nil, a *LockedError, or ErrBadInput (tests 1 to 7).
-- Fail(account, ip) counts one failure for the account and one for the IP (tests 1 to 7).
-- Succeed(account, ip) clears only the account counter (tests 4, 5).
+WORDS:
+- IP address = the network address a request comes from. A computer lab can share one.
+- lockout = for a while, the portal refuses to even try the password.
+- attacker = the person guessing passwords.
+- window = the stretch of time in which failures are added up.
 
 HINTS:
-- Hint 1: Run test 1 in your head. After 5 calls to Fail, how many fails does g.accounts["t.abebe"] hold? Look at the receiver of record.
-- Hint 2: There are two copies, not one. The receiver copies the counter, and reading a struct out of a map copies it too. Fix both, or the count still stays at zero.
-- Hint 3: Fix in this order: make failures add up, then check which moment the lock end is measured from, then remove the reset that helps attackers.
+- Hint 1: After one call to Fail, what count is really stored for the account?
+- Hint 2: Look for every place where a counter is copied. Changing a copy does not change the map.
+- Hint 3: Work in this order: make failures add up, then check when the lock time starts, then check what a good login clears.
 
 ---FILE: types.go (readonly)---
 package main

@@ -4,49 +4,41 @@ level: 3
 type: Fix Bug
 topic: Deployment
 title: Fix Env Config Loader and Secret Redaction
-summary: A pharmacy delivery API crashes in production with missing settings and once leaked a database password into chat logs. Fix the config loader so all problems show up at start without ever printing secret values.
+summary: A pharmacy delivery API already checks all settings at start, but its error messages print secret values into team logs. Fix formatFieldError so passwords and keys stay hidden.
 editableLanguage: go
 editableFiles: config.go
 
 ---TASK---
-ACTION:
-FIX BUG
-
-REAL-LIFE STORY:
-- A pharmacy delivery API sends medicine orders from clinics to drivers.
-- Last week the server started with a missing API key and only crashed an hour later when a patient's order arrived.
-- When an engineer tried to fix a bad database address, the startup error printed the full password into a shared team chat.
-- environment variable = a named setting the server reads at start, like PORT=8080 or DATABASE_URL=..., set outside the code so the same code runs on a laptop and in production.
-- config = all the startup settings collected into one clean struct for the app.
-- fail fast = check all settings at start and stop with a clear message, instead of crashing later during a real order.
-- secret = a private value like a password or API key that must never appear in logs or errors.
-- default = a safe fallback value used when an optional setting is missing or blank.
-- redact = hide a secret value in logs or errors so passwords and keys never leak.
-
 GOAL:
-- Fix LoadConfig in config.go.
-- It answers one question: are all required server settings valid, and if not, what needs fixing without leaking secrets?
+- Fix formatFieldError in config.go so secret values never appear in error text.
+- LoadConfig already checks every setting and reports all problems together.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: when a secret setting like DATABASE_URL is invalid, the error message prints its raw value.
-- Expected: LoadConfig checks every setting, collects all problems into one error, and never includes the value of any secret key in the error text.
+THE PROBLEM:
+- A pharmacy delivery API reads its settings when it starts.
+- When a database address or key is wrong, the error prints the secret into shared team logs.
 
-LEARN FIRST:
-- errors.Join = combines multiple errors into one error value. If every error in the list is nil, it returns nil.
-    package main
+EXAMPLE:
+- Input: env has PORT "8080", DATABASE_URL "mysql://user:fakepass@localhost/pharmacy", and PHARMACY_API_KEY "bad_fake_key_999".
+- Now: the error names both keys and prints "fakepass" and "bad_fake_key_999".
+- Expected: the error names both keys without showing either secret value.
+- Why: startup errors often land in chat logs, so passwords and keys must stay hidden.
 
-    import (
-        "errors"
-        "fmt"
-    )
+RULES:
+- Check every setting before returning, so all problems appear together in one error.
+- Trim spaces from every setting before checking it. A blank value counts as missing.
+- PORT is required and must be a whole number from 1 to 65535. Leading zeros like "08080" are valid. Decimals like "80.5" fail.
+- DATABASE_URL is required and must start with "postgres://".
+- PHARMACY_API_KEY is required and must start with "sk_".
+- LOG_LEVEL is optional. When missing or blank, default it to "info". Allowed values are "debug", "info", "warn", and "error".
+- A key is secret if its exact name is DATABASE_URL or ends with _KEY, _SECRET, _TOKEN, or _PASSWORD.
+- Lowercase names like api_key do not match as secret keys.
+- Errors for secret keys must never include the raw value. Non-secret keys like PORT may still show the bad value.
 
-    func main() {
-        errA := errors.New("PORT is missing")
-        errB := errors.New("API_KEY is missing")
-        combined := errors.Join(errA, nil, errB)
-        fmt.Println(combined != nil, errors.Join(nil, nil) == nil) // prints: true true
-    }
-- strings.HasSuffix = checks whether a string ends with a given suffix, which is useful for spotting secret key names.
+NEW IDEA:
+- Old way: check the whole string when you only care about how it ends.
+- Its problem: names vary in front, so exact checks miss most matches.
+- The idea: strings.HasSuffix checks whether a string ends with a given ending.
+- How it works: it returns true if the ending matches, and false if not.
     package main
 
     import (
@@ -55,45 +47,20 @@ LEARN FIRST:
     )
 
     func main() {
-        key := "SESSION_KEY"
-        fmt.Println(strings.HasSuffix(key, "_KEY"), strings.HasSuffix(key, "_TOKEN")) // prints: true false
+        file := "photo.png"
+        fmt.Println(strings.HasSuffix(file, ".png"), strings.HasSuffix(file, ".pdf")) // prints: true false
     }
 
-BUSINESS LOGIC:
-- Check every setting before returning so the person deploying sees all problems in one try. Fixing one missing key only to hit another on the next deploy wastes time during an outage.
-- PORT is required and must be a whole number from 1 to 65535 (after trimming spaces). Port 0 or 70000 cannot bind a real network socket.
-- DATABASE_URL is required, cannot be empty after trimming spaces, and must start with "postgres://". Wrong schemes fail later when the database driver connects.
-- PHARMACY_API_KEY is required, cannot be empty after trimming spaces, and must start with "sk_". Missing or wrong keys fail dispatch requests for every patient.
-- LOG_LEVEL is optional. If missing or empty after trimming spaces, default it to "info". Valid levels are "debug", "info", "warn", and "error".
-- Never print the value of a secret key in any error message. A key is secret if its exact uppercase name is DATABASE_URL or ends with _KEY, _SECRET, _TOKEN, or _PASSWORD (lowercase names like api_key do not match). Startup errors end up in logs and chat screenshots.
-
-WHERE TO WORK:
-- Edit: config.go, functions LoadConfig, isSecretKey, and formatFieldError.
-- Reference: types.go has the Config struct and validLogLevels. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Read formatFieldError in config.go and trace what happens when DATABASE_URL fails its prefix check.
-2. Ask which key names count as secrets, and write a helper to detect them.
-3. Make sure secret keys show a redacted placeholder instead of their real value, while non-secret keys like PORT can still show the bad value.
-4. Check that all four settings are still validated and joined with errors.Join.
-
-EDGE CASES TO WATCH:
-- Valid map with LOG_LEVEL omitted -> Config.LogLevel is "info" and err is nil.
-- PORT = "0", "65536", or "80.5" -> error naming PORT. PORT = "1", "08080", or "65535" -> valid.
-- DATABASE_URL = "mysql://user:fakepass@localhost/pharmacy" -> error naming DATABASE_URL, and "fakepass" is nowhere in err.Error().
-- PHARMACY_API_KEY = "bad_fake_key_999" -> error naming PHARMACY_API_KEY, and "bad_fake_key_999" is nowhere in err.Error().
-- Multiple bad keys at once -> err.Error() mentions every bad key.
-- Whitespace-only required key like PHARMACY_API_KEY = "   " -> treated as missing.
-
-FINISH CHECKLIST:
-- LoadConfig(env) returns a filled Config and nil error when all settings are valid (tests 1 and 5).
-- Missing or invalid settings are all reported together via errors.Join (tests 2 to 4).
-- Secret values never appear in err.Error() (test 3).
+WORDS:
+- config = all startup settings gathered into one struct.
+- secret = a private value like a password or API key that must stay out of logs.
+- redact = hide a secret value in error or log text.
+- default = a safe fallback value used when an optional setting is missing or blank.
 
 HINTS:
-- Hint 1: Look at formatFieldError in config.go. Right now it prints the raw value for every key, even passwords and API keys.
-- Hint 2: Write a helper that spots secret key names by checking DATABASE_URL and the four secret suffixes (_KEY, _SECRET, _TOKEN, _PASSWORD).
-- Hint 3: Inside the error formatter, check whether the key is secret first. If so, drop the raw value and return only the key and reason.
+- Hint 1: Look at formatFieldError in config.go. It formats every key the same way.
+- Hint 2: Decide which key names are secret before adding the value to the error text.
+- Hint 3: Work in this order: decide whether the key is secret, return only the key and reason when it is, and leave LoadConfig as it is.
 
 ---FILE: types.go (readonly)---
 package main

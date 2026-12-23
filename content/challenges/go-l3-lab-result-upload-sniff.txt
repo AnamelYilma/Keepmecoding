@@ -9,83 +9,56 @@ editableLanguage: go
 editableFiles: upload.go
 
 ---TASK---
-ACTION:
-FIX BUG
-
-REAL-LIFE STORY:
-- A clinic booking page lets patients upload lab results as a PDF or a photo.
-- Doctors open these files on the clinic website before the visit.
-- Someone uploaded "results.png". It was really a web page with a hidden script. The script ran in the doctor's logged-in browser.
-- Another patient uploaded a 30 MB scan. The server kept only the first part and said "saved". The doctor got a broken file.
-- content type = a short name for what a file really is, like "image/png" or "application/pdf".
-- sniffing = finding the content type by reading the first bytes of the file, not the name.
-
 GOAL:
-- Fix ReadLimited and CheckUpload. They answer one question: is this upload small enough, and is it really a PDF or a photo?
+- Fix ReadLimited and CheckUpload in upload.go.
+- Refuse files that are too big, empty, or not really an allowed PDF or photo.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: CheckUpload looks at the end of the file name. A web page named "results.png" is accepted.
-- Current: a file bigger than maxBytes is cut to maxBytes and accepted, with no error.
-- Expected: the content type comes from the file bytes. Only the types in the allowed map are kept.
-- Expected: a file bigger than maxBytes returns ErrTooLarge. A file of exactly maxBytes is fine.
+THE PROBLEM:
+- A clinic lets patients upload lab results before a visit.
+- A web page renamed to ".png" slips through, and big scans are cut off and saved broken.
 
-LEARN FIRST:
-- io.LimitReader = wraps a reader and stops after n bytes. It stops quietly. It does not return an error, so the caller cannot tell "the file ended" from "the limit was hit".
-- http.DetectContentType = looks at the first bytes (up to 512) and returns a content type. If it does not know the bytes, it says "application/octet-stream".
+EXAMPLE:
+- Input: ReadLimited gets a 1001-byte file with maxBytes 1000.
+- Now: it returns 1000 bytes and no error.
+- Expected: it returns no bytes and ErrTooLarge.
+- Why: saving a cut-off file gives the doctor a broken scan.
+
+RULES:
+- Check the file type from its starting bytes, never from its name.
+- Allow only the content types listed in the allowed map: image/png, image/jpeg, and application/pdf.
+- A renamed web page or zip file must return ErrBadType.
+- Save the upload with the type and extension from the allowed map, not the patient's file name.
+- A file of exactly maxBytes succeeds. Even one byte over maxBytes returns ErrTooLarge.
+- Do not read an entire huge upload into memory just to check its size.
+- An empty upload returns ErrEmpty.
+- Return errors that match ErrEmpty, ErrTooLarge, and ErrBadType with errors.Is.
+
+NEW IDEA:
+- Old way: stop reading at maxBytes and hope the file was not bigger.
+- Its problem: io.LimitReader stops quietly, so you cannot tell a full file from a cut-off one.
+- The idea: detect the real file type from its first bytes using http.DetectContentType.
+- How it works: it reads up to 512 bytes and guesses the content type from the file header.
     package main
 
     import (
         "fmt"
-        "io"
         "net/http"
-        "strings"
     )
 
     func main() {
-        short, err := io.ReadAll(io.LimitReader(strings.NewReader("good morning"), 4))
-        fmt.Println(string(short), err)
-        fmt.Println(http.DetectContentType([]byte("GIF89a and more")))
-        fmt.Println(http.DetectContentType([]byte("just a note")))
+        fmt.Println(http.DetectContentType([]byte("GIF89a and more"))) // prints: image/gif
+        fmt.Println(http.DetectContentType([]byte("just a note")))     // prints: text/plain; charset=utf-8
     }
-    // prints: good <nil>
-    // prints: image/gif
-    // prints: text/plain; charset=utf-8
 
-BUSINESS LOGIC:
-- Never decide the type from the file name. Anyone can rename a file, so the name proves nothing.
-- Keep a file only if its sniffed type is in the allowed map. A web page shown on the clinic site can run code as the doctor.
-- Save the file with the extension from the allowed map, not the patient's one. Then a photo named ".jpg" that is really a PNG gets ".png".
-- Never read more than a little over maxBytes into memory. One huge upload must not use all the server memory.
-- A file bigger than maxBytes returns ErrTooLarge. Never keep a cut file, because a half PDF looks saved but is useless to the doctor.
-- An empty upload returns ErrEmpty. The patient should hear that nothing arrived.
-- Return errors that work with errors.Is, so the web layer can pick the right message for the patient. errors.Is = checks if an error is, or wraps, a known error value like ErrTooLarge.
-
-WHERE TO WORK:
-- Edit: upload.go, the functions ReadLimited and CheckUpload.
-- Reference: types.go has the error values, the allowed map, the Upload struct and the fileOf test helper. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Run ReadLimited in your head with maxBytes 10 and a file of 11 bytes. What does it return, and how could it ever know the file was too big?
-2. Ask: how can I read just enough to prove "this is bigger than the limit", without reading the whole file?
-3. In CheckUpload, find the line that decides the type. Replace the name with something the patient cannot fake.
-4. Check every error path with errors.Is in mind.
-
-EDGE CASES TO WATCH:
-- "blood.pdf" that starts with "%PDF-", 300 bytes, maxBytes 1000 -> type "application/pdf", ext ".pdf".
-- "xray.jpg" that is really a PNG -> type "image/png", ext ".png".
-- "results.png" that starts with "<html>" -> ErrBadType.
-- ReadLimited with exactly 1000 bytes and maxBytes 1000 -> 1000 bytes, no error. With 1001 bytes -> ErrTooLarge. This is the main trap.
-- A zip file named "notes.pdf" -> ErrBadType.
-- An empty reader -> ErrEmpty.
-
-FINISH CHECKLIST:
-- ReadLimited(r, maxBytes) returns the bytes, or ErrTooLarge, or ErrEmpty (tests 3 and 5).
-- CheckUpload(name, r, maxBytes) returns an Upload with the sniffed type and the allowed extension, or an error (tests 1 to 5).
+WORDS:
+- content type = a short name for what a file really is, like "image/png" or "application/pdf".
+- sniffing = finding a file's content type from its first bytes instead of its name.
+- errors.Is = a Go check for whether an error is, or wraps, a known error value.
 
 HINTS:
-- Hint 1: The size bug is in the number you give to io.LimitReader. The type bug is the line that uses filepath.Ext.
-- Hint 2: If the limit were a little bigger than maxBytes, a too big file would leave a sign you can check after reading.
-- Hint 3: The order in ReadLimited is: read, then the "too big" check, then the "empty" check. The order in CheckUpload is: read, sniff, look up in allowed, build the Upload.
+- Hint 1: Look at the size limit passed to io.LimitReader in ReadLimited, and at filepath.Ext in CheckUpload.
+- Hint 2: Reading slightly past maxBytes leaves proof when a file is too large. For the type, inspect the bytes instead of the name.
+- Hint 3: In ReadLimited: read, check for too large, then check for empty. In CheckUpload: read, sniff the bytes, look up the type in allowed, and return the Upload.
 
 ---FILE: types.go (readonly)---
 package main
