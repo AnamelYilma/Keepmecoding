@@ -341,7 +341,22 @@ export default function Home() {
       // 4. No challenge data found anywhere: cleanly redirect to challenge library
       router.replace('/challenges');
     });
-    return () => { active = false; };
+    return () => {
+      active = false;
+      // Next.js keeps this page in memory after leaving it, so the next challenge would open with this one's
+      // verdict, feedback tab and test results. Every visit starts clean; saved drafts are not touched.
+      setActiveChallenge(null);
+      setActiveChallengeId(null);
+      setIsChallengeOwner(false);
+      setJudgeResult(null);
+      setRightTab('task');
+      setJudgeError(null);
+      setLoadError(null);
+      setShowResultModal(false);
+      setInviteOpen(false);
+      setDraft(null);
+      setLoading(true);
+    };
   }, [challengeIdParam, builtinParam, trackParam, inviteParam, router]);
 
   // Resolve local draft & plan keys; skip draft prompt when fresh=1 (solving from scratch via spaced repetition)
