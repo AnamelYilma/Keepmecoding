@@ -1,0 +1,78 @@
+---METADATA---
+track: 1
+level: 1
+type: Build Feature
+topic: Backend API & Middleware
+title: Input Sanitizer and URL Slugifier
+editableLanguage: php
+editableFiles: src/solution.php
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Build a slugifier function that normalizes a string into a clean, URL-safe slug by lowercasing, trimming, removing non-alphanumeric characters, and replacing whitespace with single hyphens.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: The slugify function returns the raw string unchanged, leaving whitespace, uppercase letters, and special characters.
+- Expected: Returns a lowercase string with spaces and underscores replaced by single hyphens, stripped of punctuation, and trimmed.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: URL slug normalization and regex sanitization (Search: "url slugify regex php")
+- Syntax: mb_strtolower, trim, and preg_replace in PHP (Search: "php preg_replace slugify")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Multiple consecutive spaces should collapse into a single hyphen, not multiple hyphens.
+- Tip: Remove leading and trailing hyphens from the final slug.
+
+WHERE TO WORK:
+- Edit: src/solution.php (Target function: slugify)
+
+HOW TO APPROACH THIS:
+1. Trim leading and trailing whitespace from the input and convert to lowercase using mb_strtolower.
+2. Replace any non-alphanumeric characters (except spaces, hyphens, and underscores) with empty strings using preg_replace.
+3. Replace one or more consecutive spaces or underscores with a single hyphen.
+4. Trim any hyphens from the beginning or end of the result.
+
+EDGE CASES TO WATCH:
+- Multiple spaces: "Hello   World" -> "hello-world"
+- Leading/trailing symbols: "---Keep Coding---" -> "keep-coding"
+- Special characters: "What's New in 2026!?" -> "whats-new-in-2026"
+
+---FILE: src/solution.php---
+<?php
+
+declare(strict_types=1);
+
+function slugify(string $text): string
+{
+    // TODO: Lowercase, sanitize, collapse spaces to hyphens, and strip boundary hyphens.
+    return $text;
+}
+
+---TESTS---
+Input: slugify("Hello World")
+Expected: "hello-world"
+Description: Simple two-word title must become lowercase hyphenated slug
+
+Input: slugify("What's New in 2026!?")
+Expected: "whats-new-in-2026"
+Description: Special punctuation and exclamation marks must be removed
+
+Input: slugify("   Clean   Code   ")
+Expected: "clean-code"
+Description: Multiple consecutive spaces and boundary spaces must collapse into clean slug
+
+---REFERENCE---
+<?php
+
+declare(strict_types=1);
+
+function slugify(string $text): string
+{
+    $text = mb_strtolower(trim($text), 'UTF-8');
+    $text = preg_replace('/[^a-z0-9\s_-]/', '', $text) ?? '';
+    $text = preg_replace('/[\s_]+/', '-', $text) ?? '';
+    return trim($text, '-');
+}
