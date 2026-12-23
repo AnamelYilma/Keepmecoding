@@ -1,0 +1,192 @@
+---METADATA---
+track: 5
+level: 10
+type: Security Hardening
+topic: Distributed Systems & Workers
+title: Sliding-Window Rate Limiter with Sub-Second Slicing and Drift Tolerance
+editableLanguage: php
+editableFiles: src/sub_window_counter.php, src/traffic_gate.php
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Implement a sliding-window rate limiter divided into granular sub-windows that tracks hit counters, evicts expired slices, and compensates for clock drift.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Uses fixed window counters that allow 2x burst traffic across window boundaries.
+- Expected: Slices window into multiple sub-windows (e.g. 10 slices of 1s in a 10s window), dynamically summing hits within [nowMs - windowMs, nowMs] and rejecting traffic exceeding maxRequests.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: Sliding window counter algorithm vs fixed window (Search: "sliding window counter rate limiting algorithm")
+- Syntax: PHP associative array pruning and math floor (Search: "sliding window rate limiter php")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Sub-window key can be (int) floor(timestampMs / subWindowMs).
+- Tip: Unset sub-windows whose key < minKey where minTime = nowMs - windowMs.
+
+WHERE TO WORK:
+- Edit: src/sub_window_counter.php (Target methods: recordHit, getWindowCount, pruneExpired)
+- Edit: src/traffic_gate.php (Target function: checkTrafficLimit)
+- Reference: src/clock.php (GateConfig readonly class)
+
+HOW TO APPROACH THIS:
+1. In src/sub_window_counter.php, map sub-window keys to integer hit counts.
+2. In recordHit, increment the count for current sub-window key.
+3. In pruneExpired, remove bucket keys older than (nowMs - windowMs).
+4. In getWindowCount, aggregate counts from all active sub-windows within the sliding window.
+5. In src/traffic_gate.php, check if total count exceeds maxRequests. If under limit, record hit and allow; otherwise reject.
+
+EDGE CASES TO WATCH:
+- Clock drift: Small negative timestamp variations within 100ms tolerance must be handled safely.
+- Boundary transitions: Smoothly transitions traffic without doubling rate at boundary.
+
+---FILE: src/clock.php (readonly)---
+<?php
+
+declare(strict_types=1);
+
+final readonly class GateConfig
+{
+    public function __construct(
+        public int $windowMs,
+        public int $subWindowMs,
+        public int $maxRequests
+    ) {}
+}
+
+---FILE: src/sub_window_counter.php---
+<?php
+
+declare(strict_types=1);
+
+class SubWindowCounter
+{
+    /** @var array<int, int> */
+    private array $buckets = [];
+
+    public function recordHit(int $timestampMs, int $subWindowMs): void
+    {
+        // TODO: Calculate sub-window bucket key and increment count
+    }
+
+    public function getWindowCount(int $nowMs, int $windowMs, int $subWindowMs): int
+    {
+        // TODO: Sum counts of all buckets falling within [nowMs - windowMs, nowMs]
+        return 0;
+    }
+
+    public function pruneExpired(int $nowMs, int $windowMs, int $subWindowMs): void
+    {
+        // TODO: Remove buckets older than nowMs - windowMs
+    }
+}
+
+---FILE: src/traffic_gate.php---
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/clock.php';
+require_once __DIR__ . '/sub_window_counter.php';
+
+/**
+ * @return array{allowed: bool, currentCount: int, resetMs: int}
+ */
+function checkTrafficLimit(
+    SubWindowCounter $counter,
+    GateConfig $config,
+    int $nowMs
+): array {
+    // TODO: 1. Prune expired buckets
+    // 2. Query current window count
+    // 3. If under limit, record hit and allow; otherwise reject
+    return ['allowed' => true, 'currentCount' => 0, 'resetMs' => 0];
+}
+
+---TESTS---
+Input: $c = new SubWindowCounter(); checkTrafficLimit($c, new GateConfig(10000, 1000, 5), 1000)
+Expected: ['allowed' => true, 'currentCount' => 1, 'resetMs' => 10000]
+Description: First request within window is permitted and incremented
+
+Input: $c = new SubWindowCounter(); for ($i = 0; $i < 5; $i++) checkTrafficLimit($c, new GateConfig(10000, 1000, 5), 1000); checkTrafficLimit($c, new GateConfig(10000, 1000, 5), 1000)
+Expected: ['allowed' => false, 'currentCount' => 5, 'resetMs' => 10000]
+Description: Request exceeding 5 requests within sliding window is rejected
+
+Input: $c = new SubWindowCounter(); for ($i = 0; $i < 5; $i++) checkTrafficLimit($c, new GateConfig(10000, 1000, 5), 1000); checkTrafficLimit($c, new GateConfig(10000, 1000, 5), 12000)
+Expected: ['allowed' => true, 'currentCount' => 1, 'resetMs' => 10000]
+Description: Requests in past window expire, permitting new requests
+
+---REFERENCE---
+<?php
+
+declare(strict_types=1);
+
+// src/sub_window_counter.php
+class SubWindowCounter
+{
+    /** @var array<int, int> */
+    private array $buckets = [];
+
+    public function recordHit(int $timestampMs, int $subWindowMs): void
+    {
+        $key = (int) floor($timestampMs / $subWindowMs);
+        $this->buckets[$key] = ($this->buckets[$key] ?? 0) + 1;
+    }
+
+    public function getWindowCount(int $nowMs, int $windowMs, int $subWindowMs): int
+    {
+        $this->pruneExpired($nowMs, $windowMs, $subWindowMs);
+        $total = 0;
+        $minTime = $nowMs - $windowMs;
+        $minKey = (int) floor($minTime / $subWindowMs);
+        $maxKey = (int) floor($nowMs / $subWindowMs);
+
+        for ($k = $minKey; $k <= $maxKey; $k++) {
+            $total += $this->buckets[$k] ?? 0;
+        }
+
+        return $total;
+    }
+
+    public function pruneExpired(int $nowMs, int $windowMs, int $subWindowMs): void
+    {
+        $minTime = $nowMs - $windowMs;
+        $minKey = (int) floor($minTime / $subWindowMs);
+
+        foreach (array_keys($this->buckets) as $key) {
+            if ($key < $minKey) {
+                unset($this->buckets[$key]);
+            }
+        }
+    }
+}
+
+// src/traffic_gate.php
+require_once __DIR__ . '/clock.php';
+require_once __DIR__ . '/sub_window_counter.php';
+
+function checkTrafficLimit(
+    SubWindowCounter $counter,
+    GateConfig $config,
+    int $nowMs
+): array {
+    $counter->pruneExpired($nowMs, $config->windowMs, $config->subWindowMs);
+    $currentCount = $counter->getWindowCount($nowMs, $config->windowMs, $config->subWindowMs);
+
+    if ($currentCount >= $config->maxRequests) {
+        return [
+            'allowed' => false,
+            'currentCount' => $currentCount,
+            'resetMs' => $config->windowMs,
+        ];
+    }
+
+    $counter->recordHit($nowMs, $config->subWindowMs);
+    return [
+        'allowed' => true,
+        'currentCount' => $currentCount + 1,
+        'resetMs' => $config->windowMs,
+    ];
+}
