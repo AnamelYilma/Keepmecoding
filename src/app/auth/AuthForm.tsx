@@ -7,13 +7,14 @@ import { AlertCircle, ArrowRight, CheckCircle2, Eye, EyeOff } from 'lucide-react
 import { CustomSelect, type SelectOption } from '@/components/ui/CustomSelect';
 import {
   requestPasswordResetAction,
+  resendConfirmationAction,
   signInAction,
   signUpAction,
   updatePasswordAction,
   type AuthActionResult,
 } from './actions';
 
-type AuthMode = 'signup' | 'login' | 'forgot' | 'reset';
+type AuthMode = 'signup' | 'login' | 'forgot' | 'reset' | 'resend';
 type FieldName = 'fullName' | 'email' | 'password' | 'confirmPassword';
 type FieldErrors = Partial<Record<FieldName, string>>;
 const initialState: AuthActionResult = {};
@@ -63,6 +64,12 @@ const COPY: Record<AuthMode, { title: string; description: string; submit: strin
     submit: 'Send reset link',
     pending: 'Sending…',
   },
+  resend: {
+    title: 'Send a new confirmation email',
+    description: 'Enter the email you signed up with. If you already confirmed it, you can sign in now.',
+    submit: 'Send confirmation email',
+    pending: 'Sending…',
+  },
   reset: {
     title: 'Choose a new password',
     description: 'Your new password replaces the old one after you save it.',
@@ -84,7 +91,7 @@ function validate(mode: AuthMode, form: HTMLFormElement): FieldErrors {
     if (!email) errors.email = 'Enter your email address.';
     else if (!EMAIL_PATTERN.test(email)) errors.email = 'Enter an email like name@example.com.';
   }
-  if (mode !== 'forgot') {
+  if (mode !== 'forgot' && mode !== 'resend') {
     const password = value('password');
     if (!password) errors.password = 'Enter your password.';
     else if (mode !== 'login' && password.length < 8) errors.password = 'Use at least 8 characters.';
@@ -118,6 +125,8 @@ export default function AuthForm({ mode }: { mode: AuthMode }) {
       ? signInAction
       : mode === 'forgot'
       ? requestPasswordResetAction
+      : mode === 'resend'
+      ? resendConfirmationAction
       : updatePasswordAction;
   const [state, formAction, pending] = useActionState(action, initialState);
   const [showPassword, setShowPassword] = useState(false);
@@ -132,6 +141,8 @@ export default function AuthForm({ mode }: { mode: AuthMode }) {
   const isLogin = mode === 'login';
   const isForgot = mode === 'forgot';
   const isReset = mode === 'reset';
+  const isResend = mode === 'resend';
+  const emailConfirmed = isLogin && searchParams.get('confirmed') === '1';
   const copy = COPY[mode];
   const hasSuccess = Boolean(state.success?.trim());
   const withNext = (path: string) => (next ? `${path}?next=${encodeURIComponent(next)}` : path);
@@ -238,6 +249,13 @@ export default function AuthForm({ mode }: { mode: AuthMode }) {
         <p>{copy.description}</p>
       </div>
 
+      {emailConfirmed && !state.error && (
+        <div className="auth-feedback auth-feedback--success" role="status">
+          <CheckCircle2 size={16} className="auth-feedback-icon" aria-hidden="true" />
+          <span>Your email is confirmed. Sign in to open your account.</span>
+        </div>
+      )}
+
       {state.error?.trim() && !pending && (
         <div className="auth-feedback auth-feedback--error" role="alert">
           <AlertCircle size={16} className="auth-feedback-icon" aria-hidden="true" />
@@ -329,7 +347,7 @@ export default function AuthForm({ mode }: { mode: AuthMode }) {
             </>
           ) : (
             <>
-              {(isLogin || isForgot) && emailField}
+              {(isLogin || isForgot || isResend) && emailField}
               {(isLogin || isReset) && passwordFields}
             </>
           )}
@@ -354,7 +372,7 @@ export default function AuthForm({ mode }: { mode: AuthMode }) {
             <Link className="auth-text-link" href={withNext('/signup')}>Create an account</Link>
           </p>
         )}
-        {(isForgot || (isReset && hasSuccess)) && (
+        {(isForgot || isResend || (isReset && hasSuccess)) && (
           <p>
             <Link className="auth-text-link" href="/login">Back to sign in</Link>
           </p>
