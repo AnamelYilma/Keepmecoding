@@ -1,0 +1,84 @@
+---METADATA---
+track: 3
+level: 3
+type: Build Feature
+topic: Database & SQL Schemas
+title: API Pagination Query Parser with Boundary Clamping
+editableLanguage: python
+editableFiles: solution.py
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Parse and clamp pagination query parameters (page and limit) into safe database SQL query offset and limit values.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Raw inputs are unvalidated, permitting negative pages or massive limits that can overload the database.
+- Expected: Clamps page to >= 1 (default 1) and limit to range [1, 100] (default 20), calculating offset = (page - 1) * limit.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: SQL OFFSET and LIMIT pagination formulas (Search: "sql offset limit pagination formula")
+- Syntax: Python int parsing, min/max functions, and error handling (Search: "python clamp number min max")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: When page is 1, offset is 0.
+- Tip: If input is invalid, NaN, or negative, use default page (1) and default limit (20).
+
+WHERE TO WORK:
+- Edit: solution.py (Target function: parse_pagination)
+
+HOW TO APPROACH THIS:
+1. Parse page and limit to integers. If invalid, use defaults (page: 1, limit: 20).
+2. Clamp page so it is at least 1.
+3. Clamp limit so it is between 1 and 100.
+4. Calculate offset as (page - 1) * limit.
+
+EDGE CASES TO WATCH:
+- Zero or negative page: page = -5 -> clamps to page = 1, offset = 0.
+- Extreme limit: limit = 5000 -> clamps to limit = 100.
+
+---FILE: solution.py---
+from typing import Any
+
+def parse_pagination(raw_page: Any = None, raw_limit: Any = None) -> dict:
+    # TODO: Clamp page and limit, and compute SQL offset
+    return {"page": 1, "limit": 20, "offset": 0}
+
+---TESTS---
+Input: parse_pagination(2, 25)
+Expected: {"page": 2, "limit": 25, "offset": 25}
+Description: Page 2 with limit 25 produces offset 25
+
+Input: parse_pagination(-1, 500)
+Expected: {"page": 1, "limit": 100, "offset": 0}
+Description: Negative page clamps to 1 and limit over 100 clamps to 100
+
+Input: parse_pagination("invalid", None)
+Expected: {"page": 1, "limit": 20, "offset": 0}
+Description: Invalid inputs fall back to default page 1 and limit 20
+
+---REFERENCE---
+from typing import Any
+
+def parse_pagination(raw_page: Any = None, raw_limit: Any = None) -> dict:
+    try:
+        parsed_page = int(raw_page) if raw_page is not None else 1
+    except (ValueError, TypeError):
+        parsed_page = 1
+
+    try:
+        parsed_limit = int(raw_limit) if raw_limit is not None else 20
+    except (ValueError, TypeError):
+        parsed_limit = 20
+
+    safe_page = parsed_page if parsed_page >= 1 else 1
+    safe_limit = max(1, min(100, parsed_limit))
+    offset = (safe_page - 1) * safe_limit
+
+    return {
+        "page": safe_page,
+        "limit": safe_limit,
+        "offset": offset,
+    }
