@@ -1,0 +1,267 @@
+---METADATA---
+track: 5
+level: 10
+type: Security Hardening
+topic: Distributed Systems & Workers
+title: Idempotent Webhook Dispatcher with Lease Locks and Deduplication
+editableLanguage: rust
+editableFiles: src/idempotency_registry.rs, src/event_pipeline.rs
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Build a distributed webhook delivery engine across idempotency_registry.rs and event_pipeline.rs in Rust that prevents duplicate executions, handles concurrency leases, and records delivery statuses.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Incoming webhook calls fail to acquire leases and return locked state without running handlers.
+- Expected: Deduplicates events by event id, uses lease locks with expiration to guard in-flight processing, returns cached results on duplicate delivery, and executes handler safely.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: Idempotency keys, distributed leasing, and replay prevention (Search: "webhook idempotency key pattern distributed lock")
+- Syntax: Multi-file Rust modules, Result types, and FnOnce closures (Search: "rust lock lease manager pattern")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: If a lock lease is expired (now_ms >= record.expires_at_ms) and status is Processing, allow re-acquisition.
+- Tip: When handler execution fails with Err, release the lease so future retries can run immediately.
+
+WHERE TO WORK:
+- Edit: src/idempotency_registry.rs (Target methods: acquire_lease, mark_completed, release_lease, get_record)
+- Edit: src/event_pipeline.rs (Target function: process_webhook_event)
+- Reference: src/types.rs (EventStatus, WebhookEvent, DispatchStatus, DispatchResult)
+
+HOW TO APPROACH THIS:
+1. In src/idempotency_registry.rs, check if event is already Completed. If so, return false. If Processing and unexpired, return false. Otherwise, record Processing status with expires_at_ms = now_ms + lease_duration_ms and return true.
+2. In src/event_pipeline.rs, check if event is Completed. If so, return DispatchResult with Duplicate status and cached response.
+3. Attempt to acquire lease (duration 5000ms). If failed, return Locked status.
+4. Execute handler. On Ok(res), mark event Completed with response and return Processed status. On Err(err), release lease and return Err(err).
+
+EDGE CASES TO WATCH:
+- Expired in-flight lease: allows re-acquisition and processing.
+- Duplicate completed event: returns cached result without re-executing handler.
+- Concurrent duplicate: returns Locked status.
+
+---FILE: src/types.rs (readonly)---
+use std::collections::HashMap;
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum EventStatus {
+    Pending,
+    Processing,
+    Completed,
+    Failed,
+}
+
+#[derive(Debug, Clone)]
+pub struct WebhookEvent {
+    pub id: String,
+    pub event_type: String,
+    pub payload: HashMap<String, String>,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub enum DispatchStatus {
+    Processed,
+    Duplicate,
+    Locked,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub struct DispatchResult {
+    pub status: DispatchStatus,
+    pub event_id: String,
+    pub response: Option<String>,
+}
+
+---FILE: src/idempotency_registry.rs---
+use std::collections::HashMap;
+use crate::types::EventStatus;
+
+#[derive(Clone, Debug)]
+pub struct LeaseRecord {
+    pub status: EventStatus,
+    pub expires_at_ms: i64,
+    pub result: Option<String>,
+}
+
+pub struct IdempotencyRegistry {
+    records: HashMap<String, LeaseRecord>,
+}
+
+impl IdempotencyRegistry {
+    pub fn new() -> Self {
+        Self {
+            records: HashMap::new(),
+        }
+    }
+
+    pub fn acquire_lease(&mut self, event_id: &str, lease_duration_ms: i64, now_ms: i64) -> bool {
+        // TODO: Return true if lease acquired; false if already processing or completed
+        false
+    }
+
+    pub fn mark_completed(&mut self, event_id: &str, result: Option<String>) {
+        // TODO: Set status to Completed and store result
+    }
+
+    pub fn release_lease(&mut self, event_id: &str) {
+        // TODO: Delete or reset lease on failure
+    }
+
+    pub fn get_record(&self, event_id: &str) -> Option<&LeaseRecord> {
+        self.records.get(event_id)
+    }
+}
+
+---FILE: src/event_pipeline.rs---
+use crate::idempotency_registry::IdempotencyRegistry;
+use crate::types::{DispatchResult, DispatchStatus, WebhookEvent};
+
+pub fn process_webhook_event<F>(
+    registry: &mut IdempotencyRegistry,
+    event: &WebhookEvent,
+    now_ms: i64,
+    handler: F,
+) -> Result<DispatchResult, String>
+where
+    F: FnOnce(&WebhookEvent) -> Result<String, String>,
+{
+    // TODO: 1. Check existing record for completion
+    // 2. Try acquire lease (lease_duration_ms = 5000)
+    // 3. Execute handler, mark completed, or release on error
+    Ok(DispatchResult {
+        status: DispatchStatus::Locked,
+        event_id: event.id.clone(),
+        response: None,
+    })
+}
+
+---TESTS---
+Input: let mut reg = IdempotencyRegistry::new(); let evt = WebhookEvent { id: "evt_1".to_string(), event_type: "payment".to_string(), payload: HashMap::new() }; process_webhook_event(&mut reg, &evt, 1000, |_| Ok("paid".to_string()))
+Expected: Ok(DispatchResult { status: DispatchStatus::Processed, event_id: "evt_1".to_string(), response: Some("paid".to_string()) })
+Description: First event delivery executes handler and records completion
+
+Input: let mut reg = IdempotencyRegistry::new(); let evt = WebhookEvent { id: "evt_1".to_string(), event_type: "payment".to_string(), payload: HashMap::new() }; process_webhook_event(&mut reg, &evt, 1000, |_| Ok("paid".to_string())).unwrap(); process_webhook_event(&mut reg, &evt, 1100, |_| Ok("refunded".to_string()))
+Expected: Ok(DispatchResult { status: DispatchStatus::Duplicate, event_id: "evt_1".to_string(), response: Some("paid".to_string()) })
+Description: Duplicate event returns cached response without re-executing handler
+
+Input: let mut reg = IdempotencyRegistry::new(); reg.acquire_lease("evt_2", 5000, 1000); let evt = WebhookEvent { id: "evt_2".to_string(), event_type: "payment".to_string(), payload: HashMap::new() }; process_webhook_event(&mut reg, &evt, 2000, |_| Ok("ok".to_string()))
+Expected: Ok(DispatchResult { status: DispatchStatus::Locked, event_id: "evt_2".to_string(), response: None })
+Description: Concurrent request during active lease returns Locked status
+
+---REFERENCE---
+// src/idempotency_registry.rs
+use std::collections::HashMap;
+use crate::types::EventStatus;
+
+#[derive(Clone, Debug)]
+pub struct LeaseRecord {
+    pub status: EventStatus,
+    pub expires_at_ms: i64,
+    pub result: Option<String>,
+}
+
+pub struct IdempotencyRegistry {
+    records: HashMap<String, LeaseRecord>,
+}
+
+impl IdempotencyRegistry {
+    pub fn new() -> Self {
+        Self {
+            records: HashMap::new(),
+        }
+    }
+
+    pub fn acquire_lease(&mut self, event_id: &str, lease_duration_ms: i64, now_ms: i64) -> bool {
+        if let Some(existing) = self.records.get(event_id) {
+            if existing.status == EventStatus::Completed {
+                return false;
+            }
+            if existing.status == EventStatus::Processing && now_ms < existing.expires_at_ms {
+                return false;
+            }
+        }
+
+        self.records.insert(
+            event_id.to_string(),
+            LeaseRecord {
+                status: EventStatus::Processing,
+                expires_at_ms: now_ms + lease_duration_ms,
+                result: None,
+            },
+        );
+        true
+    }
+
+    pub fn mark_completed(&mut self, event_id: &str, result: Option<String>) {
+        self.records.insert(
+            event_id.to_string(),
+            LeaseRecord {
+                status: EventStatus::Completed,
+                expires_at_ms: i64::MAX,
+                result,
+            },
+        );
+    }
+
+    pub fn release_lease(&mut self, event_id: &str) {
+        if let Some(existing) = self.records.get(event_id) {
+            if existing.status != EventStatus::Completed {
+                self.records.remove(event_id);
+            }
+        }
+    }
+
+    pub fn get_record(&self, event_id: &str) -> Option<&LeaseRecord> {
+        self.records.get(event_id)
+    }
+}
+
+// src/event_pipeline.rs
+use crate::idempotency_registry::IdempotencyRegistry;
+use crate::types::{DispatchResult, DispatchStatus, EventStatus, WebhookEvent};
+
+pub fn process_webhook_event<F>(
+    registry: &mut IdempotencyRegistry,
+    event: &WebhookEvent,
+    now_ms: i64,
+    handler: F,
+) -> Result<DispatchResult, String>
+where
+    F: FnOnce(&WebhookEvent) -> Result<String, String>,
+{
+    if let Some(existing) = registry.get_record(&event.id) {
+        if existing.status == EventStatus::Completed {
+            return Ok(DispatchResult {
+                status: DispatchStatus::Duplicate,
+                event_id: event.id.clone(),
+                response: existing.result.clone(),
+            });
+        }
+    }
+
+    let acquired = registry.acquire_lease(&event.id, 5000, now_ms);
+    if !acquired {
+        return Ok(DispatchResult {
+            status: DispatchStatus::Locked,
+            event_id: event.id.clone(),
+            response: None,
+        });
+    }
+
+    match handler(event) {
+        Ok(res) => {
+            registry.mark_completed(&event.id, Some(res.clone()));
+            Ok(DispatchResult {
+                status: DispatchStatus::Processed,
+                event_id: event.id.clone(),
+                response: Some(res),
+            })
+        }
+        Err(err) => {
+            registry.release_lease(&event.id);
+            Err(err)
+        }
+    }
+}

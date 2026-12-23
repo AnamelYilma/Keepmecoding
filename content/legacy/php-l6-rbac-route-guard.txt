@@ -1,0 +1,225 @@
+---METADATA---
+track: 1
+level: 6
+type: Security Hardening
+topic: Auth, JWT & Sessions
+title: RBAC Hierarchical Policy Resolver and Route Guard
+editableLanguage: php
+editableFiles: src/policy.php, src/route_guard.php
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Build a multi-file Role-Based Access Control (RBAC) engine that resolves inherited role permissions in policy.php and enforces route authorization decisions with custom denial codes in route_guard.php.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Route access is unguarded or checks only direct role strings without considering permission hierarchy or resource ownership.
+- Expected: Resolves transitive permissions from role inheritance trees, checks required permissions for route actions, and permits resource owners when configured.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: Hierarchical RBAC and resource ownership policies (Search: "hierarchical rbac permissions architecture")
+- Syntax: Multi-file PHP require_once, recursion, and array deduplication (Search: "php role hierarchy permission resolver")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Avoid infinite loops when resolving role inheritance by tracking visited roles.
+- Tip: If a policy has allowOwner: true, check if user->id === resource->ownerId before denying access.
+
+WHERE TO WORK:
+- Edit: src/policy.php (Target functions: resolveUserPermissions, hasPermission)
+- Edit: src/route_guard.php (Target function: evaluateRouteAccess)
+- Reference: src/types.php (Companion UserContext, ResourceContext, RoutePolicy, AccessReason)
+
+HOW TO APPROACH THIS:
+1. In src/policy.php, implement resolveUserPermissions to traverse assigned roles and inherited sub-roles, collecting all permissions into a list of unique strings.
+2. In src/policy.php, implement hasPermission to verify if the resolved permissions contain the required permission.
+3. In src/route_guard.php, implement evaluateRouteAccess to check the RoutePolicy against user permissions and resource ownership.
+4. Return a structured AccessDecision: ['allowed' => true] or ['allowed' => false, 'reason' => 'insufficient_permissions' | 'unauthenticated'].
+
+EDGE CASES TO WATCH:
+- Unauthenticated user: returns ['allowed' => false, 'reason' => 'unauthenticated'].
+- Resource owner override: user lacks permission but is resource owner -> ['allowed' => true].
+
+---FILE: src/types.php (readonly)---
+<?php
+
+declare(strict_types=1);
+
+final readonly class UserContext
+{
+    /**
+     * @param string[] $roles e.g. ['admin', 'editor', 'viewer']
+     */
+    public function __construct(
+        public string $id,
+        public array $roles
+    ) {}
+}
+
+final readonly class ResourceContext
+{
+    public function __construct(
+        public string $ownerId
+    ) {}
+}
+
+final readonly class RoutePolicy
+{
+    public function __construct(
+        public ?string $requiredPermission = null,
+        public bool $allowOwner = false
+    ) {}
+}
+
+final class AccessReason
+{
+    public const UNAUTHENTICATED = 'unauthenticated';
+    public const INSUFFICIENT_PERMISSIONS = 'insufficient_permissions';
+}
+
+---FILE: src/policy.php---
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/types.php';
+
+const ROLE_HIERARCHY = [
+    'viewer' => ['permissions' => ['read'], 'inherits' => []],
+    'editor' => ['permissions' => ['write'], 'inherits' => ['viewer']],
+    'admin' => ['permissions' => ['delete', 'publish'], 'inherits' => ['editor']],
+];
+
+/**
+ * @param string[] $roles
+ * @return string[]
+ */
+function resolveUserPermissions(array $roles): array
+{
+    // TODO: Traverse roles and role inheritance to gather all distinct permissions
+    return [];
+}
+
+/**
+ * @param string[] $userPermissions
+ */
+function hasPermission(array $userPermissions, string $required): bool
+{
+    // TODO: Check if required permission is present in permissions list
+    return false;
+}
+
+---FILE: src/route_guard.php---
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/types.php';
+require_once __DIR__ . '/policy.php';
+
+/**
+ * @return array{allowed: bool, reason?: string}
+ */
+function evaluateRouteAccess(
+    ?UserContext $user,
+    ?ResourceContext $resource,
+    RoutePolicy $policy
+): array {
+    // TODO: 1. Check if user is present
+    // 2. Check resource ownership bypass if policy->allowOwner is true
+    // 3. Check resolved permissions against policy->requiredPermission
+    return ['allowed' => false, 'reason' => AccessReason::UNAUTHENTICATED];
+}
+
+---TESTS---
+Input: evaluateRouteAccess(new UserContext("u1", ["admin"]), null, new RoutePolicy("read"))
+Expected: ['allowed' => true]
+Description: Admin inherits viewer read permission and is granted access
+
+Input: evaluateRouteAccess(new UserContext("u2", ["viewer"]), null, new RoutePolicy("write"))
+Expected: ['allowed' => false, 'reason' => 'insufficient_permissions']
+Description: Viewer lacks write permission and is denied
+
+Input: evaluateRouteAccess(new UserContext("u3", ["viewer"]), new ResourceContext("u3"), new RoutePolicy("write", true))
+Expected: ['allowed' => true]
+Description: Resource owner bypasses required permission when allowOwner is enabled
+
+Input: evaluateRouteAccess(null, null, new RoutePolicy("read"))
+Expected: ['allowed' => false, 'reason' => 'unauthenticated']
+Description: Unauthenticated user is denied with unauthenticated reason
+
+---REFERENCE---
+<?php
+
+declare(strict_types=1);
+
+// src/policy.php
+require_once __DIR__ . '/types.php';
+
+const ROLE_HIERARCHY = [
+    'viewer' => ['permissions' => ['read'], 'inherits' => []],
+    'editor' => ['permissions' => ['write'], 'inherits' => ['viewer']],
+    'admin' => ['permissions' => ['delete', 'publish'], 'inherits' => ['editor']],
+];
+
+function resolveUserPermissions(array $roles): array
+{
+    $permissions = [];
+    $visited = [];
+
+    $collect = function (string $role) use (&$collect, &$permissions, &$visited): void {
+        if (isset($visited[$role])) {
+            return;
+        }
+        $visited[$role] = true;
+
+        $config = ROLE_HIERARCHY[$role] ?? null;
+        if ($config === null) {
+            return;
+        }
+
+        foreach ($config['permissions'] as $p) {
+            $permissions[$p] = true;
+        }
+
+        foreach ($config['inherits'] as $parent) {
+            $collect($parent);
+        }
+    };
+
+    foreach ($roles as $role) {
+        $collect($role);
+    }
+
+    return array_keys($permissions);
+}
+
+function hasPermission(array $userPermissions, string $required): bool
+{
+    return in_array($required, $userPermissions, true);
+}
+
+// src/route_guard.php
+function evaluateRouteAccess(
+    ?UserContext $user,
+    ?ResourceContext $resource,
+    RoutePolicy $policy
+): array {
+    if ($user === null) {
+        return ['allowed' => false, 'reason' => AccessReason::UNAUTHENTICATED];
+    }
+
+    if ($policy->allowOwner && $resource !== null && $resource->ownerId === $user->id) {
+        return ['allowed' => true];
+    }
+
+    if ($policy->requiredPermission !== null) {
+        $permissions = resolveUserPermissions($user->roles);
+        if (!hasPermission($permissions, $policy->requiredPermission)) {
+            return ['allowed' => false, 'reason' => AccessReason::INSUFFICIENT_PERMISSIONS];
+        }
+    }
+
+    return ['allowed' => true];
+}

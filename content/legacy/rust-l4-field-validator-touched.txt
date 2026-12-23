@@ -1,0 +1,110 @@
+---METADATA---
+track: 5
+level: 4
+type: Build Feature
+topic: Distributed Systems & Workers
+title: Exponential Backoff and Retry State Machine
+editableLanguage: rust
+editableFiles: src/solution.rs
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Build an exponential backoff retry decision engine in Rust that calculates the next delay in milliseconds, clamps to maximum duration, and enforces maximum retry limits.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: The function stub returns default zero values without calculating progressive backoff delays or capping retries.
+- Expected: calculate_backoff multiplies initial_ms by multiplier for each completed attempt, clamps the result to max_ms, and sets should_retry to false once max_retries is reached.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: Exponential backoff algorithm for network resilience (Search: "exponential backoff retry algorithm rust")
+- Syntax: Rust structs, type casting (u64 / f64), and cmp min (Search: "rust u64 f64 min clamp")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: For attempt 0 (first retry after initial failure), the delay is initial_ms.
+- Tip: Clamp calculated delay so it never exceeds max_ms.
+- Tip: If attempt >= max_retries, return should_retry: false and next_delay_ms: 0.
+
+WHERE TO WORK:
+- Edit: src/solution.rs (Target function: calculate_backoff)
+- Reference: src/types.rs (readonly BackoffConfig and RetryDecision structs)
+
+HOW TO APPROACH THIS:
+1. Check if attempt >= cfg.max_retries. If so, return should_retry: false with 0 delay.
+2. Calculate delay: initial_ms * (multiplier ^ attempt).
+3. Clamp delay to max_ms.
+4. Return RetryDecision with should_retry: true, clamped next_delay_ms, and attempt + 1.
+
+EDGE CASES TO WATCH:
+- Max retries reached: attempt >= max_retries returns should_retry: false.
+- Attempt 0: returns initial_ms with attempt = 1.
+- Excessive delay: large multipliers clamp cleanly to max_ms.
+
+---FILE: src/types.rs (readonly)---
+#[derive(Debug, PartialEq, Clone)]
+pub struct BackoffConfig {
+    pub initial_ms: u64,
+    pub max_ms: u64,
+    pub multiplier: f64,
+    pub max_retries: usize,
+}
+
+#[derive(Debug, PartialEq, Clone)]
+pub struct RetryDecision {
+    pub should_retry: bool,
+    pub next_delay_ms: u64,
+    pub attempt: usize,
+}
+
+---FILE: src/solution.rs---
+use crate::types::{BackoffConfig, RetryDecision};
+
+pub fn calculate_backoff(cfg: &BackoffConfig, attempt: usize) -> RetryDecision {
+    // TODO: Calculate exponential delay, clamp to max_ms, enforce max_retries, and return RetryDecision
+    RetryDecision {
+        should_retry: false,
+        next_delay_ms: 0,
+        attempt,
+    }
+}
+
+---TESTS---
+Input: let cfg = BackoffConfig { initial_ms: 100, max_ms: 1000, multiplier: 2.0, max_retries: 3 }; calculate_backoff(&cfg, 0)
+Expected: RetryDecision { should_retry: true, next_delay_ms: 100, attempt: 1 }
+Description: Attempt 0 returns initial interval and increments attempt count to 1
+
+Input: let cfg = BackoffConfig { initial_ms: 100, max_ms: 1000, multiplier: 2.0, max_retries: 3 }; calculate_backoff(&cfg, 3)
+Expected: RetryDecision { should_retry: false, next_delay_ms: 0, attempt: 3 }
+Description: Attempt matching max_retries rejects further retries
+
+Input: let cfg = BackoffConfig { initial_ms: 500, max_ms: 1000, multiplier: 3.0, max_retries: 5 }; calculate_backoff(&cfg, 2)
+Expected: RetryDecision { should_retry: true, next_delay_ms: 1000, attempt: 3 }
+Description: Multiplied interval exceeding max_ms is clamped to 1000ms
+
+---REFERENCE---
+use crate::types::{BackoffConfig, RetryDecision};
+
+pub fn calculate_backoff(cfg: &BackoffConfig, attempt: usize) -> RetryDecision {
+    if attempt >= cfg.max_retries {
+        return RetryDecision {
+            should_retry: false,
+            next_delay_ms: 0,
+            attempt,
+        };
+    }
+
+    let mut delay = cfg.initial_ms as f64;
+    for _ in 0..attempt {
+        delay *= cfg.multiplier;
+    }
+
+    let delay_ms = (delay as u64).min(cfg.max_ms);
+
+    RetryDecision {
+        should_retry: true,
+        next_delay_ms: delay_ms,
+        attempt: attempt + 1,
+    }
+}

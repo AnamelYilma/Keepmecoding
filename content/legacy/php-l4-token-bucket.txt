@@ -1,0 +1,154 @@
+---METADATA---
+track: 5
+level: 4
+type: Build Feature
+topic: Distributed Systems & Workers
+title: Token Bucket Rate Limiter with Time Refill
+editableLanguage: php
+editableFiles: src/solution.php
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Implement a Token Bucket algorithm that tracks request capacity and refills tokens over elapsed time based on a fill rate.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Capacity is static or consumes tokens without refilling over time.
+- Expected: Calculates tokens added based on elapsed seconds (elapsedSec * refillRatePerSec), caps at maxCapacity, and permits requests only when tokens >= requested.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: Token Bucket algorithm for API rate limiting (Search: "token bucket algorithm explained")
+- Syntax: PHP class properties and min clamping (Search: "token bucket rate limiter php")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Remember to update lastRefillSec whenever refilling.
+- Tip: Clamp tokens so it never exceeds maxCapacity.
+
+WHERE TO WORK:
+- Edit: src/solution.php (Target class: TokenBucket, method: consume)
+- Reference: src/types.php (RateLimitResultShape constants)
+
+HOW TO APPROACH THIS:
+1. On each operation, calculate elapsed time since last refill.
+2. Add elapsed * refillRatePerSec to tokens, capped at maxCapacity.
+3. Check if tokens >= tokensRequested. If so, decrement tokens and return ['allowed' => true, 'remainingTokens' => floor(tokens)].
+4. Otherwise, return ['allowed' => false, 'remainingTokens' => floor(tokens)].
+
+EDGE CASES TO WATCH:
+- Burst traffic: Cannot consume more than maxCapacity in a single burst.
+- Time moving backward: If nowSec < lastRefillSec, do not decrement tokens.
+
+---FILE: src/types.php (readonly)---
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Expected RateLimitResult array shape:
+ * ['allowed' => bool, 'remainingTokens' => int]
+ */
+interface RateLimitResultShape
+{
+    public const ALLOWED_KEY = 'allowed';
+    public const REMAINING_TOKENS_KEY = 'remainingTokens';
+}
+
+---FILE: src/solution.php---
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/types.php';
+
+class TokenBucket
+{
+    private float $tokens;
+    private int $lastRefillSec;
+
+    public function __construct(
+        public readonly float $maxCapacity,
+        public readonly float $refillRatePerSec,
+        int $initialTimeSec
+    ) {
+        $this->tokens = $maxCapacity;
+        $this->lastRefillSec = $initialTimeSec;
+    }
+
+    /**
+     * @return array{allowed: bool, remainingTokens: int}
+     */
+    public function consume(float $tokensRequested, int $nowSec): array
+    {
+        // TODO: Refill based on elapsed time, check capacity, and deduct tokens
+        return ['allowed' => true, 'remainingTokens' => (int) $this->tokens];
+    }
+}
+
+---TESTS---
+Input: $b = new TokenBucket(10.0, 2.0, 0); $b->consume(5.0, 0)
+Expected: ['allowed' => true, 'remainingTokens' => 5]
+Description: Consuming tokens within capacity succeeds and decrements count
+
+Input: $b = new TokenBucket(10.0, 2.0, 0); $b->consume(8.0, 0); $b->consume(5.0, 0)
+Expected: ['allowed' => false, 'remainingTokens' => 2]
+Description: Consuming more tokens than remaining capacity is rejected
+
+Input: $b = new TokenBucket(10.0, 2.0, 0); $b->consume(10.0, 0); $b->consume(3.0, 2)
+Expected: ['allowed' => true, 'remainingTokens' => 1]
+Description: Tokens refill over elapsed time (4 refilled after 2 seconds)
+
+---REFERENCE---
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/types.php';
+
+class TokenBucket
+{
+    private float $tokens;
+    private int $lastRefillSec;
+
+    public function __construct(
+        public readonly float $maxCapacity,
+        public readonly float $refillRatePerSec,
+        int $initialTimeSec
+    ) {
+        $this->tokens = $maxCapacity;
+        $this->lastRefillSec = $initialTimeSec;
+    }
+
+    private function refill(int $nowSec): void
+    {
+        if ($nowSec <= $this->lastRefillSec) {
+            return;
+        }
+        $elapsed = $nowSec - $this->lastRefillSec;
+        $added = $elapsed * $this->refillRatePerSec;
+        $this->tokens = min($this->maxCapacity, $this->tokens + $added);
+        $this->lastRefillSec = $nowSec;
+    }
+
+    /**
+     * @return array{allowed: bool, remainingTokens: int}
+     */
+    public function consume(float $tokensRequested, int $nowSec): array
+    {
+        $this->refill($nowSec);
+
+        if ($this->tokens >= $tokensRequested) {
+            $this->tokens -= $tokensRequested;
+            return [
+                'allowed' => true,
+                'remainingTokens' => (int) floor($this->tokens),
+            ];
+        }
+
+        return [
+            'allowed' => false,
+            'remainingTokens' => (int) floor($this->tokens),
+        ];
+    }
+}

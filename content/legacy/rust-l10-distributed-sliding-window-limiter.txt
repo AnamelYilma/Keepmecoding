@@ -1,0 +1,189 @@
+---METADATA---
+track: 5
+level: 10
+type: Security Hardening
+topic: Distributed Systems & Workers
+title: Sliding-Window Rate Limiter with Sub-Second Slicing and Drift Tolerance
+editableLanguage: rust
+editableFiles: src/sub_window_counter.rs, src/traffic_gate.rs
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Implement a high-throughput sliding-window rate limiter in Rust divided into granular sub-windows that tracks hit counters, evicts expired slices, and enforces request limits.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Always permits traffic with current_count = 0 without tracking hits or checking thresholds.
+- Expected: Slices window into multiple sub-windows (e.g., key = timestamp_ms / sub_window_ms), aggregates hits within (now_ms - window_ms, now_ms], and rejects requests once total hits reach max_requests.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: Sliding window counter rate limiting algorithm (Search: "sliding window counter rate limiting algorithm")
+- Syntax: Rust integer division for bucket slicing and HashMap retain for eviction (Search: "rust hashmap retain bucket counter")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Sub-window bucket key is timestamp_ms / sub_window_ms.
+- Tip: In prune_expired, remove buckets whose key is strictly less than (now_ms - window_ms) / sub_window_ms.
+- Tip: When current_count < max_requests, record the hit and return allowed: true with current_count + 1.
+
+WHERE TO WORK:
+- Edit: src/sub_window_counter.rs (Target methods: record_hit, get_window_count, prune_expired)
+- Edit: src/traffic_gate.rs (Target function: check_traffic_limit)
+- Reference: src/clock.rs (GateConfig, GateDecision)
+
+HOW TO APPROACH THIS:
+1. In src/sub_window_counter.rs, map sub-window keys (timestamp_ms / sub_window_ms) to count in a HashMap.
+2. In record_hit, increment the bucket count for timestamp_ms / sub_window_ms.
+3. In prune_expired, retain only keys >= (now_ms - window_ms) / sub_window_ms.
+4. In get_window_count, prune first, then sum all counts for keys in range [(now_ms - window_ms) / sub_window_ms, now_ms / sub_window_ms].
+5. In src/traffic_gate.rs, check if current count >= max_requests. If so, return allowed: false; otherwise record hit and return allowed: true with incremented count.
+
+EDGE CASES TO WATCH:
+- Window boundary: only hits within the active sliding window window_ms contribute to count.
+- Expired hits: past hits are pruned and do not block subsequent incoming traffic.
+
+---FILE: src/clock.rs (readonly)---
+#[derive(Debug, Clone, Copy)]
+pub struct GateConfig {
+    pub window_ms: i64,
+    pub sub_window_ms: i64,
+    pub max_requests: i64,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub struct GateDecision {
+    pub allowed: bool,
+    pub current_count: i64,
+    pub reset_ms: i64,
+}
+
+---FILE: src/sub_window_counter.rs---
+use std::collections::HashMap;
+
+pub struct SubWindowCounter {
+    buckets: HashMap<i64, i64>,
+}
+
+impl SubWindowCounter {
+    pub fn new() -> Self {
+        Self {
+            buckets: HashMap::new(),
+        }
+    }
+
+    pub fn record_hit(&mut self, timestamp_ms: i64, sub_window_ms: i64) {
+        // TODO: Calculate sub-window bucket key and increment count
+    }
+
+    pub fn get_window_count(&mut self, now_ms: i64, window_ms: i64, sub_window_ms: i64) -> i64 {
+        // TODO: Sum counts of all buckets falling within [now_ms - window_ms, now_ms]
+        0
+    }
+
+    pub fn prune_expired(&mut self, now_ms: i64, window_ms: i64, sub_window_ms: i64) {
+        // TODO: Remove buckets older than now_ms - window_ms
+    }
+}
+
+---FILE: src/traffic_gate.rs---
+use crate::clock::{GateConfig, GateDecision};
+use crate::sub_window_counter::SubWindowCounter;
+
+pub fn check_traffic_limit(
+    counter: &mut SubWindowCounter,
+    config: &GateConfig,
+    now_ms: i64,
+) -> GateDecision {
+    // TODO: 1. Prune expired buckets
+    // 2. Query current window count
+    // 3. If under limit, record hit and allow; otherwise reject
+    GateDecision {
+        allowed: true,
+        current_count: 0,
+        reset_ms: 0,
+    }
+}
+
+---TESTS---
+Input: let mut c = SubWindowCounter::new(); check_traffic_limit(&mut c, &GateConfig { window_ms: 10000, sub_window_ms: 1000, max_requests: 5 }, 1000)
+Expected: GateDecision { allowed: true, current_count: 1, reset_ms: 10000 }
+Description: First request within window is permitted and incremented
+
+Input: let mut c = SubWindowCounter::new(); let cfg = GateConfig { window_ms: 10000, sub_window_ms: 1000, max_requests: 5 }; for _ in 0..5 { check_traffic_limit(&mut c, &cfg, 1000); } check_traffic_limit(&mut c, &cfg, 1000)
+Expected: GateDecision { allowed: false, current_count: 5, reset_ms: 10000 }
+Description: Request exceeding 5 requests within sliding window is rejected
+
+Input: let mut c = SubWindowCounter::new(); let cfg = GateConfig { window_ms: 10000, sub_window_ms: 1000, max_requests: 5 }; for _ in 0..5 { check_traffic_limit(&mut c, &cfg, 1000); } check_traffic_limit(&mut c, &cfg, 12000)
+Expected: GateDecision { allowed: true, current_count: 1, reset_ms: 10000 }
+Description: Requests in past window expire, permitting new requests
+
+---REFERENCE---
+// src/sub_window_counter.rs
+use std::collections::HashMap;
+
+pub struct SubWindowCounter {
+    buckets: HashMap<i64, i64>,
+}
+
+impl SubWindowCounter {
+    pub fn new() -> Self {
+        Self {
+            buckets: HashMap::new(),
+        }
+    }
+
+    pub fn record_hit(&mut self, timestamp_ms: i64, sub_window_ms: i64) {
+        let key = timestamp_ms / sub_window_ms;
+        *self.buckets.entry(key).or_insert(0) += 1;
+    }
+
+    pub fn get_window_count(&mut self, now_ms: i64, window_ms: i64, sub_window_ms: i64) -> i64 {
+        self.prune_expired(now_ms, window_ms, sub_window_ms);
+        let min_time = now_ms - window_ms;
+        let min_key = min_time / sub_window_ms;
+        let max_key = now_ms / sub_window_ms;
+
+        let mut total = 0;
+        for key in min_key..=max_key {
+            if let Some(&count) = self.buckets.get(&key) {
+                total += count;
+            }
+        }
+        total
+    }
+
+    pub fn prune_expired(&mut self, now_ms: i64, window_ms: i64, sub_window_ms: i64) {
+        let min_time = now_ms - window_ms;
+        let min_key = min_time / sub_window_ms;
+        self.buckets.retain(|&k, _| k >= min_key);
+    }
+}
+
+// src/traffic_gate.rs
+use crate::clock::{GateConfig, GateDecision};
+use crate::sub_window_counter::SubWindowCounter;
+
+pub fn check_traffic_limit(
+    counter: &mut SubWindowCounter,
+    config: &GateConfig,
+    now_ms: i64,
+) -> GateDecision {
+    counter.prune_expired(now_ms, config.window_ms, config.sub_window_ms);
+    let current_count = counter.get_window_count(now_ms, config.window_ms, config.sub_window_ms);
+
+    if current_count >= config.max_requests {
+        GateDecision {
+            allowed: false,
+            current_count,
+            reset_ms: config.window_ms,
+        }
+    } else {
+        counter.record_hit(now_ms, config.sub_window_ms);
+        GateDecision {
+            allowed: true,
+            current_count: current_count + 1,
+            reset_ms: config.window_ms,
+        }
+    }
+}

@@ -1,0 +1,210 @@
+---METADATA---
+track: 2
+level: 6
+type: Build Feature
+topic: State & Async Race Conditions
+title: Optimistic Locking Store with Conflict Resolution
+editableLanguage: rust
+editableFiles: src/versioned_store.rs, src/mutation_coordinator.rs
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Build a multi-file optimistic concurrency store in Rust where document updates check version tags and conflict handlers are triggered when concurrent mutations conflict.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: update_with_version always fails with NotFound without checking or updating store documents.
+- Expected: Verifies expected_version matches document.version; increments version by 1 and merges new_data on match; returns Conflict with current_version on mismatch; triggers on_conflict callback.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: Optimistic Concurrency Control (OCC) and version numbers (Search: "optimistic concurrency control version field")
+- Syntax: Rust HashMap entry/get_mut, FnOnce closures, and enum return types (Search: "rust hashmap mutable update closure")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Always increment version by 1 on every successful mutation.
+- Tip: In mutation_coordinator.rs, invoke on_conflict callback with the latest document state when a conflict occurs.
+
+WHERE TO WORK:
+- Edit: src/versioned_store.rs (Target methods: insert, get, update_with_version)
+- Edit: src/mutation_coordinator.rs (Target function: execute_optimistic_mutation)
+- Reference: src/models.rs (VersionedDoc, MutationFailure, MutationOutcome)
+
+HOW TO APPROACH THIS:
+1. In src/versioned_store.rs, check if document exists. If not, return MutationOutcome::Failure(MutationFailure::NotFound).
+2. Check if existing.version == expected_version. If mismatched, return MutationOutcome::Failure(MutationFailure::Conflict { current_version: existing.version }).
+3. Bump existing.version by 1, merge new_data key-values, and return MutationOutcome::Success with updated doc.
+4. In src/mutation_coordinator.rs, run update_with_version. If outcome is Conflict and on_conflict is provided, retrieve document and invoke callback.
+
+EDGE CASES TO WATCH:
+- Document not found: returns Failure(MutationFailure::NotFound).
+- Version mismatch: returns Failure(MutationFailure::Conflict { current_version }).
+
+---FILE: src/models.rs (readonly)---
+use std::collections::HashMap;
+
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub struct VersionedDoc {
+    pub id: String,
+    pub version: i64,
+    pub data: HashMap<String, String>,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub enum MutationFailure {
+    Conflict { current_version: i64 },
+    NotFound,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub enum MutationOutcome {
+    Success { doc: VersionedDoc },
+    Failure(MutationFailure),
+}
+
+---FILE: src/versioned_store.rs---
+use std::collections::HashMap;
+use crate::models::{MutationFailure, MutationOutcome, VersionedDoc};
+
+pub struct VersionedStore {
+    docs: HashMap<String, VersionedDoc>,
+}
+
+impl VersionedStore {
+    pub fn new() -> Self {
+        Self {
+            docs: HashMap::new(),
+        }
+    }
+
+    pub fn insert(&mut self, doc: VersionedDoc) {
+        self.docs.insert(doc.id.clone(), doc);
+    }
+
+    pub fn get(&self, id: &str) -> Option<VersionedDoc> {
+        self.docs.get(id).cloned()
+    }
+
+    pub fn update_with_version(
+        &mut self,
+        id: &str,
+        expected_version: i64,
+        new_data: HashMap<String, String>,
+    ) -> MutationOutcome {
+        // TODO: Verify expected_version matches current version, increment version, and save
+        MutationOutcome::Failure(MutationFailure::NotFound)
+    }
+}
+
+---FILE: src/mutation_coordinator.rs---
+use std::collections::HashMap;
+use crate::models::{MutationOutcome, VersionedDoc};
+use crate::versioned_store::VersionedStore;
+
+pub fn execute_optimistic_mutation<F>(
+    store: &mut VersionedStore,
+    id: &str,
+    expected_version: i64,
+    new_data: HashMap<String, String>,
+    on_conflict: Option<F>,
+) -> MutationOutcome
+where
+    F: FnOnce(&VersionedDoc),
+{
+    // TODO: Execute update, call on_conflict callback if conflict occurs, return outcome
+    store.update_with_version(id, expected_version, new_data)
+}
+
+---TESTS---
+Input: let mut s = VersionedStore::new(); let mut d = HashMap::new(); d.insert("name".to_string(), "A".to_string()); s.insert(VersionedDoc { id: "doc1".to_string(), version: 1, data: d }); let mut up = HashMap::new(); up.insert("name".to_string(), "B".to_string()); s.update_with_version("doc1", 1, up)
+Expected: MutationOutcome::Success { doc: VersionedDoc { id: "doc1".to_string(), version: 2, data: [("name".to_string(), "B".to_string())].into_iter().collect() } }
+Description: Matching version successfully updates document and increments version to 2
+
+Input: let mut s = VersionedStore::new(); let mut d = HashMap::new(); d.insert("name".to_string(), "A".to_string()); s.insert(VersionedDoc { id: "doc1".to_string(), version: 2, data: d }); let mut up = HashMap::new(); up.insert("name".to_string(), "C".to_string()); s.update_with_version("doc1", 1, up)
+Expected: MutationOutcome::Failure(MutationFailure::Conflict { current_version: 2 })
+Description: Stale version 1 on version 2 document is rejected with conflict reason
+
+Input: let mut s = VersionedStore::new(); let mut up = HashMap::new(); up.insert("name".to_string(), "X".to_string()); s.update_with_version("missing", 1, up)
+Expected: MutationOutcome::Failure(MutationFailure::NotFound)
+Description: Non-existent document ID returns not_found
+
+---REFERENCE---
+// src/versioned_store.rs
+use std::collections::HashMap;
+use crate::models::{MutationFailure, MutationOutcome, VersionedDoc};
+
+pub struct VersionedStore {
+    docs: HashMap<String, VersionedDoc>,
+}
+
+impl VersionedStore {
+    pub fn new() -> Self {
+        Self {
+            docs: HashMap::new(),
+        }
+    }
+
+    pub fn insert(&mut self, doc: VersionedDoc) {
+        self.docs.insert(doc.id.clone(), doc);
+    }
+
+    pub fn get(&self, id: &str) -> Option<VersionedDoc> {
+        self.docs.get(id).cloned()
+    }
+
+    pub fn update_with_version(
+        &mut self,
+        id: &str,
+        expected_version: i64,
+        new_data: HashMap<String, String>,
+    ) -> MutationOutcome {
+        let existing = match self.docs.get_mut(id) {
+            Some(doc) => doc,
+            None => return MutationOutcome::Failure(MutationFailure::NotFound),
+        };
+
+        if existing.version != expected_version {
+            return MutationOutcome::Failure(MutationFailure::Conflict {
+                current_version: existing.version,
+            });
+        }
+
+        existing.version += 1;
+        for (k, v) in new_data {
+            existing.data.insert(k, v);
+        }
+
+        MutationOutcome::Success {
+            doc: existing.clone(),
+        }
+    }
+}
+
+// src/mutation_coordinator.rs
+use std::collections::HashMap;
+use crate::models::{MutationFailure, MutationOutcome, VersionedDoc};
+use crate::versioned_store::VersionedStore;
+
+pub fn execute_optimistic_mutation<F>(
+    store: &mut VersionedStore,
+    id: &str,
+    expected_version: i64,
+    new_data: HashMap<String, String>,
+    on_conflict: Option<F>,
+) -> MutationOutcome
+where
+    F: FnOnce(&VersionedDoc),
+{
+    let outcome = store.update_with_version(id, expected_version, new_data);
+
+    if let MutationOutcome::Failure(MutationFailure::Conflict { .. }) = &outcome {
+        if let Some(cb) = on_conflict {
+            if let Some(current) = store.get(id) {
+                cb(&current);
+            }
+        }
+    }
+
+    outcome
+}

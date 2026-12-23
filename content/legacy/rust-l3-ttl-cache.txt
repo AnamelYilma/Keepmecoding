@@ -1,0 +1,137 @@
+---METADATA---
+track: 2
+level: 3
+type: Build Feature
+topic: Backend API & Middleware
+title: In-Memory TTL Cache with Expiration
+editableLanguage: rust
+editableFiles: src/solution.rs
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Implement a lightweight in-memory cache supporting set, get, and size operations with millisecond time-to-live (TTL) expiration in Rust.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: get returns None and size returns 0 without storing entries or checking expiration.
+- Expected: get(key, now_ms) returns Some(value) if unexpired, or None if expired. Expired entries are evicted when accessed. size(now_ms) returns count of valid entries.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: TTL caching and lazy eviction strategy (Search: "in memory ttl cache eviction pattern")
+- Syntax: Rust HashMap, generics with Clone trait, and Option return types (Search: "rust hashmap entry ttl cache")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Calculate expires_at as now_ms + ttl_ms.
+- Tip: In get(key, now_ms), if now_ms >= entry.expires_at, remove the entry from the map and return None.
+- Tip: In size(now_ms), evict all expired entries or count only active ones.
+
+WHERE TO WORK:
+- Edit: src/solution.rs (Target struct: MemoryCache<T>)
+
+HOW TO APPROACH THIS:
+1. Store values alongside their calculated expiration timestamp (now_ms + ttl_ms) in a HashMap.
+2. In get(), verify if now_ms >= expires_at. If expired, remove the entry and return None.
+3. In size(), prune expired entries and return the count of remaining active keys.
+
+EDGE CASES TO WATCH:
+- Exact boundary: now_ms == expires_at is considered expired.
+- Non-existent key: returns None without error.
+
+---FILE: src/solution.rs---
+use std::collections::HashMap;
+
+#[derive(Clone, Debug)]
+struct CacheEntry<T> {
+    value: T,
+    expires_at: i64,
+}
+
+pub struct MemoryCache<T> {
+    store: HashMap<String, CacheEntry<T>>,
+}
+
+impl<T: Clone> MemoryCache<T> {
+    pub fn new() -> Self {
+        Self {
+            store: HashMap::new(),
+        }
+    }
+
+    pub fn set(&mut self, key: &str, value: T, ttl_ms: i64, now_ms: i64) {
+        // TODO: Store value with calculated expiration timestamp
+    }
+
+    pub fn get(&mut self, key: &str, now_ms: i64) -> Option<T> {
+        // TODO: Return Some(value) if unexpired, or evict and return None if expired
+        None
+    }
+
+    pub fn size(&mut self, now_ms: i64) -> usize {
+        // TODO: Return count of currently valid unexpired entries
+        0
+    }
+}
+
+---TESTS---
+Input: let mut c = MemoryCache::new(); c.set("user:1", "Alice".to_string(), 1000, 100); c.get("user:1", 500)
+Expected: Some("Alice".to_string())
+Description: Retrieving key before TTL expiration returns stored value
+
+Input: let mut c = MemoryCache::new(); c.set("user:1", "Alice".to_string(), 1000, 100); c.get("user:1", 1200)
+Expected: None
+Description: Retrieving key after TTL expiration returns None
+
+Input: let mut c = MemoryCache::new(); c.set("a", 1, 500, 0); c.set("b", 2, 2000, 0); c.size(1000)
+Expected: 1
+Description: Size returns count of non-expired entries
+
+---REFERENCE---
+use std::collections::HashMap;
+
+#[derive(Clone, Debug)]
+struct CacheEntry<T> {
+    value: T,
+    expires_at: i64,
+}
+
+pub struct MemoryCache<T> {
+    store: HashMap<String, CacheEntry<T>>,
+}
+
+impl<T: Clone> MemoryCache<T> {
+    pub fn new() -> Self {
+        Self {
+            store: HashMap::new(),
+        }
+    }
+
+    pub fn set(&mut self, key: &str, value: T, ttl_ms: i64, now_ms: i64) {
+        self.store.insert(
+            key.to_string(),
+            CacheEntry {
+                value,
+                expires_at: now_ms + ttl_ms,
+            },
+        );
+    }
+
+    pub fn get(&mut self, key: &str, now_ms: i64) -> Option<T> {
+        if let Some(entry) = self.store.get(key) {
+            if now_ms >= entry.expires_at {
+                self.store.remove(key);
+                None
+            } else {
+                Some(entry.value.clone())
+            }
+        } else {
+            None
+        }
+    }
+
+    pub fn size(&mut self, now_ms: i64) -> usize {
+        self.store.retain(|_, entry| now_ms < entry.expires_at);
+        self.store.len()
+    }
+}

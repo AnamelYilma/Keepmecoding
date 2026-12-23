@@ -1,0 +1,225 @@
+---METADATA---
+track: 1
+level: 6
+type: Security Hardening
+topic: Auth, JWT & Sessions
+title: RBAC Hierarchical Policy Resolver and Route Guard
+editableLanguage: rust
+editableFiles: src/policy.rs, src/route_guard.rs
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Build a multi-file Role-Based Access Control (RBAC) engine in Rust that resolves inherited role permissions in policy.rs and enforces route authorization decisions with denial codes in route_guard.rs.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Route access returns unauthenticated for all requests without resolving permissions.
+- Expected: Resolves transitive permissions from role inheritance (Admin -> Editor -> Viewer), checks required permissions for route actions, and permits resource owners when allow_owner is configured.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: Hierarchical RBAC and resource ownership policies (Search: "hierarchical rbac permissions pattern")
+- Syntax: Multi-file Rust modules, HashSet, and match expressions (Search: "rust hashset collect permissions match")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Track visited roles when resolving inheritance to avoid circular recursion.
+- Tip: Role hierarchy: Viewer grants Read; Editor grants Write and inherits Viewer; Admin grants Delete, Publish, and inherits Editor.
+- Tip: If policy.allow_owner is true, compare user.id with resource.owner_id before denying access.
+
+WHERE TO WORK:
+- Edit: src/policy.rs (Target functions: resolve_user_permissions, has_permission)
+- Edit: src/route_guard.rs (Target function: evaluate_route_access)
+- Reference: src/types.rs (Role, Permission, UserContext, ResourceContext, RoutePolicy, AccessDecision)
+
+HOW TO APPROACH THIS:
+1. In src/policy.rs, implement resolve_user_permissions to traverse user roles and inherited roles, inserting all permissions into a HashSet.
+2. In src/policy.rs, implement has_permission to check if the required permission is contained in the set.
+3. In src/route_guard.rs, check if user is None; if so, return allowed: false with reason: Unauthenticated.
+4. If policy.allow_owner is true and resource.owner_id matches user.id, grant access.
+5. If policy has a required_permission, resolve permissions and check; if missing, return InsufficientPermissions.
+
+EDGE CASES TO WATCH:
+- Unauthenticated user (None): returns allowed = false, reason = Some(AccessReason::Unauthenticated).
+- Resource owner override: user lacks permission but is resource owner -> allowed = true.
+
+---FILE: src/types.rs (readonly)---
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+pub enum Role {
+    Admin,
+    Editor,
+    Viewer,
+}
+
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+pub enum Permission {
+    Read,
+    Write,
+    Delete,
+    Publish,
+}
+
+#[derive(Debug, Clone)]
+pub struct UserContext {
+    pub id: String,
+    pub roles: Vec<Role>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResourceContext {
+    pub owner_id: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RoutePolicy {
+    pub required_permission: Option<Permission>,
+    pub allow_owner: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub enum AccessReason {
+    Unauthenticated,
+    InsufficientPermissions,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub struct AccessDecision {
+    pub allowed: bool,
+    pub reason: Option<AccessReason>,
+}
+
+---FILE: src/policy.rs---
+use std::collections::HashSet;
+use crate::types::{Permission, Role};
+
+pub fn resolve_user_permissions(roles: &[Role]) -> HashSet<Permission> {
+    // TODO: Traverse roles and role inheritance to gather all distinct permissions
+    HashSet::new()
+}
+
+pub fn has_permission(user_permissions: &HashSet<Permission>, required: Permission) -> bool {
+    // TODO: Check if required permission is present in set
+    false
+}
+
+---FILE: src/route_guard.rs---
+use crate::policy::{has_permission, resolve_user_permissions};
+use crate::types::{AccessDecision, AccessReason, ResourceContext, RoutePolicy, UserContext};
+
+pub fn evaluate_route_access(
+    user: Option<&UserContext>,
+    resource: Option<&ResourceContext>,
+    policy: &RoutePolicy,
+) -> AccessDecision {
+    // TODO: 1. Check if user is present
+    // 2. Check resource ownership bypass if policy.allow_owner is true
+    // 3. Check resolved permissions against policy.required_permission
+    AccessDecision {
+        allowed: false,
+        reason: Some(AccessReason::Unauthenticated),
+    }
+}
+
+---TESTS---
+Input: evaluate_route_access(Some(&UserContext { id: "u1".to_string(), roles: vec![Role::Admin] }), None, &RoutePolicy { required_permission: Some(Permission::Read), allow_owner: false })
+Expected: AccessDecision { allowed: true, reason: None }
+Description: Admin inherits viewer read permission and is granted access
+
+Input: evaluate_route_access(Some(&UserContext { id: "u2".to_string(), roles: vec![Role::Viewer] }), None, &RoutePolicy { required_permission: Some(Permission::Write), allow_owner: false })
+Expected: AccessDecision { allowed: false, reason: Some(AccessReason::InsufficientPermissions) }
+Description: Viewer lacks write permission and is denied
+
+Input: evaluate_route_access(Some(&UserContext { id: "u3".to_string(), roles: vec![Role::Viewer] }), Some(&ResourceContext { owner_id: "u3".to_string() }), &RoutePolicy { required_permission: Some(Permission::Write), allow_owner: true })
+Expected: AccessDecision { allowed: true, reason: None }
+Description: Resource owner bypasses required permission when allow_owner is enabled
+
+Input: evaluate_route_access(None, None, &RoutePolicy { required_permission: Some(Permission::Read), allow_owner: false })
+Expected: AccessDecision { allowed: false, reason: Some(AccessReason::Unauthenticated) }
+Description: Unauthenticated user is denied with unauthenticated reason
+
+---REFERENCE---
+// src/policy.rs
+use std::collections::HashSet;
+use crate::types::{Permission, Role};
+
+pub fn resolve_user_permissions(roles: &[Role]) -> HashSet<Permission> {
+    let mut permissions = HashSet::new();
+    let mut visited = HashSet::new();
+
+    fn collect(role: Role, perms: &mut HashSet<Permission>, visited: &mut HashSet<Role>) {
+        if !visited.insert(role) {
+            return;
+        }
+
+        match role {
+            Role::Viewer => {
+                perms.insert(Permission::Read);
+            }
+            Role::Editor => {
+                perms.insert(Permission::Write);
+                collect(Role::Viewer, perms, visited);
+            }
+            Role::Admin => {
+                perms.insert(Permission::Delete);
+                perms.insert(Permission::Publish);
+                collect(Role::Editor, perms, visited);
+            }
+        }
+    }
+
+    for &role in roles {
+        collect(role, &mut permissions, &mut visited);
+    }
+
+    permissions
+}
+
+pub fn has_permission(user_permissions: &HashSet<Permission>, required: Permission) -> bool {
+    user_permissions.contains(&required)
+}
+
+// src/route_guard.rs
+use crate::policy::{has_permission, resolve_user_permissions};
+use crate::types::{AccessDecision, AccessReason, ResourceContext, RoutePolicy, UserContext};
+
+pub fn evaluate_route_access(
+    user: Option<&UserContext>,
+    resource: Option<&ResourceContext>,
+    policy: &RoutePolicy,
+) -> AccessDecision {
+    let user = match user {
+        Some(u) => u,
+        None => {
+            return AccessDecision {
+                allowed: false,
+                reason: Some(AccessReason::Unauthenticated),
+            };
+        }
+    };
+
+    if policy.allow_owner {
+        if let Some(res) = resource {
+            if res.owner_id == user.id {
+                return AccessDecision {
+                    allowed: true,
+                    reason: None,
+                };
+            }
+        }
+    }
+
+    if let Some(req_perm) = policy.required_permission {
+        let perms = resolve_user_permissions(&user.roles);
+        if !has_permission(&perms, req_perm) {
+            return AccessDecision {
+                allowed: false,
+                reason: Some(AccessReason::InsufficientPermissions),
+            };
+        }
+    }
+
+    AccessDecision {
+        allowed: true,
+        reason: None,
+    }
+}

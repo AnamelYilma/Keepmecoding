@@ -1,0 +1,112 @@
+---METADATA---
+track: 2
+level: 4
+type: Build Feature
+topic: Frontend UI & Forms
+title: Form Field Touched State and Error Visibility Manager
+editableLanguage: python
+editableFiles: solution.py
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Build an immutable form field state manager that tracks value, touched status, and shows validation errors only after a field has been touched.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Errors are displayed prematurely before the user interacts with the input.
+- Expected: update_field updates value and evaluates error, but get_visible_error returns None until touch_field is called.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: Form touched states and error visibility UX (Search: "form validation touched state pattern python")
+- Syntax: Python dataclass and immutable state objects (Search: "python dataclass frozen true replace")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Never mutate the original FieldState object; return a new FieldState with updated properties.
+- Tip: When value is corrected, error should become None immediately.
+
+WHERE TO WORK:
+- Edit: solution.py (Target functions: create_field, update_field, touch_field, get_visible_error)
+- Reference: types.py (FieldState dataclass)
+
+HOW TO APPROACH THIS:
+1. Implement create_field to return FieldState(value=initial_value, touched=False, error=validator(initial_value)).
+2. In update_field, re-validate the new value and return updated state while preserving touched status.
+3. In touch_field, return a new state with touched=True.
+4. In get_visible_error, return state.error only if state.touched is True.
+
+EDGE CASES TO WATCH:
+- Untouched field with bad value: get_visible_error returns None.
+- Touched field with valid value: get_visible_error returns None.
+
+---FILE: types.py (readonly)---
+from dataclasses import dataclass
+from typing import Callable
+
+@dataclass(frozen=True)
+class FieldState:
+    value: str
+    touched: bool
+    error: str | None
+
+ValidatorFn = Callable[[str], str | None]
+
+---FILE: solution.py---
+from types import FieldState, ValidatorFn
+
+def create_field(initial_value: str, validator: ValidatorFn) -> FieldState:
+    # TODO: Initialize field state
+    return FieldState(value=initial_value, touched=False, error=None)
+
+def update_field(field: FieldState, new_value: str, validator: ValidatorFn) -> FieldState:
+    # TODO: Return new state with updated value and re-validated error
+    return field
+
+def touch_field(field: FieldState) -> FieldState:
+    # TODO: Mark field as touched
+    return field
+
+def get_visible_error(field: FieldState) -> str | None:
+    # TODO: Return error only when touched is True
+    return None
+
+---TESTS---
+Input: f = create_field("", lambda v: None if v else "Required"); get_visible_error(f)
+Expected: None
+Description: Untouched invalid field hides error message
+
+Input: f = create_field("", lambda v: None if v else "Required"); get_visible_error(touch_field(f))
+Expected: "Required"
+Description: Touched invalid field reveals error message
+
+Input: f = touch_field(create_field("", lambda v: None if len(v) >= 3 else "Too short")); get_visible_error(update_field(f, "Valid", lambda v: None if len(v) >= 3 else "Too short"))
+Expected: None
+Description: Updating touched field with valid input clears error
+
+---REFERENCE---
+from types import FieldState, ValidatorFn
+
+def create_field(initial_value: str, validator: ValidatorFn) -> FieldState:
+    return FieldState(
+        value=initial_value,
+        touched=False,
+        error=validator(initial_value),
+    )
+
+def update_field(field: FieldState, new_value: str, validator: ValidatorFn) -> FieldState:
+    return FieldState(
+        value=new_value,
+        touched=field.touched,
+        error=validator(new_value),
+    )
+
+def touch_field(field: FieldState) -> FieldState:
+    return FieldState(
+        value=field.value,
+        touched=True,
+        error=field.error,
+    )
+
+def get_visible_error(field: FieldState) -> str | None:
+    return field.error if field.touched else None

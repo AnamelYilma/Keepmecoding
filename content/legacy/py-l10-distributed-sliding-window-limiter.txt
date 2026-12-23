@@ -1,0 +1,157 @@
+---METADATA---
+track: 5
+level: 10
+type: Security Hardening
+topic: Distributed Systems & Workers
+title: Sliding-Window Rate Limiter with Sub-Second Slicing and Drift Tolerance
+editableLanguage: python
+editableFiles: sub_window_counter.py, traffic_gate.py
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Implement a high-throughput sliding-window rate limiter divided into granular sub-windows that tracks hit counters, evicts expired slices, and compensates for clock drift.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Uses fixed window counters that allow 2x burst traffic across window boundaries.
+- Expected: Slices window into multiple sub-windows (e.g. 10 slices of 1s in a 10s window), dynamically summing hits within (now_ms - window_ms, now_ms] and rejecting traffic exceeding max_requests.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: Sliding window counter algorithm vs fixed window (Search: "sliding window counter rate limiting algorithm python")
+- Syntax: Modular arithmetic, dictionary pruning, and integer flooring (Search: "sliding window log counter python")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Sub-window key can be math.floor(timestamp_ms / sub_window_ms).
+- Tip: Delete sub-windows whose timestamp <= now_ms - window_ms to prevent memory leak.
+
+WHERE TO WORK:
+- Edit: sub_window_counter.py (Target methods: record_hit, get_window_count, prune_expired)
+- Edit: traffic_gate.py (Target function: check_traffic_limit)
+- Reference: clock.py (GateConfig, GateDecision)
+
+HOW TO APPROACH THIS:
+1. In sub_window_counter.py, map sub-window keys to integer hit counts.
+2. In record_hit, increment the count for current sub-window.
+3. In get_window_count, aggregate counts from all active sub-windows within the sliding window.
+4. In traffic_gate.py, check if total count exceeds max_requests. Return decision dictionary.
+
+EDGE CASES TO WATCH:
+- Clock drift: Small negative timestamp variations within 100ms tolerance must be handled safely.
+- Boundary transitions: Smoothly transitions traffic without doubling rate at boundary.
+
+---FILE: clock.py (readonly)---
+from dataclasses import dataclass
+from typing import TypedDict
+
+@dataclass
+class GateConfig:
+    window_ms: int
+    sub_window_ms: int
+    max_requests: int
+
+class GateDecision(TypedDict):
+    allowed: bool
+    current_count: int
+    reset_ms: int
+
+---FILE: sub_window_counter.py---
+class SubWindowCounter:
+    def __init__(self):
+        self._buckets: dict[int, int] = {}
+
+    def record_hit(self, timestamp_ms: int, sub_window_ms: int) -> None:
+        # TODO: Calculate sub-window bucket key and increment count
+        pass
+
+    def get_window_count(self, now_ms: int, window_ms: int, sub_window_ms: int) -> int:
+        # TODO: Sum counts of all buckets falling within [now_ms - window_ms, now_ms]
+        return 0
+
+    def prune_expired(self, now_ms: int, window_ms: int, sub_window_ms: int) -> None:
+        # TODO: Remove buckets older than now_ms - window_ms
+        pass
+
+---FILE: traffic_gate.py---
+from clock import GateConfig, GateDecision
+from sub_window_counter import SubWindowCounter
+
+def check_traffic_limit(
+    counter: SubWindowCounter,
+    config: GateConfig,
+    now_ms: int
+) -> GateDecision:
+    # TODO: 1. Prune expired buckets
+    # 2. Query current window count
+    # 3. If under limit, record hit and allow; otherwise reject
+    return {"allowed": True, "current_count": 0, "reset_ms": 0}
+
+---TESTS---
+Input: c = SubWindowCounter(); check_traffic_limit(c, GateConfig(window_ms=10000, sub_window_ms=1000, max_requests=5), 1000)
+Expected: {"allowed": True, "current_count": 1, "reset_ms": 10000}
+Description: First request within window is permitted and incremented
+
+Input: c = SubWindowCounter(); [check_traffic_limit(c, GateConfig(window_ms=10000, sub_window_ms=1000, max_requests=5), 1000) for _ in range(5)]; check_traffic_limit(c, GateConfig(window_ms=10000, sub_window_ms=1000, max_requests=5), 1000)
+Expected: {"allowed": False, "current_count": 5, "reset_ms": 10000}
+Description: Request exceeding 5 requests within sliding window is rejected
+
+Input: c = SubWindowCounter(); [check_traffic_limit(c, GateConfig(window_ms=10000, sub_window_ms=1000, max_requests=5), 1000) for _ in range(5)]; check_traffic_limit(c, GateConfig(window_ms=10000, sub_window_ms=1000, max_requests=5), 12000)
+Expected: {"allowed": True, "current_count": 1, "reset_ms": 10000}
+Description: Requests in past window expire, permitting new requests
+
+---REFERENCE---
+# sub_window_counter.py
+import math
+
+class SubWindowCounter:
+    def __init__(self):
+        self._buckets: dict[int, int] = {}
+
+    def record_hit(self, timestamp_ms: int, sub_window_ms: int) -> None:
+        key = math.floor(timestamp_ms / sub_window_ms)
+        self._buckets[key] = self._buckets.get(key, 0) + 1
+
+    def get_window_count(self, now_ms: int, window_ms: int, sub_window_ms: int) -> int:
+        self.prune_expired(now_ms, window_ms, sub_window_ms)
+        total = 0
+        min_time = now_ms - window_ms
+        min_key = math.floor(min_time / sub_window_ms)
+        max_key = math.floor(now_ms / sub_window_ms)
+
+        for k in range(min_key, max_key + 1):
+            total += self._buckets.get(k, 0)
+        return total
+
+    def prune_expired(self, now_ms: int, window_ms: int, sub_window_ms: int) -> None:
+        min_time = now_ms - window_ms
+        min_key = math.floor(min_time / sub_window_ms)
+        for key in list(self._buckets.keys()):
+            if key < min_key:
+                del self._buckets[key]
+
+# traffic_gate.py
+from clock import GateConfig, GateDecision
+from sub_window_counter import SubWindowCounter
+
+def check_traffic_limit(
+    counter: SubWindowCounter,
+    config: GateConfig,
+    now_ms: int
+) -> GateDecision:
+    counter.prune_expired(now_ms, config.window_ms, config.sub_window_ms)
+    current_count = counter.get_window_count(now_ms, config.window_ms, config.sub_window_ms)
+
+    if current_count >= config.max_requests:
+        return {
+            "allowed": False,
+            "current_count": current_count,
+            "reset_ms": config.window_ms,
+        }
+
+    counter.record_hit(now_ms, config.sub_window_ms)
+    return {
+        "allowed": True,
+        "current_count": current_count + 1,
+        "reset_ms": config.window_ms,
+    }

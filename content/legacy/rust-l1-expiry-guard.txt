@@ -1,0 +1,67 @@
+---METADATA---
+track: 1
+level: 1
+type: Build Feature
+topic: Auth, JWT & Sessions
+title: Token Expiration Timestamp Guard
+editableLanguage: rust
+editableFiles: src/solution.rs
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Implement a defensive token expiration guard in Rust that validates Unix epoch timestamps, rejects non-positive or corrupt values, and checks whether the token has reached or passed its expiration.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: The function stub always returns false, allowing expired or corrupt tokens to pass authorization checks.
+- Expected: Returns true if token_exp_sec is invalid (<= 0) or has arrived/passed relative to current_timestamp_sec. Returns false only when token_exp_sec is strictly in the future.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: Unix epoch timestamps, token expiration, and defensive validation (Search: "jwt epoch timestamp expiration rust")
+- Syntax: Rust i64 numeric comparisons and branch logic (Search: "rust i64 comparison boolean")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: If token_exp_sec is 0 or negative, treat it as expired (return true).
+- Tip: A token expiring at the exact current second (token_exp_sec == current_timestamp_sec) is expired.
+
+WHERE TO WORK:
+- Edit: src/solution.rs (Target function: is_token_expired)
+
+HOW TO APPROACH THIS:
+1. Verify that token_exp_sec is a positive integer greater than zero.
+2. Check if token_exp_sec is less than or equal to current_timestamp_sec.
+3. Return true if expired or invalid, otherwise false.
+
+EDGE CASES TO WATCH:
+- Exact boundary: token_exp_sec == current_timestamp_sec returns true.
+- Future token: token_exp_sec > current_timestamp_sec returns false.
+- Non-positive timestamp: token_exp_sec <= 0 returns true.
+
+---FILE: src/solution.rs---
+pub fn is_token_expired(token_exp_sec: i64, current_timestamp_sec: i64) -> bool {
+    // TODO: Validate timestamps and return expiration status
+    false
+}
+
+---TESTS---
+Input: is_token_expired(1700000000, 1700000100)
+Expected: true
+Description: Expired token with timestamp in the past must return true
+
+Input: is_token_expired(1700000500, 1700000100)
+Expected: false
+Description: Valid token with expiration in the future must return false
+
+Input: is_token_expired(1700000100, 1700000100)
+Expected: true
+Description: Token expiring at exact current second must return true
+
+---REFERENCE---
+pub fn is_token_expired(token_exp_sec: i64, current_timestamp_sec: i64) -> bool {
+    if token_exp_sec <= 0 {
+        return true;
+    }
+    token_exp_sec <= current_timestamp_sec
+}

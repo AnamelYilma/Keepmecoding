@@ -1,0 +1,201 @@
+---METADATA---
+track: 5
+level: 10
+type: Security Hardening
+topic: Distributed Systems & Workers
+title: Idempotent Webhook Dispatcher with Lease Locks and Deduplication
+editableLanguage: python
+editableFiles: idempotency_registry.py, event_pipeline.py
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Build a production-grade distributed webhook delivery engine across idempotency_registry.py and event_pipeline.py that prevents duplicate executions, handles concurrency leases, and records delivery statuses.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Incoming webhook retries execute handlers multiple times, creating duplicate database writes or double billing.
+- Expected: Deduplicates events by event_id, uses lease locks with expiration to guard in-flight processing, and returns cached results on duplicate delivery.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: Idempotency keys, distributed leasing, and replay attacks (Search: "stripe webhook idempotency key pattern python")
+- Syntax: Asyncio coroutines, dataclasses, and lease expiration checks (Search: "python asyncio idempotency lease lock")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: If a lock lease is expired (now_ms > lease.expires_at_ms), consider the lease abandoned and allow re-acquisition.
+- Tip: When execution fails, release the lock so subsequent retries can proceed immediately.
+
+WHERE TO WORK:
+- Edit: idempotency_registry.py (Target methods: acquire_lease, mark_completed, release_lease, get_record)
+- Edit: event_pipeline.py (Target function: process_webhook_event)
+- Reference: types.py (WebhookEvent, DispatchResult)
+
+HOW TO APPROACH THIS:
+1. In idempotency_registry.py, check if the event is already marked COMPLETED. If so, return cached result.
+2. Check if a current active lease exists. If active, return LOCKED rejection.
+3. If unleased or expired, acquire lease and execute handler in event_pipeline.py.
+4. On success, mark COMPLETED with result. On error, release lease.
+
+EDGE CASES TO WATCH:
+- Expired in-flight lease: allows recovery and re-processing.
+- Concurrent duplicate: immediate rejection without invoking the handler twice.
+
+---FILE: types.py (readonly)---
+from dataclasses import dataclass
+from typing import Any, Literal, TypedDict
+
+EventStatus = Literal['PENDING', 'PROCESSING', 'COMPLETED', 'FAILED']
+
+@dataclass
+class WebhookEvent:
+    id: str
+    event_type: str
+    payload: dict[str, Any]
+
+class DispatchResult(TypedDict, total=False):
+    status: Literal['PROCESSED', 'DUPLICATE', 'LOCKED']
+    event_id: str
+    response: Any
+
+---FILE: idempotency_registry.py---
+from dataclasses import dataclass
+from typing import Any
+from types import EventStatus
+
+@dataclass
+class LeaseRecord:
+    status: EventStatus
+    expires_at_ms: float
+    result: Any = None
+
+class IdempotencyRegistry:
+    def __init__(self):
+        self._records: dict[str, LeaseRecord] = {}
+
+    def acquire_lease(self, event_id: str, lease_duration_ms: float, now_ms: float) -> bool:
+        # TODO: Return True if lease acquired; False if already processing or completed
+        return False
+
+    def mark_completed(self, event_id: str, result: Any) -> None:
+        # TODO: Set status to COMPLETED and store result
+        pass
+
+    def release_lease(self, event_id: str) -> None:
+        # TODO: Delete or reset lease on failure
+        pass
+
+    def get_record(self, event_id: str) -> LeaseRecord | None:
+        return self._records.get(event_id)
+
+---FILE: event_pipeline.py---
+from collections.abc import Callable, Awaitable
+from typing import Any
+from types import WebhookEvent, DispatchResult
+from idempotency_registry import IdempotencyRegistry
+
+async def process_webhook_event(
+    registry: IdempotencyRegistry,
+    event: WebhookEvent,
+    now_ms: float,
+    handler: Callable[[WebhookEvent], Awaitable[Any]]
+) -> DispatchResult:
+    # TODO: 1. Check existing record for completion
+    # 2. Try acquire lease
+    # 3. Execute handler, mark completed, or release on error
+    return {"status": "LOCKED", "event_id": event.id}
+
+---TESTS---
+Input: reg = IdempotencyRegistry(); await process_webhook_event(reg, WebhookEvent(id="evt_1", event_type="payment", payload={}), 1000, async_handler({"paid": True}))
+Expected: {"status": "PROCESSED", "event_id": "evt_1", "response": {"paid": True}}
+Description: First event delivery executes handler and records completion
+
+Input: reg = IdempotencyRegistry(); await process_webhook_event(reg, WebhookEvent(id="evt_1", event_type="payment", payload={}), 1000, async_handler({"paid": True})); await process_webhook_event(reg, WebhookEvent(id="evt_1", event_type="payment", payload={}), 1100, async_handler({"paid": False}))
+Expected: {"status": "DUPLICATE", "event_id": "evt_1", "response": {"paid": True}}
+Description: Duplicate event returns cached response without re-executing handler
+
+Input: reg = IdempotencyRegistry(); reg.acquire_lease("evt_2", 5000, 1000); await process_webhook_event(reg, WebhookEvent(id="evt_2", event_type="payment", payload={}), 2000, async_handler({}))
+Expected: {"status": "LOCKED", "event_id": "evt_2"}
+Description: Concurrent request during active lease returns LOCKED status
+
+---REFERENCE---
+# idempotency_registry.py
+from dataclasses import dataclass
+from typing import Any
+import math
+from types import EventStatus
+
+@dataclass
+class LeaseRecord:
+    status: EventStatus
+    expires_at_ms: float
+    result: Any = None
+
+class IdempotencyRegistry:
+    def __init__(self):
+        self._records: dict[str, LeaseRecord] = {}
+
+    def acquire_lease(self, event_id: str, lease_duration_ms: float, now_ms: float) -> bool:
+        existing = self._records.get(event_id)
+        if existing:
+            if existing.status == 'COMPLETED':
+                return False
+            if existing.status == 'PROCESSING' and now_ms < existing.expires_at_ms:
+                return False
+
+        self._records[event_id] = LeaseRecord(
+            status='PROCESSING',
+            expires_at_ms=now_ms + lease_duration_ms,
+        )
+        return True
+
+    def mark_completed(self, event_id: str, result: Any) -> None:
+        self._records[event_id] = LeaseRecord(
+            status='COMPLETED',
+            expires_at_ms=math.inf,
+            result=result,
+        )
+
+    def release_lease(self, event_id: str) -> None:
+        existing = self._records.get(event_id)
+        if existing and existing.status != 'COMPLETED':
+            del self._records[event_id]
+
+    def get_record(self, event_id: str) -> LeaseRecord | None:
+        return self._records.get(event_id)
+
+# event_pipeline.py
+from collections.abc import Callable, Awaitable
+from typing import Any
+from types import WebhookEvent, DispatchResult
+from idempotency_registry import IdempotencyRegistry
+
+async def process_webhook_event(
+    registry: IdempotencyRegistry,
+    event: WebhookEvent,
+    now_ms: float,
+    handler: Callable[[WebhookEvent], Awaitable[Any]]
+) -> DispatchResult:
+    existing = registry.get_record(event.id)
+    if existing and existing.status == 'COMPLETED':
+        return {
+            "status": "DUPLICATE",
+            "event_id": event.id,
+            "response": existing.result,
+        }
+
+    acquired = registry.acquire_lease(event.id, 5000, now_ms)
+    if not acquired:
+        return {"status": "LOCKED", "event_id": event.id}
+
+    try:
+        res = await handler(event)
+        registry.mark_completed(event.id, res)
+        return {
+            "status": "PROCESSED",
+            "event_id": event.id,
+            "response": res,
+        }
+    except Exception:
+        registry.release_lease(event.id)
+        raise

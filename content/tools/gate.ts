@@ -1,6 +1,6 @@
 // Content quality gate. No AI. Run: npx tsx content/tools/gate.ts content/challenges/<id>.txt [...more]
 // Checks: parse + validate + prepare, writing lint, TS run (strict typecheck, reference passes, starter fails),
-// Go build + vet + gofmt + run (same pass/fail rule). Exit code 1 if any file has an error.
+// Go build + vet + gofmt + run (same pass/fail rule). Python, Rust and PHP get the text checks only. Exit code 1 if any file has an error.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,6 +15,8 @@ import { CHALLENGE_TYPES, OPENING_WORD_LIMIT, countOpeningWords } from '../../sr
 import type { Challenge, ChallengeFile } from '../../src/lib/types/challenge';
 
 type Issue = { level: 'error' | 'warn'; msg: string };
+
+const TEXT_ONLY_LANGUAGES = new Set(['python', 'rust', 'php']);
 
 const BUZZWORDS = [
   'supercharge', 'next-gen', 'seamless', 'revolutionary', 'unleash', 'elevate', 'game-changer', 'game changer',
@@ -57,11 +59,13 @@ function lintText(raw: string, c: Challenge): Issue[] {
   }
 
   const m = c.metadata;
+  // Python, Rust and PHP rewrites change only the text, so problems in their old type or tests are warnings.
+  const frozen = TEXT_ONLY_LANGUAGES.has((m.editableLanguage || '').toLowerCase()) ? 'warn' : 'error';
   if (!m.title || m.title.length < 8) issues.push({ level: 'error', msg: 'METADATA needs a clear title (8+ chars).' });
   if (!m.topic) issues.push({ level: 'error', msg: 'METADATA needs topic.' });
   if (!m.summary || m.summary.length < 40) issues.push({ level: 'error', msg: 'METADATA needs summary (40+ chars, one plain sentence).' });
   if (!(CHALLENGE_TYPES as readonly string[]).includes(m.type)) {
-    issues.push({ level: 'error', msg: `type "${m.type}" is not one of: ${CHALLENGE_TYPES.join(', ')}` });
+    issues.push({ level: frozen, msg: `type "${m.type}" is not one of: ${CHALLENGE_TYPES.join(', ')}` });
   }
 
   const isOldLayout = /^REAL-LIFE STORY:/m.test(c.task);
@@ -114,11 +118,11 @@ function lintText(raw: string, c: Challenge): Issue[] {
 
   const [lo, hi] = testBand(m.level);
   if (c.tests.length < lo || c.tests.length > hi) {
-    issues.push({ level: 'error', msg: `Level ${m.level} needs ${lo} to ${hi} tests (found ${c.tests.length}).` });
+    issues.push({ level: frozen, msg: `Level ${m.level} needs ${lo} to ${hi} tests (found ${c.tests.length}).` });
   }
   c.tests.forEach((t, i) => {
     if (!t.input.trim() || !t.expected.trim()) issues.push({ level: 'error', msg: `Test ${i + 1} needs Input and Expected.` });
-    if (!t.description || t.description.length < 12) issues.push({ level: 'error', msg: `Test ${i + 1} needs a clear Description.` });
+    if (!t.description || t.description.length < 12) issues.push({ level: frozen, msg: `Test ${i + 1} needs a clear Description.` });
   });
 
   const editable = c.files.filter((f) => f.isEditable && !f.isAnswerFile);
@@ -364,7 +368,8 @@ async function gateFile(file: string): Promise<boolean> {
       const refFiles = codeFiles.map((f) => (f === editable ? { ...f, content: c.reference.trim() + '\n' } : f));
       const isTs = lang === 'typescript';
       const isGo = lang === 'go';
-      if (!isTs && !isGo) issues.push({ level: 'error', msg: `editableLanguage must be typescript or go (found "${lang}").` });
+      if (TEXT_ONLY_LANGUAGES.has(lang)) issues.push({ level: 'warn', msg: `${lang} code is not run here. Check the EXAMPLE and the tests by hand.` });
+      else if (!isTs && !isGo) issues.push({ level: 'error', msg: `editableLanguage must be typescript or go (found "${lang}").` });
       let refPassed: boolean[] = [];
       let starterPassed: boolean[] = [];
       if (isTs) {

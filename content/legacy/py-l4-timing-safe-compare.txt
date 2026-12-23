@@ -1,0 +1,85 @@
+---METADATA---
+track: 4
+level: 4
+type: Security Hardening
+topic: Data Security & Hardening
+title: Constant-Time String Comparison Against Timing Attacks
+editableLanguage: python
+editableFiles: solution.py
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Implement a constant-time string comparison function that compares two secret tokens without leaking timing information about matching prefixes.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Uses standard == which short-circuits on the first mismatched character, allowing attackers to measure execution time.
+- Expected: Inspects every byte using XOR bitwise accumulation, ensuring consistent execution duration regardless of match position.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: Side-channel timing attacks and constant-time algorithms (Search: "timing attack string comparison crypto python")
+- Syntax: Bitwise XOR (^) and OR (|) operators in Python (Search: "python bitwise xor constant time comparison")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Length differences should still execute comparisons rather than early exiting immediately.
+- Tip: Accumulate differences in an integer: mismatch |= byte_a ^ byte_b.
+
+WHERE TO WORK:
+- Edit: solution.py (Target functions: timing_safe_equal, verify_token)
+
+HOW TO APPROACH THIS:
+1. Encode both strings to bytes using UTF-8.
+2. Iterate across the maximum byte length of the two strings using XOR.
+3. Accumulate all differences into a mismatch integer.
+4. Ensure both equal length and zero difference are required to return True.
+
+EDGE CASES TO WATCH:
+- Different lengths: must return False without exposing where lengths diverge.
+- Empty strings: comparing "" and "" returns True.
+
+---FILE: solution.py---
+def timing_safe_equal(a: str, b: str) -> bool:
+    # TODO: Implement constant-time string comparison using bitwise accumulation
+    return a == b
+
+def verify_token(expected_token: str, provided_token: str) -> bool:
+    if not isinstance(expected_token, str) or not isinstance(provided_token, str):
+        return False
+    return timing_safe_equal(expected_token, provided_token)
+
+---TESTS---
+Input: timing_safe_equal("secret-token-123", "secret-token-123")
+Expected: True
+Description: Identical strings return True
+
+Input: timing_safe_equal("secret-token-123", "secret-token-999")
+Expected: False
+Description: Strings differing at end return False
+
+Input: timing_safe_equal("secret", "secret-longer")
+Expected: False
+Description: Strings of different lengths return False
+
+---REFERENCE---
+def timing_safe_equal(a: str, b: str) -> bool:
+    bytes_a = a.encode('utf-8')
+    bytes_b = b.encode('utf-8')
+    len_a = len(bytes_a)
+    len_b = len(bytes_b)
+
+    mismatch = 0 if len_a == len_b else 1
+    compare_len = max(len_a, len_b)
+
+    for i in range(compare_len):
+        byte_a = bytes_a[i] if i < len_a else 0
+        byte_b = bytes_b[i] if i < len_b else 0
+        mismatch |= byte_a ^ byte_b
+
+    return mismatch == 0
+
+def verify_token(expected_token: str, provided_token: str) -> bool:
+    if not isinstance(expected_token, str) or not isinstance(provided_token, str):
+        return False
+    return timing_safe_equal(expected_token, provided_token)

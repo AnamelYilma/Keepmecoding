@@ -1,0 +1,114 @@
+---METADATA---
+track: 5
+level: 4
+type: Build Feature
+topic: Backend API & Middleware
+title: HTTP Server Form Request Validator
+editableLanguage: php
+editableFiles: src/solution.php
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Build a server-side request payload validator in PHP that checks required fields, minimum string lengths, email formatting, and returns a structured validation outcome.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: The starter stub returns valid without inspecting incoming request fields.
+- Expected: validateUserPayload validates username (required, min 3 chars) and email (required, valid email filter); returns ValidationResult with isValid = false and field error mapping if any rule fails.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: Server-side request validation and domain invariant protection (Search: "php server side request validation pattern")
+- Syntax: PHP 8.2 readonly classes, filter_var, and associative arrays (Search: "php filter_var FILTER_VALIDATE_EMAIL")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Always trim string values before checking length.
+- Tip: If username is empty, error code should be "username_required". If under 3 chars, "username_too_short".
+- Tip: If email is invalid, error code should be "email_invalid".
+
+WHERE TO WORK:
+- Edit: src/solution.php (Target function: validateUserPayload)
+- Reference: src/types.php (ValidationResult readonly class)
+
+HOW TO APPROACH THIS:
+1. Initialize an empty associative array for errors.
+2. Check the username field: ensure non-empty and length >= 3.
+3. Check the email field: ensure non-empty and valid via filter_var.
+4. Return a new ValidationResult instance with isValid flag and errors map.
+
+EDGE CASES TO WATCH:
+- Missing username: returns "username_required".
+- Short username: "al" returns "username_too_short".
+- Invalid email: "not-an-email" returns "email_invalid".
+- Clean submission: returns isValid: true with empty errors map.
+
+---FILE: src/types.php (readonly)---
+<?php
+
+declare(strict_types=1);
+
+final readonly class ValidationResult
+{
+    /**
+     * @param array<string, string> $errors
+     */
+    public function __construct(
+        public bool $isValid,
+        public array $errors
+    ) {}
+}
+
+---FILE: src/solution.php---
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/types.php';
+
+function validateUserPayload(array $payload): ValidationResult
+{
+    // TODO: Validate username and email rules, and return ValidationResult
+    return new ValidationResult(true, []);
+}
+
+---TESTS---
+Input: validateUserPayload(["username" => "alice", "email" => "alice@example.com"])
+Expected: new ValidationResult(true, [])
+Description: Valid user payload passes all validation rules
+
+Input: validateUserPayload(["username" => "", "email" => "alice@example.com"])
+Expected: new ValidationResult(false, ["username" => "username_required"])
+Description: Empty username returns username_required error
+
+Input: validateUserPayload(["username" => "al", "email" => "invalid-mail"])
+Expected: new ValidationResult(false, ["username" => "username_too_short", "email" => "email_invalid"])
+Description: Short username and malformed email return both field errors
+
+---REFERENCE---
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/types.php';
+
+function validateUserPayload(array $payload): ValidationResult
+{
+    $errors = [];
+
+    $username = trim((string)($payload['username'] ?? ''));
+    if ($username === '') {
+        $errors['username'] = 'username_required';
+    } elseif (strlen($username) < 3) {
+        $errors['username'] = 'username_too_short';
+    }
+
+    $email = trim((string)($payload['email'] ?? ''));
+    if ($email === '') {
+        $errors['email'] = 'email_required';
+    } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        $errors['email'] = 'email_invalid';
+    }
+
+    return new ValidationResult(empty($errors), $errors);
+}

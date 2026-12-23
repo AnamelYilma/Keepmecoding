@@ -1,0 +1,88 @@
+---METADATA---
+track: 4
+level: 4
+type: Security Hardening
+topic: Data Security & Hardening
+title: Constant-Time String Comparison Against Timing Attacks
+editableLanguage: rust
+editableFiles: src/solution.rs
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Implement a constant-time string comparison function in Rust that compares two secret strings without leaking timing information about matching prefixes or string lengths.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Uses standard equality (==) which short-circuits on the first mismatched byte, allowing attackers to measure execution time.
+- Expected: Inspects every byte using XOR bitwise accumulation across the maximum length, ensuring consistent execution duration regardless of match position.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: Side-channel timing attacks and constant-time algorithms (Search: "timing attack constant time string comparison")
+- Syntax: Rust bitwise XOR (^) and OR (|) operators on byte slices (Search: "rust byte slice xor accumulation")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Length differences should still execute loop iterations across max_len rather than early exiting immediately.
+- Tip: Accumulate differences in a u8 integer: mismatch |= byte_a ^ byte_b.
+
+WHERE TO WORK:
+- Edit: src/solution.rs (Target functions: timing_safe_equal, verify_token)
+
+HOW TO APPROACH THIS:
+1. Obtain byte slices of both inputs (a.as_bytes(), b.as_bytes()).
+2. Track whether lengths differ in an initial mismatch accumulator (mismatch = if len_a == len_b { 0 } else { 1 }).
+3. Iterate from 0 to max(len_a, len_b), picking 0 if index is out of bounds for either slice.
+4. Accumulate XOR difference into mismatch: mismatch |= byte_a ^ byte_b.
+5. Return mismatch == 0.
+
+EDGE CASES TO WATCH:
+- Different lengths: must return false without early return.
+- Empty strings: comparing "" and "" returns true.
+
+---FILE: src/solution.rs---
+pub fn timing_safe_equal(a: &str, b: &str) -> bool {
+    // TODO: Implement constant-time string comparison using XOR bitwise accumulation
+    a == b
+}
+
+pub fn verify_token(expected_token: &str, provided_token: &str) -> bool {
+    timing_safe_equal(expected_token, provided_token)
+}
+
+---TESTS---
+Input: timing_safe_equal("secret-token-123", "secret-token-123")
+Expected: true
+Description: Identical strings return true
+
+Input: timing_safe_equal("secret-token-123", "secret-token-999")
+Expected: false
+Description: Strings differing at end return false
+
+Input: timing_safe_equal("secret", "secret-longer")
+Expected: false
+Description: Strings of different lengths return false
+
+---REFERENCE---
+pub fn timing_safe_equal(a: &str, b: &str) -> bool {
+    let bytes_a = a.as_bytes();
+    let bytes_b = b.as_bytes();
+
+    let len_a = bytes_a.len();
+    let len_b = bytes_b.len();
+
+    let mut mismatch = if len_a == len_b { 0u8 } else { 1u8 };
+    let max_len = len_a.max(len_b);
+
+    for i in 0..max_len {
+        let byte_a = if i < len_a { bytes_a[i] } else { 0 };
+        let byte_b = if i < len_b { bytes_b[i] } else { 0 };
+        mismatch |= byte_a ^ byte_b;
+    }
+
+    mismatch == 0
+}
+
+pub fn verify_token(expected_token: &str, provided_token: &str) -> bool {
+    timing_safe_equal(expected_token, provided_token)
+}

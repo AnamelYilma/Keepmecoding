@@ -1,0 +1,95 @@
+---METADATA---
+track: 1
+level: 3
+type: Build Feature
+topic: Auth, JWT & Sessions
+title: HTTP Authorization Bearer Token Parser
+editableLanguage: python
+editableFiles: solution.py
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Extract and validate the raw token from an HTTP Authorization header string, verifying the "Bearer " scheme and returning a typed result dictionary.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Returns missing_header without validating the Bearer scheme.
+- Expected: Returns {"valid": True, "token": token} when header starts with "Bearer " and has a non-empty token; otherwise returns {"valid": False, "error": error_code}.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: HTTP Bearer Authentication scheme RFC 6750 (Search: "http authorization header bearer format rfc 6750")
+- Syntax: Python string startswith, slicing, and TypedDict (Search: "python typeddict dictionary return")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Match the scheme case-insensitively or enforce standard "Bearer " prefix.
+- Tip: Whitespace around the token must be trimmed. If no token remains after trimming, return missing_token error.
+
+WHERE TO WORK:
+- Edit: solution.py (Target function: parse_bearer_token)
+- Reference: types.py (AuthHeaderResult TypedDict)
+
+HOW TO APPROACH THIS:
+1. Check if the header is None or empty. Return {"valid": False, "error": "missing_header"}.
+2. Check if the header starts with "bearer " (case-insensitive). If not, return {"valid": False, "error": "invalid_scheme"}.
+3. Extract the token substring and trim it. If empty, return {"valid": False, "error": "missing_token"}.
+4. Return {"valid": True, "token": trimmed_token}.
+
+EDGE CASES TO WATCH:
+- None or empty header: "" -> missing_header
+- Missing scheme: "token123" -> invalid_scheme
+- Bearer with only spaces: "Bearer    " -> missing_token
+
+---FILE: types.py (readonly)---
+from typing import TypedDict, Literal
+
+class AuthHeaderSuccess(TypedDict):
+    valid: Literal[True]
+    token: str
+
+class AuthHeaderFailure(TypedDict):
+    valid: Literal[False]
+    error: Literal['missing_header', 'invalid_scheme', 'missing_token']
+
+AuthHeaderResult = AuthHeaderSuccess | AuthHeaderFailure
+
+---FILE: solution.py---
+from types import AuthHeaderResult
+
+def parse_bearer_token(header_value: str | None) -> dict:
+    # TODO: Parse and validate Bearer scheme
+    return {"valid": False, "error": "missing_header"}
+
+---TESTS---
+Input: parse_bearer_token("Bearer eyJhbGciOiJIUzI1NiJ9")
+Expected: {"valid": True, "token": "eyJhbGciOiJIUzI1NiJ9"}
+Description: Valid Bearer header returns parsed token
+
+Input: parse_bearer_token("Basic dXNlcjpwYXNz")
+Expected: {"valid": False, "error": "invalid_scheme"}
+Description: Non-Bearer scheme returns invalid_scheme error
+
+Input: parse_bearer_token("Bearer    ")
+Expected: {"valid": False, "error": "missing_token"}
+Description: Bearer header with empty token returns missing_token error
+
+---REFERENCE---
+from types import AuthHeaderResult
+
+def parse_bearer_token(header_value: str | None) -> dict:
+    if not header_value or not isinstance(header_value, str):
+        return {"valid": False, "error": "missing_header"}
+
+    trimmed = header_value.strip()
+    if not trimmed:
+        return {"valid": False, "error": "missing_header"}
+
+    if not trimmed.lower().startswith("bearer "):
+        return {"valid": False, "error": "invalid_scheme"}
+
+    token = trimmed[7:].strip()
+    if not token:
+        return {"valid": False, "error": "missing_token"}
+
+    return {"valid": True, "token": token}

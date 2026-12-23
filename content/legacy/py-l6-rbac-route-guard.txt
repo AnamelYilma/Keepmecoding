@@ -1,0 +1,173 @@
+---METADATA---
+track: 1
+level: 6
+type: Security Hardening
+topic: Auth, JWT & Sessions
+title: RBAC Hierarchical Policy Resolver and Route Guard
+editableLanguage: python
+editableFiles: policy.py, route_guard.py
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Build a multi-file Role-Based Access Control (RBAC) engine that resolves inherited role permissions in policy.py and enforces route authorization decisions with custom denial codes in route_guard.py.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Route access is unguarded or checks only direct role strings without considering permission hierarchy or resource ownership.
+- Expected: Resolves transitive permissions from role inheritance trees, checks required permissions for route actions, and permits resource owners when configured.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: Hierarchical RBAC and resource ownership policies (Search: "hierarchical rbac permissions architecture python")
+- Syntax: Multi-file Python modules, sets, and dictionary lookups (Search: "python set union recursive traversal")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Avoid infinite loops when resolving role inheritance by tracking visited roles.
+- Tip: If a policy has allow_owner: True, check if user.id == resource.owner_id before denying access.
+
+WHERE TO WORK:
+- Edit: policy.py (Target functions: resolve_user_permissions, has_permission)
+- Edit: route_guard.py (Target function: evaluate_route_access)
+- Reference: types.py (UserContext, ResourceContext, RoutePolicy, AccessDecision)
+
+HOW TO APPROACH THIS:
+1. In policy.py, implement resolve_user_permissions to traverse assigned roles and inherited sub-roles, collecting all permissions into a set.
+2. In policy.py, implement has_permission to verify if the resolved permissions contain the required permission.
+3. In route_guard.py, implement evaluate_route_access to check RoutePolicy against user permissions and resource ownership.
+4. Return a structured AccessDecision: {"allowed": True} or {"allowed": False, "reason": "unauthenticated" | "insufficient_permissions"}.
+
+EDGE CASES TO WATCH:
+- Unauthenticated user: returns allowed: False with reason: "unauthenticated".
+- Resource owner override: user lacks permission but is resource owner -> allowed: True.
+
+---FILE: types.py (readonly)---
+from dataclasses import dataclass
+from typing import Literal, TypedDict
+
+Role = Literal['admin', 'editor', 'viewer']
+Permission = Literal['read', 'write', 'delete', 'publish']
+
+@dataclass
+class UserContext:
+    id: str
+    roles: list[Role]
+
+@dataclass
+class ResourceContext:
+    owner_id: str
+
+@dataclass
+class RoutePolicy:
+    required_permission: Permission | None = None
+    allow_owner: bool = False
+
+class AccessDecision(TypedDict, total=False):
+    allowed: bool
+    reason: Literal['unauthenticated', 'insufficient_permissions']
+
+---FILE: policy.py---
+from types import Role, Permission
+
+ROLE_HIERARCHY: dict[Role, dict] = {
+    'viewer': {'permissions': ['read']},
+    'editor': {'permissions': ['write'], 'inherits': ['viewer']},
+    'admin': {'permissions': ['delete', 'publish'], 'inherits': ['editor']},
+}
+
+def resolve_user_permissions(roles: list[Role]) -> set[Permission]:
+    # TODO: Traverse roles and role inheritance to gather all distinct permissions
+    return set()
+
+def has_permission(user_permissions: set[Permission], required: Permission) -> bool:
+    # TODO: Check if required permission is present in set
+    return False
+
+---FILE: route_guard.py---
+from types import UserContext, ResourceContext, RoutePolicy, AccessDecision
+from policy import resolve_user_permissions, has_permission
+
+def evaluate_route_access(
+    user: UserContext | None,
+    resource: ResourceContext | None,
+    policy: RoutePolicy
+) -> AccessDecision:
+    # TODO: 1. Check if user is present
+    # 2. Check resource ownership bypass if policy.allow_owner is True
+    # 3. Check resolved permissions against policy.required_permission
+    return {"allowed": False, "reason": "unauthenticated"}
+
+---TESTS---
+Input: evaluate_route_access(UserContext(id="u1", roles=["admin"]), None, RoutePolicy(required_permission="read"))
+Expected: {"allowed": True}
+Description: Admin inherits viewer read permission and is granted access
+
+Input: evaluate_route_access(UserContext(id="u2", roles=["viewer"]), None, RoutePolicy(required_permission="write"))
+Expected: {"allowed": False, "reason": "insufficient_permissions"}
+Description: Viewer lacks write permission and is denied
+
+Input: evaluate_route_access(UserContext(id="u3", roles=["viewer"]), ResourceContext(owner_id="u3"), RoutePolicy(required_permission="write", allow_owner=True))
+Expected: {"allowed": True}
+Description: Resource owner bypasses required permission when allow_owner is enabled
+
+Input: evaluate_route_access(None, None, RoutePolicy(required_permission="read"))
+Expected: {"allowed": False, "reason": "unauthenticated"}
+Description: Unauthenticated user is denied with unauthenticated reason
+
+---REFERENCE---
+# policy.py
+from types import Role, Permission
+
+ROLE_HIERARCHY: dict[Role, dict] = {
+    'viewer': {'permissions': ['read']},
+    'editor': {'permissions': ['write'], 'inherits': ['viewer']},
+    'admin': {'permissions': ['delete', 'publish'], 'inherits': ['editor']},
+}
+
+def resolve_user_permissions(roles: list[Role]) -> set[Permission]:
+    permissions: set[Permission] = set()
+    visited_roles: set[Role] = set()
+
+    def collect(role: Role) -> None:
+        if role in visited_roles:
+            return
+        visited_roles.add(role)
+
+        config = ROLE_HIERARCHY.get(role)
+        if not config:
+            return
+
+        for p in config.get('permissions', []):
+            permissions.add(p)
+        for parent in config.get('inherits', []):
+            collect(parent)
+
+    for r in roles:
+        collect(r)
+
+    return permissions
+
+def has_permission(user_permissions: set[Permission], required: Permission) -> bool:
+    return required in user_permissions
+
+# route_guard.py
+from types import UserContext, ResourceContext, RoutePolicy, AccessDecision
+from policy import resolve_user_permissions, has_permission
+
+def evaluate_route_access(
+    user: UserContext | None,
+    resource: ResourceContext | None,
+    policy: RoutePolicy
+) -> AccessDecision:
+    if user is None:
+        return {"allowed": False, "reason": "unauthenticated"}
+
+    if policy.allow_owner and resource and resource.owner_id == user.id:
+        return {"allowed": True}
+
+    if policy.required_permission:
+        permissions = resolve_user_permissions(user.roles)
+        if not has_permission(permissions, policy.required_permission):
+            return {"allowed": False, "reason": "insufficient_permissions"}
+
+    return {"allowed": True}
