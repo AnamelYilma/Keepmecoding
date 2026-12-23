@@ -1,0 +1,116 @@
+---METADATA---
+track: 1
+level: 3
+type: Build Feature
+topic: Auth, JWT & Sessions
+title: HTTP Authorization Bearer Token Parser
+editableLanguage: rust
+editableFiles: src/solution.rs
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Extract and validate the raw token from an HTTP Authorization header string, verifying the "Bearer " scheme and returning a typed AuthHeaderResult.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Always returns Invalid with MissingHeader without parsing the header.
+- Expected: Returns AuthHeaderResult::Valid { token } when header starts with "Bearer " (case-insensitive) and contains a non-empty token; otherwise returns AuthHeaderResult::Invalid with the specific AuthHeaderError.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: HTTP Bearer Authentication scheme RFC 6750 (Search: "http authorization header bearer format rfc 6750")
+- Syntax: Rust Option matching, string slicing, and enum variants (Search: "rust enum variant struct data")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Match the scheme case-insensitively using to_lowercase() or starts_with.
+- Tip: Whitespace around the token must be trimmed. If no characters remain after trimming, return MissingToken.
+
+WHERE TO WORK:
+- Edit: src/solution.rs (Target function: parse_bearer_token)
+- Reference: src/types.rs (AuthHeaderResult and AuthHeaderError enums)
+
+HOW TO APPROACH THIS:
+1. Check if header_value is None or if trimming yields an empty string. Return AuthHeaderResult::Invalid { error: AuthHeaderError::MissingHeader }.
+2. Check if the trimmed header starts with "bearer " (case-insensitive). If not, return AuthHeaderResult::Invalid { error: AuthHeaderError::InvalidScheme }.
+3. Extract the token substring starting after "Bearer ", then trim whitespace. If empty, return AuthHeaderResult::Invalid { error: AuthHeaderError::MissingToken }.
+4. Return AuthHeaderResult::Valid { token: trimmed_token.to_string() }.
+
+EDGE CASES TO WATCH:
+- Empty header: Some("") -> MissingHeader
+- Missing scheme: Some("token123") -> InvalidScheme
+- Bearer with only whitespace: Some("Bearer    ") -> MissingToken
+
+---FILE: src/types.rs (readonly)---
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub enum AuthHeaderError {
+    MissingHeader,
+    InvalidScheme,
+    MissingToken,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub enum AuthHeaderResult {
+    Valid { token: String },
+    Invalid { error: AuthHeaderError },
+}
+
+---FILE: src/solution.rs---
+use crate::types::{AuthHeaderError, AuthHeaderResult};
+
+pub fn parse_bearer_token(header_value: Option<&str>) -> AuthHeaderResult {
+    // TODO: Parse and validate Bearer scheme
+    AuthHeaderResult::Invalid {
+        error: AuthHeaderError::MissingHeader,
+    }
+}
+
+---TESTS---
+Input: parse_bearer_token(Some("Bearer eyJhbGciOiJIUzI1NiJ9"))
+Expected: AuthHeaderResult::Valid { token: "eyJhbGciOiJIUzI1NiJ9".to_string() }
+Description: Valid Bearer header returns parsed token
+
+Input: parse_bearer_token(Some("Basic dXNlcjpwYXNz"))
+Expected: AuthHeaderResult::Invalid { error: AuthHeaderError::InvalidScheme }
+Description: Non-Bearer scheme returns InvalidScheme error
+
+Input: parse_bearer_token(Some("Bearer    "))
+Expected: AuthHeaderResult::Invalid { error: AuthHeaderError::MissingToken }
+Description: Bearer header with empty token returns MissingToken error
+
+---REFERENCE---
+use crate::types::{AuthHeaderError, AuthHeaderResult};
+
+pub fn parse_bearer_token(header_value: Option<&str>) -> AuthHeaderResult {
+    let header = match header_value {
+        Some(h) => h.trim(),
+        None => {
+            return AuthHeaderResult::Invalid {
+                error: AuthHeaderError::MissingHeader,
+            }
+        }
+    };
+
+    if header.is_empty() {
+        return AuthHeaderResult::Invalid {
+            error: AuthHeaderError::MissingHeader,
+        };
+    }
+
+    if !header.to_lowercase().starts_with("bearer ") {
+        return AuthHeaderResult::Invalid {
+            error: AuthHeaderError::InvalidScheme,
+        };
+    }
+
+    let token = header[7..].trim();
+    if token.is_empty() {
+        return AuthHeaderResult::Invalid {
+            error: AuthHeaderError::MissingToken,
+        };
+    }
+
+    AuthHeaderResult::Valid {
+        token: token.to_string(),
+    }
+}
