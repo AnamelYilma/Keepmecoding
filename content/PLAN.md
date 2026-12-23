@@ -1,5 +1,7 @@
 # Backend Challenge Content Plan (TypeScript + Go)
 
+> **Status note (2026-12-24):** All 92 backend challenges are written in `content/challenges/` (45 TS, 47 Go), and the 12 TS + 12 Go built-in rewrites are swapped into `src/lib/challenges/data/{typescript,golang}.ts` (including renaming `go-l4-field-validator-touched` to `go-l4-retry-backoff`). `content/legacy/` now holds all 60 built-in files (including Python, PHP, and Rust) awaiting short-layout text rewrites. See `content/HANDOFF.md` and `content/REWRITE_PROMPT.md` for current next steps.
+
 ## Context
 
 `Better Topic.md` lists 24 backend sections. We pick 2 codable ideas per section (48 ideas, no repeats), and build each as a teachable challenge in TypeScript, Go, or both. Each language gets its own idiomatic design, not a translation. This step is planning only. Generation (Haiku 5.5), review, fixing old challenges, and pushing to the database come later, in that order.
@@ -102,7 +104,7 @@ Each phase runs in a fresh agent context with only the files it needs, so one ch
 ## Later phases (after generation is approved)
 
 - **Fix existing challenges:** see the section below.
-- **Push:** choose then between MCP `create_challenge` (private, 20/hour limit) or a seed script / built-in data files. Note: web `POST /api/challenges` is currently removed, so the create page cannot save.
+- **Push:** choose then between MCP `create_challenge` (private, 20/hour limit) or a seed script (`content/tools/push.ts`) / built-in data files. Web `POST /api/challenges` is live and enforces the same 20/hour creation limit in both app and database.
 - Keep built-in tracks below 10 (`src/__tests__/production-bugs.test.ts` asserts this).
 
 ## Fix old challenges (12 TS + 12 Go built-ins)
