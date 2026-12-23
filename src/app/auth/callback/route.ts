@@ -33,6 +33,8 @@ export async function GET(request: NextRequest) {
   const type = searchParams.get('type') as EmailOtpType | null;
   const code = searchParams.get('code');
 
+  const isReset = destination.startsWith('/reset-password') || type === 'recovery';
+
   try {
     const supabase = await createSupabaseServerClient();
 
@@ -43,9 +45,19 @@ export async function GET(request: NextRequest) {
       const { error } = await supabase.auth.exchangeCodeForSession(code);
       if (!error) return NextResponse.redirect(`${origin}${destination}`);
     }
+
+    // A second click on a used link: the person is already signed in, so there is nothing to fix.
+    if (!isReset) {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (user) return NextResponse.redirect(`${origin}${destination}`);
+    }
   } catch (err) {
     console.error('[Auth callback] Verification failed:', err instanceof Error ? err.message : 'unknown');
   }
 
+  if (isReset) return NextResponse.redirect(`${origin}/auth/link-error?type=reset`);
+  // Supabase sends a code only after it accepted the link. The email is confirmed even when this browser
+  // cannot finish the sign-in, for example when the email opened in a different browser.
+  if (code) return NextResponse.redirect(`${origin}/login?confirmed=1&next=${encodeURIComponent(destination)}`);
   return NextResponse.redirect(`${origin}/auth/link-error`);
 }
