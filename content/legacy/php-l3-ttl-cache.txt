@@ -1,0 +1,141 @@
+---METADATA---
+track: 2
+level: 3
+type: Build Feature
+topic: Backend API & Middleware
+title: In-Memory TTL Cache with Expiration
+editableLanguage: php
+editableFiles: src/solution.php
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Implement a lightweight in-memory cache supporting set, get, and size operations with millisecond time-to-live (TTL) expiration.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: The cache retains keys forever without checking TTL expiration.
+- Expected: get(key, nowMs) returns the value if not expired, or null if expired or missing. Expired entries are evicted when accessed.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: TTL caching and lazy eviction strategy (Search: "in memory ttl cache eviction php")
+- Syntax: PHP class properties, associative arrays, and unset (Search: "php in-memory cache class")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Calculate expiresAtMs as nowMs + ttlMs.
+- Tip: In get(key, nowMs), if nowMs >= entry->expiresAtMs, unset the entry from the store and return null.
+
+WHERE TO WORK:
+- Edit: src/solution.php (Target methods: set, get, size in MemoryCache)
+
+HOW TO APPROACH THIS:
+1. Store values with their calculated expiration timestamp (nowMs + ttlMs).
+2. In get(), check if the key exists and if nowMs >= expiresAtMs.
+3. If expired, clean up the key from internal storage and return null.
+4. In size(), count non-expired items while purging expired keys.
+
+EDGE CASES TO WATCH:
+- Exact boundary: nowMs === expiresAtMs is considered expired.
+- Non-existent key: returns null without error.
+
+---FILE: src/solution.php---
+<?php
+
+declare(strict_types=1);
+
+final class CacheEntry
+{
+    public function __construct(
+        public readonly mixed $value,
+        public readonly int $expiresAtMs
+    ) {}
+}
+
+class MemoryCache
+{
+    /** @var array<string, CacheEntry> */
+    private array $store = [];
+
+    public function set(string $key, mixed $value, int $ttlMs, int $nowMs): void
+    {
+        // TODO: Store value with calculated expiration timestamp
+    }
+
+    public function get(string $key, int $nowMs): mixed
+    {
+        // TODO: Return value if unexpired, or null if expired/missing
+        return null;
+    }
+
+    public function size(int $nowMs): int
+    {
+        // TODO: Return count of currently valid (non-expired) entries
+        return 0;
+    }
+}
+
+---TESTS---
+Input: $c = new MemoryCache(); $c->set("user:1", "Alice", 1000, 100); $c->get("user:1", 500)
+Expected: "Alice"
+Description: Retrieving key before TTL expiration returns stored value
+
+Input: $c = new MemoryCache(); $c->set("user:1", "Alice", 1000, 100); $c->get("user:1", 1200)
+Expected: null
+Description: Retrieving key after TTL expiration returns null
+
+Input: $c = new MemoryCache(); $c->set("a", 1, 500, 0); $c->set("b", 2, 2000, 0); $c->size(1000)
+Expected: 1
+Description: Size returns count of non-expired entries
+
+---REFERENCE---
+<?php
+
+declare(strict_types=1);
+
+final class CacheEntry
+{
+    public function __construct(
+        public readonly mixed $value,
+        public readonly int $expiresAtMs
+    ) {}
+}
+
+class MemoryCache
+{
+    /** @var array<string, CacheEntry> */
+    private array $store = [];
+
+    public function set(string $key, mixed $value, int $ttlMs, int $nowMs): void
+    {
+        $this->store[$key] = new CacheEntry($value, $nowMs + $ttlMs);
+    }
+
+    public function get(string $key, int $nowMs): mixed
+    {
+        if (!isset($this->store[$key])) {
+            return null;
+        }
+
+        $entry = $this->store[$key];
+        if ($nowMs >= $entry->expiresAtMs) {
+            unset($this->store[$key]);
+            return null;
+        }
+
+        return $entry->value;
+    }
+
+    public function size(int $nowMs): int
+    {
+        $count = 0;
+        foreach ($this->store as $key => $entry) {
+            if ($nowMs < $entry->expiresAtMs) {
+                $count++;
+            } else {
+                unset($this->store[$key]);
+            }
+        }
+        return $count;
+    }
+}
