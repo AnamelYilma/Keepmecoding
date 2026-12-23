@@ -111,6 +111,13 @@ async function main() {
   clearUserLocalData();
   assert.equal(loadAiKey('user-1'), '');
 
+  // Leaving the workspace clears the last verdict, so it never shows on (or is saved for) the next challenge
+  const studio = read('src/app/studio/StudioPage.tsx');
+  const leave = studio.slice(studio.indexOf('Next.js keeps this page in memory'), studio.indexOf('[challengeIdParam, builtinParam'));
+  for (const reset of ['setActiveChallenge(null)', 'setJudgeResult(null)', "setRightTab('task')", 'setIsChallengeOwner(false)']) {
+    assert.ok(leave.includes(reset), `leaving the workspace runs ${reset}`);
+  }
+
   // The daily allowance is spent before the AI is called
   const judgeSrc = read('src/app/api/judge/route.ts');
   assert.ok(judgeSrc.includes('if (userClient && !userKey)'), 'own keys skip the free allowance');
