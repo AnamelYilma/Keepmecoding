@@ -1,0 +1,95 @@
+---METADATA---
+track: 4
+level: 4
+type: Security Hardening
+topic: Data Security & Hardening
+title: Constant-Time String Comparison Against Timing Attacks
+editableLanguage: php
+editableFiles: src/solution.php
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Implement a constant-time string comparison function that compares two secret tokens without leaking timing information about matching prefixes.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Uses standard === which short-circuits on the first mismatched character, allowing attackers to measure execution time.
+- Expected: Inspects every byte using XOR bitwise accumulation, ensuring consistent execution duration regardless of match position.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: Side-channel timing attacks and constant-time algorithms (Search: "timing attack string comparison crypto")
+- Syntax: PHP bitwise XOR (^) and ord function (Search: "php constant time string comparison ord xor")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Length differences should still execute comparisons rather than early exiting immediately.
+- Tip: Accumulate differences in an integer: mismatch |= codeA ^ codeB.
+
+WHERE TO WORK:
+- Edit: src/solution.php (Target functions: timingSafeEqual, verifyToken)
+
+HOW TO APPROACH THIS:
+1. Compare character byte values across both strings using ord() and XOR (^).
+2. Accumulate all differences into a bitwise integer result.
+3. Ensure both equal length and zero mismatch difference are required to return true.
+
+EDGE CASES TO WATCH:
+- Different lengths: must return false without exposing where the lengths diverge.
+- Empty strings: comparing "" and "" returns true.
+
+---FILE: src/solution.php---
+<?php
+
+declare(strict_types=1);
+
+function timingSafeEqual(string $a, string $b): bool
+{
+    // TODO: Implement constant-time string comparison using bitwise XOR accumulation
+    return $a === $b;
+}
+
+function verifyToken(string $expectedToken, string $providedToken): bool
+{
+    return timingSafeEqual($expectedToken, $providedToken);
+}
+
+---TESTS---
+Input: timingSafeEqual("secret-token-123", "secret-token-123")
+Expected: true
+Description: Identical strings return true
+
+Input: timingSafeEqual("secret-token-123", "secret-token-999")
+Expected: false
+Description: Strings differing at end return false
+
+Input: timingSafeEqual("secret", "secret-longer")
+Expected: false
+Description: Strings of different lengths return false
+
+---REFERENCE---
+<?php
+
+declare(strict_types=1);
+
+function timingSafeEqual(string $a, string $b): bool
+{
+    $lenA = strlen($a);
+    $lenB = strlen($b);
+
+    $mismatch = $lenA === $lenB ? 0 : 1;
+    $compareLen = max($lenA, $lenB);
+
+    for ($i = 0; $i < $compareLen; $i++) {
+        $codeA = $i < $lenA ? ord($a[$i]) : 0;
+        $codeB = $i < $lenB ? ord($b[$i]) : 0;
+        $mismatch |= $codeA ^ $codeB;
+    }
+
+    return $mismatch === 0;
+}
+
+function verifyToken(string $expectedToken, string $providedToken): bool
+{
+    return timingSafeEqual($expectedToken, $providedToken);
+}
