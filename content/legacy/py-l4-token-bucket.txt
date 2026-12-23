@@ -1,0 +1,119 @@
+---METADATA---
+track: 5
+level: 4
+type: Build Feature
+topic: Distributed Systems & Workers
+title: Token Bucket Rate Limiter with Time Refill
+editableLanguage: python
+editableFiles: solution.py
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Implement a Token Bucket algorithm that tracks request capacity and refills tokens over elapsed time based on a fill rate.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: Capacity is static or consumes tokens without refilling over time.
+- Expected: Calculates tokens added based on elapsed seconds (elapsed_sec * refill_rate_per_sec), caps at max_capacity, and permits requests only when tokens >= requested.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: Token Bucket algorithm for API rate limiting (Search: "token bucket algorithm explained python")
+- Syntax: Python classes and math.floor (Search: "python class attributes methods")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Remember to update last_refill_sec whenever refilling.
+- Tip: Clamp current tokens so it never exceeds max_capacity.
+
+WHERE TO WORK:
+- Edit: solution.py (Target methods: consume)
+- Reference: types.py (RateLimitResult TypedDict)
+
+HOW TO APPROACH THIS:
+1. On each operation, calculate elapsed time since last refill.
+2. Add elapsed * refill_rate_per_sec to tokens, capped at max_capacity.
+3. Check if tokens >= requested. If so, decrement tokens and return {"allowed": True, "remaining_tokens": ...}.
+4. Otherwise, return {"allowed": False, "remaining_tokens": ...}.
+
+EDGE CASES TO WATCH:
+- Burst traffic: Cannot consume more than max_capacity in a single burst.
+- Time moving backward: If now_sec < last_refill_sec, do not decrement tokens.
+
+---FILE: types.py (readonly)---
+from typing import TypedDict
+
+class RateLimitResult(TypedDict):
+    allowed: bool
+    remaining_tokens: int
+
+---FILE: solution.py---
+from types import RateLimitResult
+
+class TokenBucket:
+    def __init__(
+        self,
+        max_capacity: float,
+        refill_rate_per_sec: float,
+        initial_time_sec: float
+    ):
+        self.max_capacity = float(max_capacity)
+        self.refill_rate_per_sec = float(refill_rate_per_sec)
+        self.tokens = float(max_capacity)
+        self.last_refill_sec = float(initial_time_sec)
+
+    def consume(self, tokens_requested: float, now_sec: float) -> dict:
+        # TODO: Refill based on elapsed time, check capacity, and deduct tokens
+        return {"allowed": True, "remaining_tokens": int(self.tokens)}
+
+---TESTS---
+Input: b = TokenBucket(10, 2, 0); b.consume(5, 0)
+Expected: {"allowed": True, "remaining_tokens": 5}
+Description: Consuming tokens within capacity succeeds and decrements count
+
+Input: b = TokenBucket(10, 2, 0); b.consume(8, 0); b.consume(5, 0)
+Expected: {"allowed": False, "remaining_tokens": 2}
+Description: Consuming more tokens than remaining capacity is rejected
+
+Input: b = TokenBucket(10, 2, 0); b.consume(10, 0); b.consume(3, 2)
+Expected: {"allowed": True, "remaining_tokens": 1}
+Description: Tokens refill over elapsed time (4 refilled after 2 seconds)
+
+---REFERENCE---
+import math
+from types import RateLimitResult
+
+class TokenBucket:
+    def __init__(
+        self,
+        max_capacity: float,
+        refill_rate_per_sec: float,
+        initial_time_sec: float
+    ):
+        self.max_capacity = float(max_capacity)
+        self.refill_rate_per_sec = float(refill_rate_per_sec)
+        self.tokens = float(max_capacity)
+        self.last_refill_sec = float(initial_time_sec)
+
+    def _refill(self, now_sec: float) -> None:
+        if now_sec <= self.last_refill_sec:
+            return
+        elapsed = now_sec - self.last_refill_sec
+        added = elapsed * self.refill_rate_per_sec
+        self.tokens = min(self.max_capacity, self.tokens + added)
+        self.last_refill_sec = now_sec
+
+    def consume(self, tokens_requested: float, now_sec: float) -> dict:
+        self._refill(now_sec)
+
+        if self.tokens >= tokens_requested:
+            self.tokens -= tokens_requested
+            return {
+                "allowed": True,
+                "remaining_tokens": math.floor(self.tokens),
+            }
+
+        return {
+            "allowed": False,
+            "remaining_tokens": math.floor(self.tokens),
+        }
