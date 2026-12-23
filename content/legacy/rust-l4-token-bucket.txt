@@ -1,0 +1,139 @@
+---METADATA---
+track: 5
+level: 4
+type: Build Feature
+topic: Distributed Systems & Workers
+title: Token Bucket Rate Limiter with Time Refill
+editableLanguage: rust
+editableFiles: src/solution.rs
+
+---TASK---
+ACTION:
+BUILD
+
+GOAL:
+Implement a Token Bucket rate limiter struct in Rust that tracks token capacity and refills tokens over elapsed seconds according to a fill rate.
+
+CURRENT VS EXPECTED BEHAVIOR:
+- Current: consume always returns allowed = true without tracking capacity or refilling over time.
+- Expected: Calculates tokens added based on elapsed seconds (elapsed_sec * refill_rate_per_sec), clamps at max_capacity, and permits requests only when tokens >= tokens_requested.
+
+IF STUCK: LEARN THESE TOPICS & SYNTAX:
+- Concept: Token Bucket algorithm for rate limiting (Search: "token bucket algorithm rate limiting")
+- Syntax: Rust struct with mutable methods (&mut self) and f64 arithmetic (Search: "rust struct mutable method state")
+
+PRACTICAL TIPS & WATCHOUTS:
+- Tip: Update last_refill_sec whenever refilling occurs.
+- Tip: Clamp current tokens so it never exceeds max_capacity.
+- Tip: When allowed, deduct tokens_requested from available tokens.
+
+WHERE TO WORK:
+- Edit: src/solution.rs (Target struct: TokenBucket)
+- Reference: src/types.rs (RateLimitResult)
+
+HOW TO APPROACH THIS:
+1. On consume, check if now_sec > last_refill_sec.
+2. If time elapsed, add (now_sec - last_refill_sec) as f64 * refill_rate_per_sec, capped at max_capacity, and update last_refill_sec.
+3. Check if tokens >= tokens_requested. If so, deduct and return allowed = true.
+4. Otherwise, return allowed = false with floored remaining tokens.
+
+EDGE CASES TO WATCH:
+- Consuming full capacity: remaining tokens drop to 0.
+- Time not advancing: if now_sec <= last_refill_sec, no tokens refilled.
+
+---FILE: src/types.rs (readonly)---
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub struct RateLimitResult {
+    pub allowed: bool,
+    pub remaining_tokens: i64,
+}
+
+---FILE: src/solution.rs---
+use crate::types::RateLimitResult;
+
+pub struct TokenBucket {
+    pub max_capacity: f64,
+    pub refill_rate_per_sec: f64,
+    tokens: f64,
+    last_refill_sec: i64,
+}
+
+impl TokenBucket {
+    pub fn new(max_capacity: f64, refill_rate_per_sec: f64, initial_time_sec: i64) -> Self {
+        Self {
+            max_capacity,
+            refill_rate_per_sec,
+            tokens: max_capacity,
+            last_refill_sec: initial_time_sec,
+        }
+    }
+
+    pub fn consume(&mut self, tokens_requested: f64, now_sec: i64) -> RateLimitResult {
+        // TODO: Refill based on elapsed time, check capacity, and deduct tokens
+        RateLimitResult {
+            allowed: true,
+            remaining_tokens: self.tokens.floor() as i64,
+        }
+    }
+}
+
+---TESTS---
+Input: let mut b = TokenBucket::new(10.0, 2.0, 0); b.consume(5.0, 0)
+Expected: RateLimitResult { allowed: true, remaining_tokens: 5 }
+Description: Consuming tokens within capacity succeeds and decrements count
+
+Input: let mut b = TokenBucket::new(10.0, 2.0, 0); b.consume(8.0, 0); b.consume(5.0, 0)
+Expected: RateLimitResult { allowed: false, remaining_tokens: 2 }
+Description: Consuming more tokens than remaining capacity is rejected
+
+Input: let mut b = TokenBucket::new(10.0, 2.0, 0); b.consume(10.0, 0); b.consume(3.0, 2)
+Expected: RateLimitResult { allowed: true, remaining_tokens: 1 }
+Description: Tokens refill over elapsed time (4 refilled after 2 seconds)
+
+---REFERENCE---
+use crate::types::RateLimitResult;
+
+pub struct TokenBucket {
+    pub max_capacity: f64,
+    pub refill_rate_per_sec: f64,
+    tokens: f64,
+    last_refill_sec: i64,
+}
+
+impl TokenBucket {
+    pub fn new(max_capacity: f64, refill_rate_per_sec: f64, initial_time_sec: i64) -> Self {
+        Self {
+            max_capacity,
+            refill_rate_per_sec,
+            tokens: max_capacity,
+            last_refill_sec: initial_time_sec,
+        }
+    }
+
+    fn refill(&mut self, now_sec: i64) {
+        if now_sec <= self.last_refill_sec {
+            return;
+        }
+        let elapsed = (now_sec - self.last_refill_sec) as f64;
+        let added = elapsed * self.refill_rate_per_sec;
+        self.tokens = self.max_capacity.min(self.tokens + added);
+        self.last_refill_sec = now_sec;
+    }
+
+    pub fn consume(&mut self, tokens_requested: f64, now_sec: i64) -> RateLimitResult {
+        self.refill(now_sec);
+
+        if self.tokens >= tokens_requested {
+            self.tokens -= tokens_requested;
+            RateLimitResult {
+                allowed: true,
+                remaining_tokens: self.tokens.floor() as i64,
+            }
+        } else {
+            RateLimitResult {
+                allowed: false,
+                remaining_tokens: self.tokens.floor() as i64,
+            }
+        }
+    }
+}
