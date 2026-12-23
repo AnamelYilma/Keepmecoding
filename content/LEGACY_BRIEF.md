@@ -45,3 +45,12 @@ Write each rewrite to `content/legacy/<id>.txt` (for example `content/legacy/ts-
 ## Finish
 
 Run `npx tsx content/tools/gate.ts content/legacy/<file>.txt --verbose` until OK for each file. Report per file: path, gate line, what you kept (signature), and what you changed (type, track, tests added).
+
+## Text-only rewrites (all languages)
+
+`content/legacy/` holds all 60 built-in challenges: Go, TypeScript, Python, Rust and PHP. When the job is only to shorten the explanation, this section wins over the rules above:
+
+- Replace only the text between `---TASK---` and the next `---` tag. You may also fix or add the `summary:` line in METADATA (Python, Rust and PHP have none yet).
+- Keep the title, type, track, code, tests and reference exactly as they are.
+- The gate does not run Python, Rust or PHP code. Work out the "Now" line from the starter code, and check every tested behavior by hand.
+- After approval, run `npx tsx content/tools/swap-legacy.ts`, then the same command with `--write`, to copy the text into the app. The live site changes on the next deploy.
