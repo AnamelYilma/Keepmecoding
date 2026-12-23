@@ -1,7 +1,7 @@
 'use client';
 
 import { copyText } from '@/lib/clipboard';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Copy, Loader2, Share2, Shield, Trash2, UserMinus, Users, X } from 'lucide-react';
 import { humanizeClientError, readJsonSafely, responseErrorMessage } from '@/lib/errors';
 
@@ -49,6 +49,7 @@ export function InviteModal({
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
+  const [managementError, setManagementError] = useState('');
   const [expiresInDays, setExpiresInDays] = useState<number>(0);
 
   const [invites, setInvites] = useState<InviteRecord[]>([]);
@@ -60,6 +61,7 @@ export function InviteModal({
   const loadAuthorManagement = useCallback(async () => {
     if (!canManageInvites) return;
     setLoadingManagement(true);
+    setManagementError('');
     try {
       const [invRes, memRes] = await Promise.all([
         fetch(`/api/challenges/${challengeId}/invites`, { cache: 'no-store' }),
@@ -69,23 +71,40 @@ export function InviteModal({
         readJsonSafely(invRes),
         readJsonSafely(memRes),
       ]);
+      const failedParts: string[] = [];
       if (invRes.ok && Array.isArray(invBody?.invites)) {
         setInvites(invBody.invites as InviteRecord[]);
+      } else {
+        failedParts.push('invite links');
       }
       if (memRes.ok && Array.isArray(memBody?.members)) {
         setMembers(memBody.members as MemberRecord[]);
+      } else {
+        failedParts.push('members');
+      }
+      if (failedParts.length > 0) {
+        setManagementError(`Could not load ${failedParts.join(' and ')}. Close and reopen this dialog to retry.`);
       }
     } catch {
-      // Keep primary share box usable even if management list transiently fails
+      setManagementError('Could not load invite links and members right now. Please try again.');
     } finally {
       setLoadingManagement(false);
     }
   }, [canManageInvites, challengeId]);
 
+  const createdKeysRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!isOpen || !canManageInvites) {
       return;
     }
+
+    const requestKey = `${challengeId}:${expiresInDays}`;
+    if (expiresInDays > 0 && createdKeysRef.current.has(requestKey)) {
+      setLoading(false);
+      void loadAuthorManagement();
+      return;
+    }
+    createdKeysRef.current.add(requestKey);
 
     let active = true;
     fetch(`/api/challenges/${challengeId}/invites`, {
@@ -96,6 +115,7 @@ export function InviteModal({
       .then(async (res) => {
         const data = await readJsonSafely(res);
         if (!res.ok) {
+          createdKeysRef.current.delete(requestKey);
           if (!isPublic) {
             throw new Error(responseErrorMessage(data, res.status, 'Could not create invite link.'));
           }
@@ -110,6 +130,7 @@ export function InviteModal({
         }
       })
       .catch((err) => {
+        createdKeysRef.current.delete(requestKey);
         if (active && !isPublic) {
           setError(humanizeClientError(err, 'We could not create the invite link right now. Please try again.'));
         }
@@ -161,8 +182,8 @@ export function InviteModal({
     }
     try {
       await navigator.share({
-        title: `KeepCoding: ${challengeTitle}`,
-        text: `Practice this coding challenge on KeepCoding: ${challengeTitle}`,
+        title: `Keep Me Coding: ${challengeTitle}`,
+        text: `Practice this coding challenge on Keep Me Coding: ${challengeTitle}`,
         url: shareableUrl,
       });
     } catch {
@@ -188,6 +209,7 @@ export function InviteModal({
       setInvites((prev) => prev.map((item) => (item.id === invite.id ? { ...item, is_revoked: true } : item)));
       if (token === invite.token) {
         setToken('');
+        createdKeysRef.current.delete(`${challengeId}:${expiresInDays}`);
       }
       setStatusMessage('Invite link revoked.');
     } catch (cause) {
@@ -361,6 +383,12 @@ export function InviteModal({
         {error && (
           <p role="alert" className="text-xs text-status-fail bg-canvas border border-border-subtle p-2 rounded-xl">
             {error}
+          </p>
+        )}
+
+        {managementError && (
+          <p role="alert" className="text-xs text-status-warn bg-canvas border border-border-subtle p-2 rounded-xl">
+            {managementError}
           </p>
         )}
 

@@ -1,24 +1,24 @@
 import type { Metadata } from 'next';
+import BrandMark from '@/components/ui/BrandMark';
 import Link from 'next/link';
-import Image from 'next/image';
 import { ArrowLeft, ArrowRight } from 'lucide-react';
 
 export const metadata: Metadata = {
-  title: 'About KeepCoding | Preserving Developer Intuition in the Age of AI',
+  title: 'About Keep Me Coding | Preserving Developer Intuition in the Age of AI',
   description:
-    'The story behind KeepCoding: a quiet place to practice, where developers write real code by hand with no AI suggestions in the editor.',
+    'The story behind Keep Me Coding: a quiet place to practice, where developers write real code by hand with no AI suggestions in the editor.',
   keywords: [
     'deliberate coding practice',
     'developer intuition',
     'coding practice without AI',
     'programming muscle memory',
     'software engineering craft',
-    'KeepCoding about',
+    'Keep Me Coding about',
   ],
   openGraph: {
-    title: 'About KeepCoding | Preserving Developer Intuition in the Age of AI',
+    title: 'About Keep Me Coding | Preserving Developer Intuition in the Age of AI',
     description:
-      'Why we built KeepCoding: when AI writes all our code, how do we keep our engineering intuition sharp?',
+      'Why we built Keep Me Coding: when AI writes all our code, how do we keep our engineering intuition sharp?',
     url: 'https://keepmecoding.ethiodeploy.app/about',
     type: 'article',
   },
@@ -44,9 +44,9 @@ const STORIES = [
   {
     title: 'A quiet space where your hands do the work',
     paragraphs: [
-      'We did not build KeepCoding to fight against AI. AI is here to stay, and it is a useful tool. We built KeepCoding to protect the human developer.',
-      'Think of KeepCoding as a gym. You do not bring a crane to the gym to lift the weights for you; the whole point is to feel the weight yourself.',
-      'In the KeepCoding editor there are no AI suggestions and no video lectures. There are real production tasks: token expiry, cache eviction, rate limiters and idempotency locks. You read the task, write the solution yourself, and run the tests.',
+      'We did not build Keep Me Coding to fight against AI. AI is here to stay, and it is a useful tool. We built Keep Me Coding to protect the human developer.',
+      'Think of Keep Me Coding as a gym. You do not bring a crane to the gym to lift the weights for you; the whole point is to feel the weight yourself.',
+      'In the Keep Me Coding editor there are no AI suggestions and no video lectures. There are real production tasks: token expiry, cache eviction, rate limiters and idempotency locks. You read the task, write the solution yourself, and run the tests.',
     ],
   },
 ];
@@ -56,16 +56,15 @@ const footerLinkClass =
 
 export default function AboutPage() {
   return (
-    <div className="flex min-h-dvh flex-col bg-canvas font-sans text-foreground">
-      <header className="border-b border-border-subtle bg-canvas">
-        <div className="mx-auto flex h-16 max-w-5xl items-center justify-between px-4 sm:px-6">
+    <div className="kmc flex min-h-dvh flex-col overflow-x-clip bg-canvas font-sans text-foreground">
+      <header className="kmc-mint">
+        <div className="mx-auto flex min-h-16 max-w-5xl flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-6">
           <Link
             href="/"
             className="inline-flex min-h-[44px] items-center gap-2 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
-            aria-label="KeepCoding home"
+            aria-label="Keep Me Coding home"
           >
-            <Image src="/logo2nd.png" alt="" width={28} height={28} priority className="h-7 w-7 object-contain" />
-            <span className="text-base font-semibold text-foreground">KeepCoding</span>
+            <BrandMark />
           </Link>
 
           <nav className="flex items-center gap-2 sm:gap-4" aria-label="About page">
@@ -78,7 +77,7 @@ export default function AboutPage() {
             </Link>
             <Link
               href="/challenges"
-              className="inline-flex min-h-[44px] items-center px-2 text-sm text-foreground transition-colors hover:text-brand-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
+              className="inline-flex min-h-[44px] items-center px-2 text-sm text-foreground transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
             >
               Challenges
             </Link>
@@ -86,16 +85,19 @@ export default function AboutPage() {
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-3xl flex-1 px-4 py-12 sm:px-6 md:py-20">
-        <h1 className="text-balance text-3xl font-semibold leading-tight text-foreground sm:text-4xl lg:text-5xl">
-          Why we built KeepCoding
+      <main className="mx-auto w-full max-w-3xl flex-1 px-4 pb-12 sm:px-6 md:pb-20">
+        <header className="kmc-mint kmc-band">
+        <h1>
+          Why we built Keep Me Coding
         </h1>
         <p className="mt-4 max-w-2xl text-lg leading-relaxed text-secondary">
           AI tools write code faster than ever. As machines type for us, we noticed something quiet happening to ourselves
           and to other engineers.
         </p>
 
-        <div className="mt-12 border-t border-border-subtle">
+        </header>
+
+        <div className="mt-4">
           {STORIES.map((story) => (
             <article key={story.title} className="border-b border-border-subtle py-8">
               <h2 className="text-xl font-semibold text-foreground sm:text-2xl">{story.title}</h2>
@@ -125,7 +127,7 @@ export default function AboutPage() {
 
       <footer className="border-t border-border-subtle bg-canvas py-6">
         <div className="mx-auto flex max-w-5xl flex-col items-start justify-between gap-2 px-4 sm:flex-row sm:items-center sm:px-6">
-          <span className="text-sm text-secondary">&copy; 2026 KeepCoding</span>
+          <span className="text-sm text-secondary">&copy; 2026 Keep Me Coding</span>
           <nav className="flex flex-wrap items-center gap-x-5" aria-label="Footer navigation">
             <Link href="/" className={footerLinkClass}>Home</Link>
             <Link href="/challenges" className={footerLinkClass}>Challenges</Link>

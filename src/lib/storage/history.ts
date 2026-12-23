@@ -1,4 +1,4 @@
-// KeepCoding - Practice History Storage & Account Sync
+// Keep Me Coding - Practice History Storage & Account Sync
 // Manages localStorage fallback/guest records and syncs finished attempts to /api/history when signed in.
 
 import { Verdict } from '../types/challenge';
@@ -271,12 +271,13 @@ export async function deleteAccountHistoryEntry(id: string): Promise<boolean> {
   return false;
 }
 
-export async function clearAllHistory(): Promise<void> {
+export async function clearAllHistory(): Promise<{ localCleared: boolean; remoteCleared: boolean }> {
   clearHistory();
   try {
-    await fetch('/api/history', { method: 'DELETE' });
+    const res = await fetch('/api/history', { method: 'DELETE' });
+    return { localCleared: true, remoteCleared: res.ok };
   } catch {
-    // ignore offline error
+    return { localCleared: true, remoteCleared: false };
   }
 }
 

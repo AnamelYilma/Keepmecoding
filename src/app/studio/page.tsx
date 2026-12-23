@@ -5,7 +5,7 @@ import StudioPage from './StudioPage';
 import { getServerUser, isSupabaseConfigured } from '@/lib/supabase/server';
 
 export const metadata: Metadata = {
-  title: 'KeepCoding Studio',
+  title: 'Keep Me Coding Studio',
   description: 'Generate, paste, and solve a deliberate coding challenge.',
 };
 

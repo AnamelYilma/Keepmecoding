@@ -15,81 +15,40 @@ export async function GET(
 
   try {
     const { token } = await context.params;
-    const supabase = await createSupabaseServerClient();
-
-    // 1. Fetch the invite record
-    const { data: invite, error: inviteError } = await supabase
-      .from('challenge_invites')
-      .select('id, challenge_id, token, created_by, max_uses, uses_count, expires_at, is_revoked, created_at')
-      .eq('token', token)
-      .maybeSingle();
-
-    if (inviteError) {
-      const { body, status } = apiErrorPayload(inviteError, 'Could not validate invitation.', 503);
-      return NextResponse.json(body, { status });
-    }
-
-    if (!invite) {
+    if (!token || token.length < 8 || token.length > 128) {
       return NextResponse.json({ error: 'Invalid or unknown invitation link.' }, { status: 404 });
     }
 
-    if (invite.is_revoked) {
-      return NextResponse.json({ error: 'This invitation has been revoked by the author.' }, { status: 410 });
-    }
+    const supabase = await createSupabaseServerClient();
 
-    if (invite.expires_at && new Date(invite.expires_at).getTime() <= Date.now()) {
-      return NextResponse.json({ error: 'This invitation link has expired.' }, { status: 410 });
-    }
+    // Token-scoped SECURITY DEFINER RPC: never exposes other invites or recipient emails.
+    const { data: preview, error: previewError } = await supabase.rpc('preview_challenge_invite', {
+      p_token: token,
+    });
 
-    if (invite.max_uses && invite.uses_count >= invite.max_uses) {
-      return NextResponse.json({ error: 'This invitation link has reached its maximum usage limit.' }, { status: 410 });
-    }
-
-    // 2. Fetch challenge metadata (without leaking reference answer)
-    const { data: challenge, error: challengeError } = await supabase
-      .from('challenges')
-      .select('id, owner_id, owner_name, title, summary, topic, language, track, level, challenge_type, visibility, reason, learning_goal, created_at')
-      .eq('id', invite.challenge_id)
-      .maybeSingle();
-
-    if (challengeError) {
-      const { body, status } = apiErrorPayload(challengeError, 'Could not load challenge.', 503);
+    if (previewError) {
+      console.error('[API /api/invites GET] preview RPC failed:', previewError.code ?? 'unknown');
+      const { body, status } = apiErrorPayload(previewError, 'Could not validate invitation.', 503);
       return NextResponse.json(body, { status });
     }
 
-    if (!challenge) {
-      return NextResponse.json({ error: 'The challenge associated with this invite no longer exists.' }, { status: 404 });
+    if (!preview || typeof preview !== 'object') {
+      return NextResponse.json({ error: 'Could not validate invitation.' }, { status: 503 });
     }
 
-    // Check if the current user is signed in and already has access
-    const { data: { user } } = await supabase.auth.getUser();
-    let isMember = false;
-    let isOwner = false;
-
-    if (user) {
-      isOwner = user.id === challenge.owner_id;
-      if (!isOwner) {
-        const { data: access } = await supabase
-          .from('challenge_access')
-          .select('id')
-          .eq('challenge_id', challenge.id)
-          .eq('user_id', user.id)
-          .maybeSingle();
-        isMember = Boolean(access);
-      }
+    if (!preview.ok) {
+      const status = preview.status === 410 ? 410 : 404;
+      return NextResponse.json(
+        { error: typeof preview.error === 'string' ? preview.error : 'Invalid or unknown invitation link.' },
+        { status }
+      );
     }
 
     return NextResponse.json({
       valid: true,
-      invite: {
-        id: invite.id,
-        token: invite.token,
-        expires_at: invite.expires_at,
-        uses_count: invite.uses_count,
-        max_uses: invite.max_uses,
-      },
-      challenge,
-      user: user ? { id: user.id, isOwner, isMember } : null,
+      invite: preview.invite,
+      challenge: preview.challenge,
+      user: preview.user ?? null,
     });
   } catch (err) {
     const { body, status } = apiErrorPayload(err, 'Could not validate invitation.');

@@ -1,4 +1,4 @@
-// KeepCoding - Custom challenge type & level depth prompt checks
+// Keep Me Coding - Custom challenge type & level depth prompt checks
 import {
   describeLevel,
   generateChallengeAuthorPrompt,

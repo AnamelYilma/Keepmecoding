@@ -1,4 +1,4 @@
-// KeepCoding - Deterministic Code Evaluator
+// Keep Me Coding - Deterministic Code Evaluator
 // Provides reliable, zero-leakage offline and fallback evaluation for code submissions,
 // give-up walkthroughs, and explanation comparisons.
 
@@ -120,6 +120,9 @@ function extractStepGuide(challenge: Challenge): string {
   if (approachMatch && approachMatch[1].trim()) {
     return approachMatch[1].trim();
   }
+  // Newer challenges have no approach section; their hints hold the guidance.
+  const hints = [...challenge.task.matchAll(/^- Hint \d+:\s*(.+)$/gm)].map((m, idx) => `${idx + 1}. ${m[1].trim()}`);
+  if (hints.length > 0) return hints.join('\n');
   const checklist = challenge.tests
     .slice(0, 3)
     .map((t, idx) => `${idx + 1}. Satisfy: ${t.description || `${t.input} -> ${t.expected}`}`)

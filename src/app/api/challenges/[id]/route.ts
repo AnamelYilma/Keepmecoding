@@ -30,6 +30,9 @@ export async function GET(
     const inviteToken = searchParams.get('invite');
     const supabase = await createSupabaseServerClient();
     const { data: { user } } = await supabase.auth.getUser();
+    if (!user) {
+      return NextResponse.json({ error: 'Sign in to view this challenge.' }, { status: 401 });
+    }
 
     const initialRes = await supabase
       .from('challenges')
@@ -45,10 +48,12 @@ export async function GET(
       return NextResponse.json(body, { status });
     }
 
-    // If RLS hid a private challenge before invite acceptance, check the invite token first.
+    // If RLS hid a private challenge before invite acceptance, verify the invite token server-side via admin client.
     // Preview is read-only: a valid invite grants viewing here without consuming a use (see /api/invites/[token]).
-    if (!data && inviteToken) {
-      const { data: invite } = await supabase
+    let validInviteToken = false;
+    if (inviteToken && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+      const admin = createSupabaseAdminClient();
+      const { data: invite } = await admin
         .from('challenge_invites')
         .select('id,expires_at,max_uses,uses_count,is_revoked')
         .eq('challenge_id', id)
@@ -58,9 +63,9 @@ export async function GET(
 
       const notExpired = !invite?.expires_at || new Date(invite.expires_at).getTime() > Date.now();
       const hasRemainingUses = invite?.max_uses === null || invite?.max_uses === undefined || invite.uses_count < invite.max_uses;
+      validInviteToken = Boolean(invite && notExpired && hasRemainingUses);
 
-      if (invite && notExpired && hasRemainingUses && process.env.SUPABASE_SERVICE_ROLE_KEY) {
-        const admin = createSupabaseAdminClient();
+      if (!data && validInviteToken) {
         const adminRes = await admin
           .from('challenges')
           .select(solverColumns)
@@ -76,10 +81,10 @@ export async function GET(
 
     // Access control for private challenges
     if (data.visibility === 'private') {
-      const isOwner = Boolean(user && user.id === data.owner_id);
+      const isOwner = user.id === data.owner_id;
       let hasAccess = isOwner;
 
-      if (!hasAccess && user) {
+      if (!hasAccess) {
         const { data: access } = await supabase
           .from('challenge_access')
           .select('id')
@@ -89,17 +94,8 @@ export async function GET(
         hasAccess = Boolean(access);
       }
 
-      if (!hasAccess && inviteToken) {
-        const { data: invite } = await supabase
-          .from('challenge_invites')
-          .select('id,expires_at,max_uses,uses_count,is_revoked')
-          .eq('challenge_id', id)
-          .eq('token', inviteToken)
-          .eq('is_revoked', false)
-          .maybeSingle();
-        const notExpired = !invite?.expires_at || new Date(invite.expires_at).getTime() > Date.now();
-        const hasRemainingUses = invite?.max_uses === null || invite?.max_uses === undefined || invite.uses_count < invite.max_uses;
-        hasAccess = Boolean(invite && notExpired && hasRemainingUses);
+      if (!hasAccess && validInviteToken) {
+        hasAccess = true;
       }
 
       if (!hasAccess) {
@@ -110,10 +106,13 @@ export async function GET(
       }
     }
 
-    const isOwner = Boolean(user && user.id === data.owner_id);
+    const isOwner = user.id === data.owner_id;
     let attempts = undefined;
     if (isOwner) {
-      const { data: attemptRows } = await supabase.rpc('get_challenge_attempts', { p_challenge_id: id });
+      const { data: attemptRows, error: attemptsError } = await supabase.rpc('get_challenge_attempts', { p_challenge_id: id });
+      if (attemptsError) {
+        console.warn('[API /api/challenges/[id] GET] get_challenge_attempts failed:', attemptsError.code ?? 'unknown');
+      }
       attempts = attemptRows ?? [];
     }
 

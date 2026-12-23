@@ -53,7 +53,7 @@ export function HowItWorksModal({ isOpen, onClose, onStartPractice }: HowItWorks
       <div className="p-5 sm:p-7">
         <div className="flex items-start justify-between gap-4 border-b border-border-subtle pb-4">
           <h2 id="how-it-works-title" className="text-base font-semibold text-foreground">
-            How KeepCoding works
+            How Keep Me Coding works
           </h2>
           <button
             type="button"

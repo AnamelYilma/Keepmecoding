@@ -27,7 +27,7 @@ export interface TaskGuidePaneProps {
   judgeResult?: JudgeResult | null;
   isComparingExplanation?: boolean;
   onCompareExplanation?: (explanation: string) => void;
-  onJumpToLine?: (line: number) => void;
+  onJumpToLine?: (line: number, filePath?: string) => void;
   onFinishAndSchedule?: (intervalDays: number | null) => void;
   onKeepEditing?: () => void;
 }
@@ -45,7 +45,8 @@ export function parseTaskSections(rawTask: string): TaskSection[] {
     'search', 'functions', 'function', 'edit', 'reference', 'input', 'expected',
     'description', 'current', 'expected', 'concept', 'syntax', 'framework',
     'tip 1', 'tip 2', 'tip 3', 'tip 4', 'test 1', 'test 2', 'test 3', 'test 4', 'test 5', 'test 6', 'test 7',
-    'note', 'warning', 'important'
+    'note', 'warning', 'important',
+    'now', 'why', 'old way', 'its problem', 'the idea', 'how it works'
   ]);
 
   // Top-level sections regex:
@@ -272,7 +273,7 @@ export function formatBulletText(text: string) {
   }
 
   const cleanText = contentText.replace(/^[-*•]\s*/, '');
-  const prefixMatch = cleanText.match(/^(Current|Expected|Edit|Reference|Invariant|Note|Tip\s*\d*|Concept|Syntax|Framework):\s*(.*)$/i);
+  const prefixMatch = cleanText.match(/^(Current|Input|Now|Expected|Why|Old way|Its problem|The idea|How it works|Edit|Reference|Invariant|Note|Tip\s*\d*|Concept|Syntax|Framework):\s*(.*)$/i);
 
   if (prefixMatch) {
     const prefix = prefixMatch[1];
@@ -329,6 +330,116 @@ export function formatBulletText(text: string) {
   );
 }
 
+/** Lessons and hints stay closed so the learner sees the task first. */
+export function isHelpSection(title: string): boolean {
+  return /^(LEARN FIRST|NEW IDEA|WORDS|HINTS?( \d+)?|IF STUCK.*|HOW TO APPROACH.*)$/i.test(title);
+}
+
+/** One entry per hint, so opening the first hint does not show the next one. */
+export function splitHelpSection(section: TaskSection): TaskSection[] {
+  if (!/^HINTS?$/i.test(section.title)) return [section];
+  const hints = section.content.split(/\n(?=[-*•]\s)/).filter((hint) => hint.trim());
+  return hints.map((hint, idx) => ({
+    title: `Hint ${idx + 1}`,
+    content: hint.replace(/^[-*•]\s*Hint\s*\d+\s*[:,.]?\s*/i, '- '),
+  }));
+}
+
+function sentenceCase(title: string): string {
+  return title === title.toUpperCase() ? title.charAt(0) + title.slice(1).toLowerCase() : title;
+}
+
+function TaskSectionBody({ content }: { content: string }) {
+  const isNumberedList = /^\d+\.\s+/m.test(content);
+  const isBulletList = /^[-*•]\s+/m.test(content);
+  const subBlocks = parseSubBlocks(content);
+  const hasStructuredSubBlocks = subBlocks.length > 1 || (subBlocks.length === 1 && (Boolean(subBlocks[0].label) || Boolean(subBlocks[0].search)));
+
+  return isNumberedList ? (
+    <div className="space-y-2 pl-0.5 min-w-0">
+      {groupTaskLines(content).map((item, lIdx) => {
+        if (item.kind === 'code') return <TaskCodeBlock key={lIdx} code={item.code} />;
+        const line = item.text;
+        const matchNum = line.match(/^(\d+)\.\s*(.*)$/);
+        if (matchNum) {
+          return (
+            <div key={lIdx} className="flex items-start gap-2 text-foreground text-base lg:text-sm leading-relaxed min-w-0">
+              <span className="font-mono text-brand-primary font-semibold text-xs select-none shrink-0 mt-0.5">
+                {matchNum[1]}.
+              </span>
+              <div className="flex-1 min-w-0 break-words">{formatBulletText(matchNum[2])}</div>
+            </div>
+          );
+        }
+        return (
+          <div key={lIdx} className="text-foreground text-base lg:text-sm pl-4 leading-relaxed min-w-0 break-words">
+            {formatBulletText(line)}
+          </div>
+        );
+      })}
+    </div>
+  ) : isBulletList ? (
+    <div className="space-y-2 pl-0.5 min-w-0">
+      {groupTaskLines(content).map((item, lIdx) => {
+        if (item.kind === 'code') return <TaskCodeBlock key={lIdx} code={item.code} />;
+        const line = item.text;
+        const matchBullet = line.match(/^[-*•]\s*(.*)$/);
+        if (matchBullet) {
+          return (
+            <div key={lIdx} className="flex items-start gap-2 text-foreground text-base lg:text-sm leading-relaxed min-w-0">
+              <span className="text-brand-primary font-mono select-none shrink-0 mt-0.5">•</span>
+              <div className="flex-1 min-w-0 break-words">{formatBulletText(matchBullet[1])}</div>
+            </div>
+          );
+        }
+        return (
+          <div key={lIdx} className="text-foreground text-base lg:text-sm pl-3 leading-relaxed min-w-0 break-words">
+            {formatBulletText(line)}
+          </div>
+        );
+      })}
+    </div>
+  ) : hasStructuredSubBlocks ? (
+    <div className="space-y-2 pt-0.5 min-w-0">
+      {subBlocks.map((block, bIdx) => {
+
+        return (
+          <div key={bIdx} className="py-2 space-y-1 min-w-0">
+            {block.label && (
+              <div className="flex items-center">
+                <span className="text-sm font-medium text-secondary">
+                  {block.label}
+                </span>
+              </div>
+            )}
+            <div className="text-foreground text-base lg:text-sm leading-relaxed min-w-0 break-words">
+              {formatInlineCode(block.text)}
+            </div>
+            {block.search && (
+              <div className="pt-0.5 w-full min-w-0">
+                <a
+                  href={`https://www.google.com/search?q=${encodeURIComponent(block.search)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={`Search Google for "${block.search}"`}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-surface-elevated hover:bg-surface-hover text-xs font-mono text-brand-primary border border-brand-primary hover:border-control transition-colors max-w-full overflow-hidden cursor-pointer"
+                >
+                  <Compass className="w-3 h-3 text-brand-primary shrink-0" aria-hidden="true" />
+                  <span className="truncate">Search: &ldquo;{block.search}&rdquo;</span>
+                </a>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  ) : (
+    <div className="text-foreground text-base lg:text-sm leading-relaxed min-w-0 break-words">
+      {formatBulletText(content)}
+    </div>
+  );
+}
+
 /**
  * Reusable Specification View that renders structured cards with Action Badge,
  * Goal, Current vs Expected, If Stuck guidance with search pills, and Tips.
@@ -346,6 +457,8 @@ export function TaskSpecificationView({ task, challengeType }: { task: string; c
 
   // Filter out ACTION section from cards list since we feature it prominently at the top
   const structuredSections = rawSections.filter((s) => s.title.toUpperCase() !== 'ACTION');
+  const openSections = structuredSections.filter((s) => !isHelpSection(s.title));
+  const helpSections = structuredSections.filter((s) => isHelpSection(s.title)).flatMap(splitHelpSection);
 
   return (
     <div className="space-y-4 overflow-x-hidden min-w-0">
@@ -355,12 +468,7 @@ export function TaskSpecificationView({ task, challengeType }: { task: string; c
       <div className="space-y-3 min-w-0">
         {structuredSections.length > 0 ? (
           <div className="space-y-3 min-w-0">
-            {structuredSections.map((sec, idx) => {
-              const isNumberedList = /^\d+\.\s+/m.test(sec.content);
-              const isBulletList = /^[-*•]\s+/m.test(sec.content);
-              const subBlocks = parseSubBlocks(sec.content);
-              const hasStructuredSubBlocks = subBlocks.length > 1 || (subBlocks.length === 1 && (Boolean(subBlocks[0].label) || Boolean(subBlocks[0].search)));
-
+            {openSections.map((sec, idx) => {
               return (
                 <div
                   key={idx}
@@ -368,95 +476,29 @@ export function TaskSpecificationView({ task, challengeType }: { task: string; c
                 >
                   <h3 className="flex items-center gap-2 text-foreground font-semibold text-base">
                     {getSectionIcon(sec.title)}
-                    <span>{sec.title === sec.title.toUpperCase() ? sec.title.charAt(0) + sec.title.slice(1).toLowerCase() : sec.title}</span>
+                    <span>{sentenceCase(sec.title)}</span>
                   </h3>
 
-                  {isNumberedList ? (
-                    <div className="space-y-2 pl-0.5 min-w-0">
-                      {groupTaskLines(sec.content).map((item, lIdx) => {
-                        if (item.kind === 'code') return <TaskCodeBlock key={lIdx} code={item.code} />;
-                        const line = item.text;
-                        const matchNum = line.match(/^(\d+)\.\s*(.*)$/);
-                        if (matchNum) {
-                          return (
-                            <div key={lIdx} className="flex items-start gap-2 text-foreground text-base lg:text-sm leading-relaxed min-w-0">
-                              <span className="font-mono text-brand-primary font-semibold text-xs select-none shrink-0 mt-0.5">
-                                {matchNum[1]}.
-                              </span>
-                              <div className="flex-1 min-w-0 break-words">{formatBulletText(matchNum[2])}</div>
-                            </div>
-                          );
-                        }
-                        return (
-                          <div key={lIdx} className="text-foreground text-base lg:text-sm pl-4 leading-relaxed min-w-0 break-words">
-                            {formatBulletText(line)}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : isBulletList ? (
-                    <div className="space-y-2 pl-0.5 min-w-0">
-                      {groupTaskLines(sec.content).map((item, lIdx) => {
-                        if (item.kind === 'code') return <TaskCodeBlock key={lIdx} code={item.code} />;
-                        const line = item.text;
-                        const matchBullet = line.match(/^[-*•]\s*(.*)$/);
-                        if (matchBullet) {
-                          return (
-                            <div key={lIdx} className="flex items-start gap-2 text-foreground text-base lg:text-sm leading-relaxed min-w-0">
-                              <span className="text-brand-primary font-mono select-none shrink-0 mt-0.5">•</span>
-                              <div className="flex-1 min-w-0 break-words">{formatBulletText(matchBullet[1])}</div>
-                            </div>
-                          );
-                        }
-                        return (
-                          <div key={lIdx} className="text-foreground text-base lg:text-sm pl-3 leading-relaxed min-w-0 break-words">
-                            {formatBulletText(line)}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : hasStructuredSubBlocks ? (
-                    <div className="space-y-2 pt-0.5 min-w-0">
-                      {subBlocks.map((block, bIdx) => {
-
-                        return (
-                          <div key={bIdx} className="py-2 space-y-1 min-w-0">
-                            {block.label && (
-                              <div className="flex items-center">
-                                <span className="text-sm font-medium text-secondary">
-                                  {block.label}
-                                </span>
-                              </div>
-                            )}
-                            <div className="text-foreground text-base lg:text-sm leading-relaxed min-w-0 break-words">
-                              {formatInlineCode(block.text)}
-                            </div>
-                            {block.search && (
-                              <div className="pt-0.5 w-full min-w-0">
-                                <a
-                                  href={`https://www.google.com/search?q=${encodeURIComponent(block.search)}`}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  title={`Search Google for "${block.search}"`}
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-surface-elevated hover:bg-surface-hover text-xs font-mono text-brand-primary border border-brand-primary hover:border-control transition-colors max-w-full overflow-hidden cursor-pointer"
-                                >
-                                  <Compass className="w-3 h-3 text-brand-primary shrink-0" aria-hidden="true" />
-                                  <span className="truncate">Search: &ldquo;{block.search}&rdquo;</span>
-                                </a>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="text-foreground text-base lg:text-sm leading-relaxed min-w-0 break-words">
-                      {formatBulletText(sec.content)}
-                    </div>
-                  )}
+                  <TaskSectionBody content={sec.content} />
                 </div>
               );
             })}
+            {helpSections.length > 0 && (
+              // Keyed by task so an opened hint does not stay open on the next challenge.
+              <div key={task} className="border-t border-border-subtle divide-y divide-border-subtle min-w-0">
+                {helpSections.map((sec, idx) => (
+                  <details key={idx} className="group min-w-0">
+                    <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-lg text-base font-semibold text-foreground hover:text-brand-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-primary [&::-webkit-details-marker]:hidden">
+                      <ChevronRight className="w-4 h-4 shrink-0 text-secondary group-open:rotate-90" aria-hidden="true" />
+                      <span>{sentenceCase(sec.title)}</span>
+                    </summary>
+                    <div className="pb-4 text-base lg:text-sm leading-relaxed min-w-0 break-words">
+                      <TaskSectionBody content={sec.content} />
+                    </div>
+                  </details>
+                ))}
+              </div>
+            )}
           </div>
         ) : (
           <div className="p-4 rounded-xl bg-surface border border-border-subtle text-foreground whitespace-pre-wrap font-sans text-base lg:text-sm leading-relaxed min-w-0 break-words">

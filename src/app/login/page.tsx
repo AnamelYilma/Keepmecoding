@@ -6,7 +6,7 @@ import AuthForm from '@/app/auth/AuthForm';
 import { getServerUser } from '@/lib/supabase/server';
 import { safeDestination } from '@/lib/utils';
 
-export const metadata: Metadata = { title: 'Sign in | KeepCoding' };
+export const metadata: Metadata = { title: 'Sign in | Keep Me Coding' };
 
 async function LoginContent({ searchParams }: { searchParams: Promise<{ next?: string }> }) {
   const currentUser = await getServerUser();

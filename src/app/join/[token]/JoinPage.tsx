@@ -140,29 +140,9 @@ export default function JoinPage({ token }: JoinPageProps) {
     }
   };
 
-  const handleGuestPractice = async () => {
-    if (!data?.challenge) return;
-    setJoining(true);
-    try {
-      // Fetch full challenge with invite token
-      const res = await fetch(`/api/challenges/${data.challenge.id}?invite=${token}`);
-      const body = await readJsonSafely(res);
-      const challengeRecord = body?.challenge as { challenge?: unknown } | undefined;
-      if (!res.ok || !challengeRecord?.challenge) {
-        throw new Error(responseErrorMessage(body, res.status, 'Could not load challenge workspace.'));
-      }
-      sessionStorage.setItem('active_workspace_challenge', JSON.stringify(challengeRecord.challenge));
-      sessionStorage.setItem('active_workspace_id', data.challenge.id);
-      router.push(`/studio?id=${data.challenge.id}&invite=${token}`);
-    } catch (err) {
-      setError(humanizeClientError(err, 'We could not open guest practice right now. Please try again.'));
-      setJoining(false);
-    }
-  };
-
   if (loading) {
     return (
-      <div className="min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
+      <div className="kmc kmc-app min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
         <AppNav />
         <main className="flex-1 flex flex-col items-center justify-center p-6 text-center">
           <div role="status" className="flex items-center gap-3 text-foreground text-sm">
@@ -177,7 +157,7 @@ export default function JoinPage({ token }: JoinPageProps) {
   if (loadFailure || !data) {
     const failure = loadFailure ?? describeLoadFailure(null, '');
     return (
-      <div className="min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
+      <div className="kmc kmc-app min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
         <AppNav />
         <main className="flex-1 px-4 py-16 flex items-center justify-center">
           <div className="w-full max-w-md rounded-2xl border border-border-subtle bg-surface p-6 text-center space-y-4">
@@ -211,7 +191,7 @@ export default function JoinPage({ token }: JoinPageProps) {
   const { challenge, user } = data;
 
   return (
-    <div className="min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
+    <div className="kmc kmc-app min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
       <AppNav />
 
       <main className="flex-1 flex items-center justify-center px-4 py-12">
@@ -307,35 +287,20 @@ export default function JoinPage({ token }: JoinPageProps) {
               <div className="space-y-3">
                 <Link
                   href={`/login?next=${encodeURIComponent(`/join/${token}`)}`}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-brand-primary hover:bg-brand-primary-hover px-5 py-3 text-sm font-semibold text-brand-primary-foreground cursor-pointer"
+                  className="w-full inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-brand-primary hover:bg-brand-primary-hover px-5 py-3 text-sm font-semibold text-brand-primary-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
                 >
                   <span>Sign in to accept the invitation</span>
                   <ArrowRight size={16} aria-hidden="true" />
                 </Link>
-
-                <div className="flex items-center gap-3">
-                  <div className="h-px flex-1 bg-selected" />
-                  <span className="text-xs text-secondary">or</span>
-                  <div className="h-px flex-1 bg-selected" />
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleGuestPractice}
-                  disabled={joining}
-                  className="w-full inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-control bg-surface hover:bg-selected hover:border-border-subtle px-4 text-sm font-semibold text-foreground transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
-                >
-                  {joining ? (
-                    <>
-                      <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-                      <span>Opening workspace...</span>
-                    </>
-                  ) : (
-                    <span>Preview in the editor without joining</span>
-                  )}
-                </button>
-                <p className="text-center text-xs text-foreground">
-                  You will be asked to sign in before the editor opens. Your progress is saved only if you accept.
+                <p className="text-center text-xs text-secondary">
+                  New here?{' '}
+                  <Link
+                    href={`/signup?next=${encodeURIComponent(`/join/${token}`)}`}
+                    className="underline text-foreground hover:text-brand-primary"
+                  >
+                    Create a free account
+                  </Link>{' '}
+                  to accept and open this challenge.
                 </p>
               </div>
             )}

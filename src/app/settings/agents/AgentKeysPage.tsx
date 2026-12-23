@@ -181,20 +181,22 @@ export default function AgentKeysPage({ endpoint }: { endpoint: string }) {
   const snippet = setupSnippet(client, endpoint);
 
   return (
-    <div className="min-h-dvh bg-canvas text-foreground">
+    <div className="kmc kmc-app min-h-dvh bg-canvas text-foreground">
       <AppNav />
-      <main className="mx-auto max-w-3xl px-4 py-10 sm:px-6">
-        <h1 className="text-2xl font-semibold">AI agents</h1>
-        <p className="mt-2 max-w-2xl text-base text-secondary">
+      <main className="mx-auto max-w-3xl px-4 pb-12 sm:px-6">
+        <header className="kmc-mint kmc-band">
+        <h1>AI agents</h1>
+        <p className="mt-3 max-w-2xl text-base text-secondary">
           Give an AI agent a personal key and it can create practice challenges in your account through MCP.
           Agent-created challenges are always private. You choose what to publish.
         </p>
+        </header>
 
         {loadState === 'unavailable' && (
           <div role="alert" className="mt-6 rounded-lg border border-border-subtle bg-surface p-5">
             <h2 className="text-lg font-semibold">Agent keys are not available</h2>
             <p className="mt-1 text-base text-secondary">
-              This copy of KeepCoding is not connected to an account service, so keys cannot be created or listed.
+              This copy of Keep Me Coding is not connected to an account service, so keys cannot be created or listed.
             </p>
           </div>
         )}
@@ -333,7 +335,7 @@ export default function AgentKeysPage({ endpoint }: { endpoint: string }) {
                 Keep the key out of project files. Each setup above reads it from your user config or an environment variable.
               </p>
               <p className="mt-2 text-sm text-secondary">
-                Then ask your agent, for example: &quot;Make me a level 6 KeepCoding challenge on race conditions in Go.&quot;
+                Then ask your agent, for example: &quot;Make me a level 6 Keep Me Coding challenge on race conditions in Go.&quot;
               </p>
             </section>
 

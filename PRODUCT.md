@@ -12,15 +12,15 @@ Developers learning to code and working developers who want deliberate practice 
 
 ## Product Purpose
 
-KeepCoding is an open-source tool for keeping coding intuition sharp through hands-on practice. Success means understanding a challenge, solving it in an isolated editor, and learning from evaluation feedback.
+Keep Me Coding is an open-source tool for keeping coding intuition sharp through hands-on practice. Success means understanding a challenge, solving it in an isolated editor, and learning from evaluation feedback.
 
 ## Positioning
 
-KeepCoding combines externally generated structured challenges, a focused multi-file coding workspace, and a private server-side AI judge in one practice loop.
+Keep Me Coding combines externally generated structured challenges, a focused multi-file coding workspace, and a private server-side AI judge in one practice loop.
 
 ## Operating Context
 
-Users choose a track, difficulty, challenge type, and language; send a generated prompt to an AI of their choice; paste the tagged response into KeepCoding; write code in the browser; and submit it for feedback. A built-in sample challenge is available for trying the workspace.
+Users choose a track, difficulty, challenge type, and language; send a generated prompt to an AI of their choice; paste the tagged response into Keep Me Coding; write code in the browser; and submit it for feedback. A built-in sample challenge is available for trying the workspace.
 
 ## Capabilities and Constraints
 
@@ -35,8 +35,8 @@ Users choose a track, difficulty, challenge type, and language; send a generated
 
 ## Brand Commitments
 
-- Product name: KeepCoding.
-- The interface uses a dark zinc foundation, a mint primary accent (`#88BDA4`), Geist sans-serif for UI text, and Geist Mono for code.
+- Product name: Keep Me Coding.
+- Site pages use a dark zinc foundation with mint (`#88BDA4`) title areas, Schibsted Grotesk for headings and text, and Handjet only for very large words. The wordmark is Geist Sans. The code editor workspace keeps Geist sans-serif for UI text. Code is always Geist Mono.
 - Keep the experience focused on hands-on developer practice. Avoid invented testimonials, metrics, and promotional claims.
 
 ## Evidence on Hand

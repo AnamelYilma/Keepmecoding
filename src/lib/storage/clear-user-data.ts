@@ -1,4 +1,4 @@
-// KeepCoding - Sign-out Storage Cleanup
+// Keep Me Coding - Sign-out Storage Cleanup
 // Removes app-owned challenge, history and draft data so the next person on this browser does not see it.
 // Device preferences such as the task panel width (keepcoding.taskPanelWidth) are kept on purpose.
 

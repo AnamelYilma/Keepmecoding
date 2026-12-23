@@ -85,7 +85,10 @@ function run() {
   assert.ok(!catchBlock.includes('setJudgeResult'), 'B2: catch block does not build a verdict');
   assert.ok(catchBlock.includes('setJudgeError'), 'B2: catch block sets error state');
   assert.ok(!studioSrc.includes("model: 'system-error'"), 'B2: fake system-error verdict removed');
-  assert.ok(studioSrc.includes('handleSubmitToJudge(judgeError.files)') && studioSrc.includes('Retry'), 'B2: error state offers Retry');
+  assert.ok(
+    (studioSrc.includes('handleSubmitToJudge(judgeError.files)') || studioSrc.includes('callJudgeRoute(judgeError.files, judgeError.mode, judgeError.userExplanation)')) && studioSrc.includes('Retry'),
+    'B2: error state offers Retry'
+  );
   assert.ok(studioSrc.includes("typeof result.verdict !== 'string'"), 'B2: non-verdict response treated as error');
 
   // B3: an empty reference never produces PASS in the local evaluator
@@ -207,9 +210,9 @@ function run() {
   // B7: only tracks with built-in challenges are links; the rest show plain "No challenges yet" text
   const builtinTracks = new Set(SAMPLE_CHALLENGES.map((c) => c.track));
   assert.ok(builtinTracks.size > 0 && builtinTracks.size < Object.keys(TRACK_DEFINITIONS).length, 'B7: some tracks have no built-in challenges');
-  const trackGridSrc = read('src/components/marketing/TrackGrid.tsx');
-  assert.ok(trackGridSrc.includes('availableTracks.includes(track.id) ? ('), 'B7: link rendered only for available tracks');
-  assert.ok(trackGridSrc.includes('No challenges yet') && !/No challenges yet[\s\S]{0,40}rounded-full/.test(trackGridSrc), 'B7: No challenges yet is plain text, no pill');
+  const stackSrc = read('src/components/marketing/LanguageStack.tsx');
+  assert.ok(stackSrc.includes('availableTracks.includes(Number(id)) ? ('), 'B7: link rendered only for available tracks');
+  assert.ok(/<span>\{track\.title\}, no challenges yet<\/span>/.test(stackSrc), 'B7: No challenges yet is plain text, no pill');
   assert.ok(read('src/app/page.tsx').includes('SAMPLE_CHALLENGES.map((c) => c.track)'), 'B7: available tracks derived from built-in data on the server');
 
   console.log('--- Production Bug Regression Tests: All checks passed! ---');

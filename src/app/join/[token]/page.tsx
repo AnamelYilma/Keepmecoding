@@ -3,7 +3,7 @@ import { Suspense } from 'react';
 import JoinPage from './JoinPage';
 
 export const metadata: Metadata = {
-  title: 'Join Practice Challenge | KeepCoding',
+  title: 'Join Practice Challenge | Keep Me Coding',
   description: 'Accept an invitation to practice a deliberate coding challenge.',
 };
 

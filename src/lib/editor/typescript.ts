@@ -12,15 +12,20 @@ type TsWorker = Comlink.Remote<TsWorkerApi>;
 
 let workerPromise: Promise<TsWorker> | null = null;
 
-/** One worker per page, started on first use. */
+/** One worker per page, started on first use. Resets on failure so a transient error can retry. */
 export function getTsWorker(): Promise<TsWorker> {
-  workerPromise ??= (async () => {
-    const worker = Comlink.wrap<TsWorkerApi>(
-      new Worker(new URL('./ts-worker.ts', import.meta.url), { type: 'module' })
-    );
-    await worker.initialize();
-    return worker;
-  })();
+  if (!workerPromise) {
+    workerPromise = (async () => {
+      const worker = Comlink.wrap<TsWorkerApi>(
+        new Worker(new URL('./ts-worker.ts', import.meta.url), { type: 'module' })
+      );
+      await worker.initialize();
+      return worker;
+    })().catch((err) => {
+      workerPromise = null;
+      throw err;
+    });
+  }
   return workerPromise;
 }
 
@@ -71,6 +76,7 @@ function signatureHelp(worker: TsWorker, path: string): Extension {
   const plugin = ViewPlugin.fromClass(
     class {
       timer: ReturnType<typeof setTimeout> | undefined;
+      destroyed = false;
       constructor(readonly view: EditorView) {}
       update(u: ViewUpdate) {
         if (!u.docChanged && !u.selectionSet) return;
@@ -78,6 +84,7 @@ function signatureHelp(worker: TsWorker, path: string): Extension {
         this.timer = setTimeout(() => this.query(), 120);
       }
       async query() {
+        if (this.destroyed) return;
         const pos = this.view.state.selection.main.head;
         let help: Awaited<ReturnType<TsWorkerApi['getSignatureHelp']>> = null;
         try {
@@ -85,7 +92,7 @@ function signatureHelp(worker: TsWorker, path: string): Extension {
         } catch {
           // Worker busy or file not synced yet; skip this round.
         }
-        if (this.view.state.selection.main.head !== pos) return;
+        if (this.destroyed || this.view.state.selection.main.head !== pos) return;
         let tooltip: Tooltip | null = null;
         if (help) {
           tooltip = {
@@ -116,6 +123,7 @@ function signatureHelp(worker: TsWorker, path: string): Extension {
         this.view.dispatch({ effects: setSignature.of(tooltip) });
       }
       destroy() {
+        this.destroyed = true;
         clearTimeout(this.timer);
       }
     }

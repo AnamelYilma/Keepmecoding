@@ -33,7 +33,7 @@ export function WorkspaceHeader({
   return (
     <header className="border-b border-border-subtle bg-canvas sticky top-0 z-40 px-3 lg:px-4 min-h-14 shrink-0 py-1 flex items-center justify-between gap-2">
       <h1 className="sr-only">
-        KeepCoding Workspace - Track {metadata.track}: Level {metadata.level} {metadata.type}
+        Keep Me Coding Workspace - Track {metadata.track}: Level {metadata.level} {metadata.type}
       </h1>
 
       {/* Challenge context */}

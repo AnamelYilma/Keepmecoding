@@ -124,8 +124,14 @@ export default function HistoryPage({
     if (deletingId) return;
     setDeletingId(id);
     setStatusMessage('');
+    let deleted = true;
     if (source === 'account') {
-      await deleteAccountHistoryEntry(id);
+      deleted = await deleteAccountHistoryEntry(id);
+    }
+    if (!deleted) {
+      setDeletingId(null);
+      setStatusMessage('Could not remove that history entry. Check your connection and try again.');
+      return;
     }
     await loadHistory();
     setDeletingId(null);
@@ -136,23 +142,27 @@ export default function HistoryPage({
     if (clearing) return;
     setClearing(true);
     setStatusMessage('');
-    await clearAllHistory();
+    const result = await clearAllHistory();
     setClearOpen(false);
     setClearing(false);
     setPage(1);
     await loadHistory();
+    if (source === 'account' && !result.remoteCleared) {
+      setStatusMessage('Cleared browser history, but could not clear your account history. Please try again.');
+      return;
+    }
     setStatusMessage('Practice history cleared.');
   }
 
   return (
-    <div className="min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
+    <div className="kmc kmc-app min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
       <AppNav user={initialUser} />
 
       <main className="flex-1">
-        <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
-          <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border-subtle pb-6">
+        <div className="mx-auto max-w-5xl px-4 pb-12 sm:px-6">
+          <header className="kmc-mint kmc-band flex flex-wrap items-end justify-between gap-4">
             <div>
-              <h1 className="text-2xl font-semibold tracking-tight">Practice history</h1>
+              <h1>Practice history</h1>
               {source && !syncFailed && (
                 <p className="mt-1 text-sm text-foreground">
                   {source === 'account'

@@ -350,7 +350,7 @@ export default function AuthForm({ mode }: { mode: AuthMode }) {
         )}
         {isLogin && (
           <p>
-            New to KeepCoding?{' '}
+            New to Keep Me Coding?{' '}
             <Link className="auth-text-link" href={withNext('/signup')}>Create an account</Link>
           </p>
         )}

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { createSupabaseServerClient, isSupabaseConfigured } from '@/lib/supabase/server';
 import { apiErrorPayload, formatAuthError } from '@/lib/errors';
+import { checkRateLimit } from '@/lib/rate-limit';
 import { deleteAccountSchema, patchAccountSchema } from '@/lib/account/schemas';
 
 export async function GET() {
@@ -33,7 +34,7 @@ export async function GET() {
         fullName:
           (user.user_metadata?.full_name as string) ||
           user.email?.split('@')[0] ||
-          'KeepCoding developer',
+          'Keep Me Coding developer',
         hasPasswordProvider: hasEmailProvider,
         createdAt: user.created_at,
       },
@@ -86,10 +87,13 @@ export async function PATCH(request: NextRequest) {
       }
 
       // Keep authored challenge cards in sync with the updated display name
-      await supabase
+      const { error: syncError } = await supabase
         .from('challenges')
         .update({ owner_name: fullName })
         .eq('owner_id', user.id);
+      if (syncError) {
+        console.warn('[API /api/account PATCH] Failed to sync owner_name on challenges:', syncError.code ?? 'unknown');
+      }
 
       return NextResponse.json({ updated: true, fullName });
     }
@@ -99,6 +103,14 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json(
         { error: 'Password changes require an email-based account.' },
         { status: 400 }
+      );
+    }
+
+    const pwRate = checkRateLimit(`pwchange:${user.id}`, 10, 5 * 60_000);
+    if (!pwRate.allowed) {
+      return NextResponse.json(
+        { error: 'Too many password attempts. Please wait a few minutes and try again.' },
+        { status: 429, headers: { 'Retry-After': String(pwRate.retryAfterSeconds) } }
       );
     }
 

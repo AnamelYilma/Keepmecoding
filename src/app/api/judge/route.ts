@@ -1,4 +1,4 @@
-// KeepCoding - Server-Side AI Judge Route
+// Keep Me Coding - Server-Side AI Judge Route
 // Evaluates user code submissions with Google AI Studio Gemini API or intelligent deterministic fallback
 
 import { NextRequest, NextResponse } from 'next/server';
@@ -9,6 +9,8 @@ import { evaluateSubmissionLocally } from '@/lib/judge/local-evaluator';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { createSupabaseServerClient, isSupabaseConfigured } from '@/lib/supabase/server';
 import { normalizeSources } from '@/lib/challenges/library';
+import { uuidSchema } from '@/lib/challenges/schemas';
+import { checkRateLimit, clientIpFromRequest } from '@/lib/rate-limit';
 import { apiErrorPayload } from '@/lib/errors';
 
 interface JudgeRequestBody {
@@ -78,6 +80,8 @@ export async function POST(req: NextRequest) {
       solution: { reference_solution: string; author_explanation: string; source_urls: unknown };
     } | null = null;
 
+    let rateKey = `judge:ip:${clientIpFromRequest(req)}`;
+
     if (isSupabaseConfigured()) {
       const supabase = await createSupabaseServerClient();
       const { data: { user } } = await supabase.auth.getUser();
@@ -87,8 +91,12 @@ export async function POST(req: NextRequest) {
           { status: 401 }
         );
       }
+      rateKey = `judge:user:${user.id}`;
 
       if (challengeId) {
+        if (!uuidSchema.safeParse(challengeId).success) {
+          return NextResponse.json({ error: 'Invalid challenge ID.' }, { status: 400 });
+        }
         if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
           return NextResponse.json({ error: 'Challenge library judging is not configured.' }, { status: 503 });
         }
@@ -155,16 +163,26 @@ export async function POST(req: NextRequest) {
       }
     } else if (challengeId) {
       return NextResponse.json({ error: 'Challenge storage is not configured.' }, { status: 503 });
+    } else if (process.env.NODE_ENV === 'production') {
+      return NextResponse.json({ error: 'Sign in service is not configured.' }, { status: 503 });
     }
 
-    if (!challenge || !userFiles || !Array.isArray(userFiles)) {
+    const rate = checkRateLimit(rateKey, 15, 60_000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { error: 'Too many judge submissions. Wait a moment and try again.' },
+        { status: 429, headers: { 'Retry-After': String(rate.retryAfterSeconds) } }
+      );
+    }
+
+    if (!challenge || typeof challenge.task !== 'string' || !userFiles || !Array.isArray(userFiles)) {
       return NextResponse.json(
         { error: 'Invalid request payload: challenge and userFiles are required.' },
         { status: 400 }
       );
     }
 
-    // Defensive validation: protect against oversized payloads and DoS
+    // Defensive validation: protect against oversized payloads and malformed file entries
     if (userFiles.length > 20) {
       return NextResponse.json(
         { error: 'Payload exceeds maximum allowed files (limit: 20).' },
@@ -172,9 +190,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (userFiles.some((f) => !f || typeof f.path !== 'string' || typeof f.content !== 'string')) {
+      return NextResponse.json(
+        { error: 'Each submitted file must include a path and text content.' },
+        { status: 400 }
+      );
+    }
+
     const totalPayloadChars =
-      userFiles.reduce((acc, f) => acc + (f?.content?.length || 0), 0) +
-      (challenge.task?.length || 0);
+      userFiles.reduce((acc, f) => acc + f.content.length, 0) +
+      challenge.task.length;
 
     if (totalPayloadChars > 200_000) {
       return NextResponse.json(
@@ -208,13 +233,14 @@ export async function POST(req: NextRequest) {
       return await completeLibraryAttempt(mockResult, libraryAttempt, challenge, mode);
     }
 
-    // Google's -latest aliases follow model retirements, so the fallback list does not go stale
+    // Google's -latest aliases follow model retirements, so the fallback list does not go stale; override via AI_MODEL to pin a version.
     const preferredModel = process.env.AI_MODEL?.trim() || 'gemini-flash-lite-latest';
     const modelsToTry = Array.from(new Set([preferredModel, 'gemini-flash-lite-latest', 'gemini-flash-latest']));
     const systemPrompt = buildJudgeSystemPrompt(mode);
     const userPrompt = buildJudgeUserPrompt({ challenge, userFiles, mode, userExplanation });
 
     for (const model of modelsToTry) {
+      if (req.signal.aborted) break;
       const targetUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
       try {
         const res = await fetch(targetUrl, {
@@ -223,7 +249,7 @@ export async function POST(req: NextRequest) {
             'Content-Type': 'application/json',
             'x-goog-api-key': apiKey,
           },
-          signal: AbortSignal.timeout(25_000),
+          signal: AbortSignal.any([req.signal, AbortSignal.timeout(10_000)]),
           body: JSON.stringify({
             contents: [
               {
@@ -249,11 +275,14 @@ export async function POST(req: NextRequest) {
           console.warn(`Model ${model} returned status ${res.status}.`);
         }
       } catch (networkErr) {
+        if (req.signal.aborted) {
+          return NextResponse.json({ error: 'Evaluation cancelled.' }, { status: 499 });
+        }
         console.warn(`Network error contacting model ${model}:`, networkErr);
       }
     }
 
-    if (libraryAttempt && mode === 'evaluate') {
+    if (mode === 'evaluate' && (libraryAttempt || process.env.NODE_ENV === 'production')) {
       return NextResponse.json(
         { error: 'The AI judge is temporarily unavailable right now. Please try again shortly.' },
         { status: 503 }
@@ -304,13 +333,14 @@ async function completeLibraryAttempt(
     return NextResponse.json(safeResult);
   }
 
-  // On PASS during evaluate (not giveup), record completion timestamp
-  if (mode === 'evaluate' && result.verdict === 'PASS') {
+  // On first PASS during evaluate (not giveup), record completion timestamp without overwriting earlier pass date
+  if (mode === 'evaluate' && result.verdict === 'PASS' && !attempt.completedAt) {
     const { error } = await attempt.admin
       .from('challenge_attempts')
       .update({ completed_at: new Date().toISOString() })
       .eq('challenge_id', attempt.id)
-      .eq('solver_id', attempt.userId);
+      .eq('solver_id', attempt.userId)
+      .is('completed_at', null);
     if (error) {
       return NextResponse.json(
         { error: 'Your solution passed, but completion could not be recorded. Please try again.' },

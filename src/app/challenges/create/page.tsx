@@ -5,7 +5,7 @@ import ChallengeCreatorPage from './ChallengeCreatorPage';
 import { getServerUser, isSupabaseConfigured } from '@/lib/supabase/server';
 
 export const metadata: Metadata = {
-  title: 'Create a Challenge | KeepCoding',
+  title: 'Create a Challenge | Keep Me Coding',
   description: 'Turn a real coding problem or technique into a practice challenge.',
 };
 

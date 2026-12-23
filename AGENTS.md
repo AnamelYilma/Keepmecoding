@@ -8,9 +8,9 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 <!-- END:nextjs-agent-rules -->
 
-# KeepCoding — Agent Guide
+# Keep Me Coding Agent Guide
 
-KeepCoding is a site that helps people practice coding every day.
+Keep Me Coding is a site that helps people practice coding every day.
 
 - People get challenges to try.
 - People create their own challenges and share them as private, public, or temporary.
@@ -60,7 +60,9 @@ KeepCoding is a site that helps people practice coding every day.
 ### 7b. Frontend
 
 - Banned AI slop: no `Sparkles`, `Zap` or `Wand2` icons, no pastel washes, no rainbow cards, no pulsing pill badges, no em dashes, no marketing buzzwords.
-- Dark zinc base, mint accent (`#88BDA4`), Geist Sans for text, Geist Mono for code.
+- Site pages: dark zinc base with full-width mint (`#88BDA4`) title areas, square corners, Schibsted Grotesk for headings and text, Handjet only for very large words (the `kmc` classes in `globals.css`).
+- Code editor workspace: keeps its own dark look, with Geist Sans for text. Do not put `kmc` classes on it. The wordmark (`BrandMark`) is Geist Sans everywhere.
+- Geist Mono for code everywhere.
 - Feels like a developer tool, not a sales page. No fake testimonials or stats.
 - Works at phone width with no sideways scroll.
 - Show a loading state while content is not ready.

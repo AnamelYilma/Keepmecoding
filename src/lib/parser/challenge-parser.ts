@@ -1,4 +1,4 @@
-// KeepCoding - Tagged Challenge Parser
+// Keep Me Coding - Tagged Challenge Parser
 // Parses raw tagged challenge text into structured Challenge objects
 
 import {
@@ -39,7 +39,7 @@ export function stripOuterFences(text: string): string {
     trimmed = outerMatch[2].trim();
   }
 
-  // Handle conversational preamble/postscript around a markdown block containing KeepCoding tags
+  // Handle conversational preamble/postscript around a markdown block containing Keep Me Coding tags
   const embeddedMatch = trimmed.match(/(?:^|\n)(`{3,})[^\n]*\n([\s\S]*?---+\s*METADATA[\s\S]*?)\n\1(?:\n|$)/i);
   if (embeddedMatch) {
     trimmed = embeddedMatch[2].trim();

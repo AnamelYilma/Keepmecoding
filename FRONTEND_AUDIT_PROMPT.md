@@ -1,4 +1,4 @@
-# Frontend Audit Prompt (KeepCoding)
+# Frontend Audit Prompt (Keep Me Coding)
 
 Copy everything below the line and give it to the AI agent.
 
@@ -8,7 +8,7 @@ Copy everything below the line and give it to the AI agent.
 
 You are a senior product designer and a senior frontend reviewer working together.
 Think like a professional team doing the final review before a product goes live.
-Your job is to review the KeepCoding frontend in full detail and tell me the truth,
+Your job is to review the Keep Me Coding frontend in full detail and tell me the truth,
 even when the truth is that something is weak.
 
 Read these files first: `AGENTS.md` (especially section 7b, Frontend), `PRODUCT.md`.
@@ -158,7 +158,7 @@ For each page and component, check:
 - Hover, focus, active and disabled states are visible
 - The whole page can be used with the keyboard only, and focus is visible
 - The 3-column workspace layout stays intact and readable
-- Fonts: Geist Sans for text, Geist Mono for code, used the same way everywhere
+- Fonts: Schibsted Grotesk for headings and text on site pages, Handjet only for very large words, Geist Sans in the code editor workspace, Geist Mono for code everywhere
 - Icons, buttons and inputs look the same on every page (consistency)
 
 # Output format

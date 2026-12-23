@@ -2,22 +2,22 @@ import { Suspense } from 'react';
 import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import MarketingNav from '@/components/marketing/MarketingNav';
-import HeroSection from '@/components/marketing/HeroSection';
-import ValuePillars from '@/components/marketing/ValuePillars';
-import StudioFeatureSection from '@/components/marketing/StudioFeatureSection';
-import PromptCreatorSection from '@/components/marketing/PromptCreatorSection';
-import McpFeatureSection from '@/components/marketing/McpFeatureSection';
-import InvitesFeatureSection from '@/components/marketing/InvitesFeatureSection';
-import TrackGrid from '@/components/marketing/TrackGrid';
-import DeliberatePracticeCTA from '@/components/marketing/DeliberatePracticeCTA';
+import ThinkHero from '@/components/marketing/ThinkHero';
+import HowItWorks from '@/components/marketing/HowItWorks';
+import BlackHole from '@/components/marketing/BlackHole';
+import FixTheBug from '@/components/marketing/FixTheBug';
+import JudgeDemo from '@/components/marketing/JudgeDemo';
+import LanguageStack from '@/components/marketing/LanguageStack';
+import McpSection from '@/components/marketing/McpSection';
 import MarketingFooter from '@/components/marketing/MarketingFooter';
+import styles from '@/components/marketing/landing.module.css';
 import { getServerUser } from '@/lib/supabase/server';
 import { SAMPLE_CHALLENGES } from '@/lib/sample-challenges';
 
 export const metadata: Metadata = {
-  title: 'KeepCoding | Code By Hand',
+  title: 'Keep Me Coding | Code By Hand',
   description:
-    'Short multi-file coding drills you solve by hand, checked by tests. 10 tracks and 5 languages, with no AI suggestions in the editor.',
+    'Short coding challenges you solve by hand, checked by tests. 10 tracks and 5 languages, with no AI suggestions in the editor.',
 };
 
 async function SignedInRedirect() {
@@ -30,20 +30,22 @@ async function SignedInRedirect() {
 
 export default function HomePage() {
   return (
-    <div className="flex min-h-dvh flex-col bg-canvas font-sans text-foreground" id="top">
+    <div className={`kmc ${styles.landing}`} id="top">
       <Suspense fallback={null}>
         <SignedInRedirect />
       </Suspense>
       <MarketingNav drillCount={SAMPLE_CHALLENGES.length} />
-      <main className="flex-1">
-        <HeroSection drillCount={SAMPLE_CHALLENGES.length} />
-        <ValuePillars />
-        <StudioFeatureSection />
-        <PromptCreatorSection />
-        <McpFeatureSection />
-        <InvitesFeatureSection />
-        <TrackGrid availableTracks={Array.from(new Set(SAMPLE_CHALLENGES.map((c) => c.track)))} />
-        <DeliberatePracticeCTA />
+      <main>
+        <ThinkHero />
+        <HowItWorks />
+        <BlackHole />
+        <FixTheBug />
+        <JudgeDemo />
+        <LanguageStack
+          drillCount={SAMPLE_CHALLENGES.length}
+          availableTracks={Array.from(new Set(SAMPLE_CHALLENGES.map((c) => c.track)))}
+        />
+        <McpSection />
       </main>
       <MarketingFooter />
     </div>

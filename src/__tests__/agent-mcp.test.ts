@@ -1,4 +1,4 @@
-// KeepCoding - Agent Keys & MCP Route Test Suite
+// Keep Me Coding - Agent Keys & MCP Route Test Suite
 // Runs the real /api/mcp handler against a local stand-in for Supabase's RPC endpoint.
 import http from 'http';
 import type { AddressInfo } from 'net';
@@ -115,6 +115,12 @@ async function runTestSuite() {
     });
     const formatText: string = format.json?.result?.content?.[0]?.text ?? '';
     assert(formatText.includes('---METADATA---') && formatText.includes('create_challenge'), 'Format tool must return the tagged format and agent instructions');
+
+    const php = await callMcp(POST, key, 'tools/call', {
+      name: 'get_challenge_format',
+      arguments: { track: 5, level: 3, type: 'Fix Bug', language: 'PHP' },
+    });
+    assert(!php.json?.error && !php.json?.result?.isError, 'PHP must be accepted by get_challenge_format');
 
     const htmlCss = await callMcp(POST, key, 'tools/call', {
       name: 'get_challenge_format',

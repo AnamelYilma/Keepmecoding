@@ -56,7 +56,7 @@ async function main() {
 
     await client.query('begin');
     const owner = await client.query<{ name: string }>(
-      "select coalesce(nullif(left(trim(raw_user_meta_data ->> 'full_name'), 80), ''), 'KeepCoding developer') as name from auth.users where id = $1",
+      "select coalesce(nullif(left(trim(raw_user_meta_data ->> 'full_name'), 80), ''), 'Keep Me Coding developer') as name from auth.users where id = $1",
       [ownerId],
     );
     if (owner.rowCount !== 1) throw new Error('OWNER_ID not found in auth.users');

@@ -117,6 +117,24 @@ function ActiveWorkspaceView({
       setLocalReport(report);
     } catch (err) {
       console.error('Local test run failed:', err);
+      setLocalReport({
+        mode: 'static-check',
+        language: challenge.metadata.editableLanguage || 'code',
+        passedCount: 0,
+        failedCount: 1,
+        skippedCount: challenge.tests.length,
+        durationMs: 0,
+        tests: [],
+        logs: [{ level: 'error', text: 'Could not run local checks right now. Try again in a moment.' }],
+        diagnostics: [
+          {
+            file: activeFile?.path || 'solution',
+            line: 1,
+            message: 'The local test runner could not start. Refresh the page and try again.',
+            severity: 'error',
+          },
+        ],
+      });
     }
     setIsRunningLocal(false);
   };
@@ -142,6 +160,7 @@ function ActiveWorkspaceView({
         onUpdateFileContent={workspace.updateFileContent}
         isFileDirty={workspace.isFileDirty}
         isDirty={workspace.isDirty}
+        draftSaveFailed={workspace.draftSaveFailed}
         onResetFile={workspace.resetFile}
         onResetAll={handleResetAll}
         planNotes={planNotes}
@@ -195,7 +214,13 @@ export default function Home() {
   const [rightTab, setRightTab] = useState<RightPaneTab>('task');
   const judgeAbortRef = useRef<AbortController | null>(null);
   // Transport or server errors are not verdicts: shown separately and never saved to history
-  const [judgeError, setJudgeError] = useState<{ message: string; files: ChallengeFile[] } | null>(null);
+  const [judgeError, setJudgeError] = useState<{
+    message: string;
+    files: ChallengeFile[];
+    mode: 'evaluate' | 'giveup' | 'compare_explanation';
+    userExplanation?: string;
+  } | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [showResultModal, setShowResultModal] = useState<boolean>(false);
   const [inviteOpen, setInviteOpen] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
@@ -232,7 +257,7 @@ export default function Home() {
       sessionStorage.removeItem('pending_challenge');
       sessionStorage.removeItem('pending_challenge_id');
       const requestedId = challengeIdParam || (builtinParam ? `builtin:${builtinParam}` : null);
-      const shouldUseStored = Boolean(stored) && (requestedId ? storedId === requestedId : !trackParam);
+      const shouldUseStored = !builtinParam && Boolean(stored) && (requestedId ? storedId === requestedId : !trackParam);
 
       if (shouldUseStored && stored) {
         try {
@@ -258,11 +283,23 @@ export default function Home() {
           : `/api/challenges/${challengeIdParam}`;
         fetch(fetchUrl)
           .then(async (res) => {
-            if (!res.ok) throw new Error('Could not load challenge');
-            const body = await res.json();
-            if (!body?.challenge?.challenge) throw new Error('Missing challenge');
+            const body = await readJsonSafely(res);
+            if (!res.ok || !body?.challenge || !(body.challenge as { challenge?: Challenge }).challenge) {
+              throw new Error(
+                responseErrorMessage(
+                  body,
+                  res.status,
+                  res.status === 403
+                    ? 'You do not have access to this private challenge.'
+                    : res.status === 404
+                      ? 'This challenge was not found or was deleted.'
+                      : 'We could not load this challenge right now. Please try again.'
+                )
+              );
+            }
             if (active) {
-              const parsed = body.challenge.challenge as Challenge;
+              const parsed = (body.challenge as { challenge: Challenge }).challenge;
+              setLoadError(null);
               setActiveChallenge(parsed);
               setActiveChallengeId(challengeIdParam);
               setIsChallengeOwner(Boolean(body.isOwner));
@@ -271,9 +308,10 @@ export default function Home() {
               setLoading(false);
             }
           })
-          .catch(() => {
+          .catch((err) => {
             if (active) {
-              router.replace('/challenges');
+              setLoadError(humanizeClientError(err, 'We could not load this challenge right now. Please try again.'));
+              setLoading(false);
             }
           });
         return;
@@ -327,6 +365,17 @@ export default function Home() {
         clearDraft(key);
       }
       setDraft({ challenge: activeChallenge, key, planKey, userId, files });
+    }).catch((err) => {
+      console.warn('Could not resolve local draft user:', err);
+      if (!active) return;
+      const baseKey = activeChallengeId || localChallengeKey(activeChallenge);
+      setDraft({
+        challenge: activeChallenge,
+        key: draftStorageKey(baseKey, null),
+        planKey: planStorageKey(baseKey, null),
+        userId: null,
+        files: null,
+      });
     });
     return () => {
       active = false;
@@ -360,10 +409,16 @@ export default function Home() {
     mode: 'evaluate' | 'giveup' | 'compare_explanation',
     userExplanation?: string
   ) => {
-    if (!activeChallenge) return;
+    if (!activeChallenge || isJudging || isComparingExplanation) return;
 
+    judgeAbortRef.current?.abort();
     const controller = new AbortController();
     judgeAbortRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 35_000);
     if (mode === 'compare_explanation') setIsComparingExplanation(true);
     else setIsJudging(true);
     setJudgeError(null);
@@ -408,11 +463,14 @@ export default function Home() {
       );
       setRightTab('feedback');
     } catch (err: unknown) {
-      if (controller.signal.aborted) return; // user cancelled: no error card
-      const msg = humanizeClientError(err, 'We ran into a problem checking your code. Please try again in a moment.');
+      if (controller.signal.aborted && !timedOut) return; // user cancelled: no error card
+      const msg = timedOut
+        ? 'The AI judge took too long to reply. Please try again in a moment.'
+        : humanizeClientError(err, 'We ran into a problem checking your code. Please try again in a moment.');
       console.error('Judge submission error:', err);
-      setJudgeError({ message: msg, files: userFiles });
+      setJudgeError({ message: msg, files: userFiles, mode, userExplanation });
     } finally {
+      window.clearTimeout(timeoutId);
       setIsJudging(false);
       setIsComparingExplanation(false);
     }
@@ -494,7 +552,7 @@ export default function Home() {
     return (
       <>
         <ActiveWorkspaceView
-          key={`${activeChallenge.metadata.track}-${activeChallenge.metadata.level}-${activeChallenge.metadata.type}`}
+          key={activeChallengeId || localChallengeKey(activeChallenge)}
           challenge={activeChallenge}
           initialFiles={currentDraft?.files ?? activeChallenge.files}
           draftKey={currentDraft?.key ?? null}
@@ -537,8 +595,8 @@ export default function Home() {
               </button>
               <button
                 type="button"
-                onClick={() => handleSubmitToJudge(judgeError.files)}
-                disabled={isJudging}
+                onClick={() => callJudgeRoute(judgeError.files, judgeError.mode, judgeError.userExplanation)}
+                disabled={isJudging || isComparingExplanation}
                 className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-control bg-selected px-4 py-2 font-medium text-foreground hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-primary disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -571,13 +629,38 @@ export default function Home() {
 
   // Redirecting / Loading state with semantic main landmark
   return (
-    <div className="min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
+    <div className="kmc kmc-app min-h-dvh bg-canvas text-foreground flex flex-col font-sans">
       <AppNav />
       <main className="flex-1 flex flex-col items-center justify-center p-6 text-center">
-        <div className="flex items-center gap-3 text-secondary text-sm font-mono px-4 py-2 rounded-lg bg-surface border border-border-subtle">
-          <Loader2 className="w-4 h-4 animate-spin text-brand-primary" aria-hidden="true" />
-          <span>{loading ? 'Opening challenge workspace...' : 'Redirecting to challenges...'}</span>
-        </div>
+        {loadError ? (
+          <div role="alert" className="max-w-md space-y-4 rounded-xl border border-border-subtle bg-surface p-6">
+            <AlertCircle className="mx-auto h-6 w-6 text-status-fail" aria-hidden="true" />
+            <h1 className="text-lg font-semibold text-foreground">Could not open challenge</h1>
+            <p className="text-sm leading-relaxed text-secondary">{loadError}</p>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-control bg-canvas px-4 text-sm font-medium text-foreground hover:bg-selected cursor-pointer"
+              >
+                <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                <span>Try again</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => router.replace('/challenges')}
+                className="inline-flex min-h-11 items-center rounded-lg bg-brand-primary px-4 text-sm font-semibold text-brand-primary-foreground hover:bg-brand-primary-hover cursor-pointer"
+              >
+                Back to library
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center gap-3 text-secondary text-sm font-mono px-4 py-2 rounded-lg bg-surface border border-border-subtle">
+            <Loader2 className="w-4 h-4 animate-spin text-brand-primary" aria-hidden="true" />
+            <span>{loading ? 'Opening challenge workspace...' : 'Redirecting to challenges...'}</span>
+          </div>
+        )}
       </main>
     </div>
   );

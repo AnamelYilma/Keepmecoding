@@ -1,17 +1,17 @@
 # Worker brief (writers and reviewers)
 
-You write or review coding challenges for KeepCoding, a practice site. Repo root: `C:\workplace\coding\keepmycoding`. Work only inside `content/`. Do not touch `src/`, git, `.env`, or any database. Never commit or push.
+You write or review coding challenges for Keep Me Coding, a practice site. Repo root: `C:\workplace\coding\keepmycoding`. Work only inside `content/`. Do not touch `src/`, git, `.env`, or any database. Never commit or push.
 
 ## Read first (required, in this order)
 
 1. `content/RULES.md`: the full rule book. Every rule is binding. Section 7b lists mistakes past writers made.
 2. Gold examples: `content/challenges/ts-l2-notification-read-state.txt` and `content/challenges/go-l2-notification-mark-all-read.txt`. Match their writing quality and structure.
-3. One finished example near your level in each language, for example `content/challenges/ts-l6-order-history-cursor-pages.txt` and `content/challenges/go-l6-bank-history-cursor.txt`.
+3. One finished example near your level in each language, for example `content/challenges/ts-l6-order-history-cursor-pages.txt` and `content/challenges/go-l6-bank-history-cursor.txt`. Copy its code and test quality only. Its text still uses the old long layout.
 4. Your row in `content/PLAN.md` (topic table). It gives category, angle, language, level and track.
 
 ## Writing in one paragraph
 
-The reader may be a beginner or a non-technical person. They must understand the story, the business logic and why each rule exists, what they own, what to learn first, and get hints that guide without giving the fix. Short plain sentences. Define every term the first time (`term = plain meaning`). No em dashes or en dashes, no smart quotes, no buzzwords, no marketing tone. Every LEARN FIRST example must be real code whose `// prints:` output is correct; run it if unsure.
+The reader may be a beginner, and English may be their second language. They must know what to do after 30 seconds. Put the task first, then the problem, then one example with real values, then the rules. GOAL, THE PROBLEM and EXAMPLE together have at most 120 words, at every level. Harder levels get harder code, not harder English. State each fact once. Put word meanings in WORDS and the lesson in NEW IDEA; both stay closed until the learner opens them. Never hide a tested behavior there. No em dashes or en dashes, no smart quotes, no buzzwords, no marketing tone. Every NEW IDEA example must be real code whose `// prints:` output is correct, and every "Now" line must be what the starter really returns; run both if unsure.
 
 ## Language-native, not translated
 

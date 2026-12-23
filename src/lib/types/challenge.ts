@@ -1,4 +1,4 @@
-// KeepCoding - Core Challenge and Judge Types
+// Keep Me Coding - Core Challenge and Judge Types
 
 export type Verdict = 'PASS' | 'PARTIAL' | 'FAIL';
 

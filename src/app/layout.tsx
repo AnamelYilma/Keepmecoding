@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { Geist, Geist_Mono } from 'next/font/google';
+import { Geist, Geist_Mono, Handjet, Schibsted_Grotesk } from 'next/font/google';
 import './globals.css';
 
 const geistSans = Geist({
@@ -12,8 +12,21 @@ const geistMono = Geist_Mono({
   subsets: ['latin'],
 });
 
+const handjet = Handjet({
+  variable: '--font-handjet',
+  subsets: ['latin'],
+});
+
+const schibsted = Schibsted_Grotesk({
+  variable: '--font-schibsted',
+  subsets: ['latin'],
+});
+
+const siteOrigin = process.env.NEXT_PUBLIC_SITE_URL?.trim();
+
 export const metadata: Metadata = {
-  title: 'KeepCoding | Daily Active Hands-on Coding Practice',
+  ...(siteOrigin && /^https?:\/\//.test(siteOrigin) ? { metadataBase: new URL(siteOrigin) } : {}),
+  title: 'Keep Me Coding | Daily Active Hands-on Coding Practice',
   description: 'Active practice for developers to preserve and sharpen hands-on coding intuition.',
   icons: {
     icon: '/logo.png',
@@ -29,7 +42,7 @@ export default function RootLayout({
   return (
     <html lang="en" className="dark">
       <body
-        className={`${geistSans.variable} ${geistMono.variable} min-h-dvh bg-canvas text-foreground antialiased font-sans flex flex-col`}
+        className={`${geistSans.variable} ${geistMono.variable} ${handjet.variable} ${schibsted.variable} min-h-dvh bg-canvas text-foreground antialiased font-sans flex flex-col`}
       >
         {children}
       </body>

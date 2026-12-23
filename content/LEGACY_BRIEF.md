@@ -22,7 +22,7 @@ Write each rewrite to `content/legacy/<id>.txt` (for example `content/legacy/ts-
 - `track:` to the corrected track in the table below.
 - `type:` to one value from CHALLENGE_TYPES (Build Logic, Fix Bug, Code Review, Refactor, Find Bug, Edge Cases, Explain & Analyze). Old "Build Feature" usually becomes Build Logic; "Security Hardening" usually Fix Bug or Build Logic.
 - Add `title:` and a 40+ char `summary:` in METADATA.
-- Tests: fill the level band (L1-2: 2-3, L3-5: 3-5, L6-8: 5-7, L9-12: 7-10) and cover the edge cases the task names. Remove spoilers (exact formulas) from HOW TO APPROACH THIS.
+- Tests: fill the level band (L1-2: 2-3, L3-5: 3-5, L6-8: 5-7, L9-12: 7-10) and cover the edge cases the task names. Do not carry spoilers (exact formulas, operators) into RULES or HINTS.
 - Go: make sure it compiles and passes the gate (old Go was never compiled). Go Expected must be JSON (the gate marshals the result), not Go struct literals.
 - Track must be 1 to 9 (a repo test requires built-in tracks below 10).
 

@@ -55,7 +55,11 @@
   --font-mono: var(--font-geist-mono);
 }
 
+html { scroll-behavior: smooth; }
+
 body {
+  /* Geist, kept under its own name because .kmc replaces --font-geist-sans. */
+  --font-brand: var(--font-geist-sans), system-ui, sans-serif;
   background-color: var(--background);
   color: var(--foreground);
   font-family: var(--font-geist-sans), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -127,40 +131,118 @@ dialog:modal,
   }
 }
 
-.practice-hero-title {
-  width: min(100%, 5em);
-  font-size: clamp(3.5rem, 18vw, 6rem);
-  font-weight: 800;
-  line-height: 0.91;
-  letter-spacing: -0.045em;
-  text-transform: uppercase;
+/* Site look for every page except the code editor, which keeps Geist and its own layout.
+   Overriding the shared tokens here restyles existing utilities without touching each one. */
+.kmc {
+  --font-geist-sans: var(--font-schibsted);
+  --radius-sm: 0;
+  --radius-md: 0;
+  --radius-lg: 0;
+  --radius-xl: 0;
+  --radius-2xl: 0;
+  --text-xs: 0.875rem;
+  --text-sm: 1rem;
+  --text-base: 1.0625rem;
+  font-family: var(--font-schibsted), system-ui, sans-serif;
 }
 
-.practice-hero-scene {
-  position: relative;
-  z-index: -1;
-  height: min(74vw, 28rem);
-  mask-image: linear-gradient(to bottom, transparent, black 22%);
+.kmc :is(h1, h2, h3) {
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
+  text-wrap: balance;
 }
 
-@media (min-width: 64rem) {
-  .practice-hero-title {
-    font-size: clamp(6rem, 8.5vw, 7.5rem);
-  }
+.kmc h1 { font-size: clamp(2.25rem, 4.5vw, 3.75rem); line-height: 1.05; letter-spacing: -0.03em; }
+.kmc h2 { font-size: 1.5rem; }
+.kmc h3 { font-size: 1.25rem; }
 
-  .practice-hero-scene {
-    position: absolute;
-    inset: 0 0 0 auto;
-    width: 61%;
-    height: auto;
-    mask-image: linear-gradient(to right, transparent, black 38%);
-  }
+/* The pixel font is only for very large words. Small text in it is hard to read. */
+.kmc-display {
+  font-family: var(--font-handjet), "Courier New", monospace;
+  font-weight: 600;
+  line-height: 1;
 }
 
-@media (min-width: 94rem) {
-  .practice-hero-scene {
-    right: calc(50% - 52rem);
-    width: 60rem;
-    mask-image: linear-gradient(to right, transparent, black 36%, black 78%, transparent);
+.kmc-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font: 650 1.1875rem/1 var(--font-brand);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+/* Mint areas: ink text and ink buttons, whatever utilities the children use. */
+.kmc-mint {
+  --foreground: var(--bg-canvas);
+  --text-secondary: #1b2a23;
+  --bg-surface: transparent;
+  --bg-selected: transparent;
+  --bg-surface-hover: rgb(9 9 11 / 12%);
+  --border-subtle: var(--bg-canvas);
+  --border-control: var(--bg-canvas);
+  --status-pass: var(--bg-canvas);
+  --status-fail: var(--bg-canvas);
+  --status-warn: var(--bg-canvas);
+  background-color: #88bda4;
+  color: var(--bg-canvas);
+}
+
+.kmc-mint .kmc-ink {
+  background-color: var(--bg-canvas);
+  color: #f4f4f5;
+}
+
+/* Dropdowns opened from a mint area stay dark like everywhere else. */
+.kmc-mint [role="listbox"] {
+  --foreground: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --bg-surface: #101012;
+  --bg-selected: #232328;
+  --bg-surface-hover: #1c1c20;
+  --border-subtle: #85858f;
+  color: var(--foreground);
+}
+
+.kmc-mint [role="listbox"] .text-brand-primary { color: var(--brand-primary); }
+.kmc-mint .text-brand-primary { color: inherit; }
+.kmc-mint .kmc-ink:hover { background-color: #3f3f46; }
+.kmc-mint :focus-visible { outline-color: var(--bg-canvas); }
+
+/* A page title area that fills the window width from inside a centered column. */
+.kmc-band {
+  padding-block: clamp(1.5rem, 4vw, 3.5rem);
+  background-color: transparent;
+  border-image: linear-gradient(#88bda4, #88bda4) fill 0 / 0 / 0 100vw;
+}
+
+@media (max-width: 1023px) {
+  /* Room for the fixed bottom navigation. */
+  .kmc-app { padding-bottom: calc(4rem + env(safe-area-inset-bottom)); }
+}
+
+/* The library filters, written as one sentence. */
+.wish {
+  max-width: 1000px;
+  font-size: clamp(2.5rem, 5vw, 5rem);
+  line-height: 1;
+}
+
+.wish-trigger {
+  text-align: left;
+  text-decoration: underline 0.06em;
+  text-underline-offset: 0.12em;
+  cursor: pointer;
+}
+
+.wish-trigger:is(:hover, [aria-expanded="true"]) { text-decoration-thickness: 0.1em; }
+
+@media (max-width: 639px) {
+  .wish [role="listbox"] {
+    position: fixed;
+    inset: auto 1rem 5rem;
+    width: auto;
+    margin: 0;
   }
 }

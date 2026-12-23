@@ -1,4 +1,4 @@
-// KeepCoding - Judge Prompt Construction
+// Keep Me Coding - Judge Prompt Construction
 // Formats developer edits and challenge context for server-side mental dry-run evaluation,
 // step-by-step give-up coaching, and explanation-vs-reference comparison.
 
@@ -15,7 +15,7 @@ export interface JudgePromptInput {
 
 export function buildJudgeSystemPrompt(mode: JudgeMode = 'evaluate'): string {
   if (mode === 'giveup') {
-    return `You are the KeepCoding Private AI Mentor.
+    return `You are the Keep Me Coding Private AI Mentor.
 The developer clicked "Give Up" because they are stuck and want to learn how to implement this solution step by step.
 
 MENTORING PRINCIPLES:
@@ -66,7 +66,7 @@ Summary: [1 sentence explaining how this approach differs and its trade-off]
   }
 
   if (mode === 'compare_explanation') {
-    return `You are the KeepCoding Private AI Mentor.
+    return `You are the Keep Me Coding Private AI Mentor.
 The developer already passed this challenge and wrote a short explanation of why their solution works.
 Now compare their explanation and their implementation against the authoritative reference solution, and show 2 to 3 distinct ways to write the solution.
 
@@ -113,7 +113,7 @@ Summary: [1 sentence describing how this differs]
 [Clean code block]`;
   }
 
-  return `You are the KeepCoding Private AI Judge.
+  return `You are the Keep Me Coding Private AI Judge.
 Your mission is to perform a rigorous mental dry-run evaluation of the developer's submitted code.
 
 GRADING PRINCIPLES:

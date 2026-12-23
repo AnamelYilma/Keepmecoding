@@ -1,4 +1,4 @@
-# KeepCoding Project Plan
+# Keep Me Coding Project Plan
 
 ## Overview
 A minimalist web app for daily active coding practice.

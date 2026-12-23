@@ -1,4 +1,4 @@
-# KeepCoding Challenge Writing Rules
+# Keep Me Coding Challenge Writing Rules
 
 Every writer and reviewer agent reads this file fully before writing anything.
 Gold examples (read both before you start, copy their quality, not their topic):
@@ -45,27 +45,33 @@ Why it is bad:
 ### GOOD (write like this)
 
     GOAL:
-    - Write isTokenExpired. It answers one question: is this login ticket too old to use?
+    - Write isTokenExpired in src/token.ts. It answers one question: is this login ticket too old to use?
 
-    BUSINESS LOGIC:
-    - A token with expiry 0 or less is broken. Treat it as expired. A broken ticket must never open the door.
-    - Phone clocks can be a few seconds wrong. clockSkewSec gives a small grace time so honest users are not logged out early.
+    EXAMPLE:
+    - Input: tokenExpSec is 100 and currentTimestampSec is 130. clockSkewSec, the extra time we allow, is 10.
+    - Expected: true
+    - Why: the ticket ended at 100. Even with 10 extra seconds, 130 is too late.
 
-    HOW TO APPROACH THIS:
-    1. First ask: can I trust this number at all? Deal with broken input before any math.
-    2. Then find the latest moment this token is still allowed.
+    RULES:
+    - A ticket with expiry 0 or less is broken. Treat it as expired, so it never opens the door.
 
 Why it is good:
-- Short sentences. Each business word gets a plain meaning.
-- Every rule says WHY it exists in the real world.
-- The approach guides thinking, but the learner still writes the code.
+- The task comes first, in one short sentence.
+- Real numbers show the rule before any rule is stated.
+- Nothing tells the learner how to write the code.
+
+### The second problem: too long
+
+Challenges written with the old 11-section layout had a median of 869 words. Learners read 538 of them before they saw where to work. Short sentences do not help when there are too many of them. Use the short layout in section 4.
 
 ## 3. Writing rules (all sections)
 
 - Short sentences. Aim for 8 to 18 words. Never more than 30.
+- A higher level makes the code harder, never the English.
+- State each fact once. Use the same name for the same thing every time.
 - Plain common words: "check", "keep", "drop", "send back", not "leverage", "facilitate", "robust".
-- Give a 1-line meaning the first time you use a technical or business word: "idempotency key = a unique id the client sends so the server can spot a repeat".
-- Show an example before or right after you state a rule.
+- Give every technical or business word a 1-line meaning in WORDS: "idempotency key = a unique id the client sends so the server can spot a repeat".
+- No tables, checkboxes, bold text or links. The task panel cannot show them.
 - Every content line starts with "- " or "1. ". Example code is indented by exactly 4 spaces. No other line shapes.
 - Never start a non-header line with a word followed by a colon, except inside "- " bullets.
 - No em dash or en dash characters. No smart quotes. Plain ASCII only.
@@ -75,26 +81,28 @@ Why it is good:
 
 ## 4. Section by section
 
-Levels 1 to 5 use these headers in this exact order:
-ACTION, REAL-LIFE STORY, GOAL, CURRENT VS EXPECTED BEHAVIOR, LEARN FIRST, BUSINESS LOGIC, WHERE TO WORK, HOW TO APPROACH THIS, EDGE CASES TO WATCH, FINISH CHECKLIST, HINTS
+Every level uses these headers in this exact order:
+GOAL, THE PROBLEM, EXAMPLE, RULES, NEW IDEA, WORDS, HINTS
 
-Levels 6 to 12 use these headers in this exact order:
-ACTION, REAL-LIFE STORY, OBJECTIVE & ARCHITECTURAL CONTEXT, CURRENT VS EXPECTED BEHAVIOR, LEARN FIRST, BUSINESS LOGIC, TARGET BOUNDARY, FAILURE MODES & SYSTEM INVARIANTS, HOW TO APPROACH THIS, EDGE CASES & CONSTRAINTS, FINISH CHECKLIST, HINTS
+NEW IDEA and WORDS are optional. The task panel shows GOAL, THE PROBLEM, EXAMPLE and RULES. It keeps NEW IDEA, WORDS and each hint closed until the learner opens them.
+
+GOAL, THE PROBLEM and EXAMPLE together: at most 120 words. The gate fails a longer text.
 
 What each section must do:
 
-- ACTION: one of BUILD, FIX BUG, REFACTOR, FIND BUG, EDGE CASES.
-- REAL-LIFE STORY: 2 to 4 lines. Who uses the product, what goes wrong for a real person if this code is wrong (lost money, double booking, leaked data, angry support emails). Then one "- word = meaning" line per business word.
-- GOAL (or OBJECTIVE): 1 to 2 short lines. Name the function(s). Say the one question the code answers.
-- CURRENT VS EXPECTED BEHAVIOR: "- Current:" what is wrong or missing, seen from the user side. "- Expected:" the correct behavior in plain words, without code.
-- LEARN FIRST: teach the 1 or 2 code ideas this task needs that are new at this level. Format: "- Idea = 1-line meaning", then a tiny complete example on a DIFFERENT toy problem (not this domain, not the answer), 4-space indented, with "// prints: ..." showing output. For levels 6+ teach at most 1 idea, or write "- Nothing new here. You already know every tool this task needs." if nothing is new. This section is where the learner finds out "what should I learn". Make it really teach.
-- BUSINESS LOGIC: one rule per line: the rule, then WHY in the real world. This is the heart of the challenge. A non-technical reader should understand every rule.
-- WHERE TO WORK / TARGET BOUNDARY: "- Edit: file, function names." and "- Reference: file, what it holds, do not change it." This is "what you own".
-- FAILURE MODES & SYSTEM INVARIANTS (6+): what must always stay true (balance never negative, a seat is sold once). Plain sentences.
-- HOW TO APPROACH THIS: 3 to 5 numbered steps that show how a senior developer THINKS: what to check first, what question to ask, what order. Never write the solution line by line. Never write code here.
-- EDGE CASES: input -> output lines. Cover the boundary (exactly equal), empty input, bad input, and the main trap.
-- FINISH CHECKLIST: one line per function: name, what it returns, which tests check it.
-- HINTS: exactly 3 lines, "- Hint 1: ...", "- Hint 2: ...", "- Hint 3: ...". 1 = where to look. 2 = the missing idea. 3 = the shape of the code (order of steps) but not the code. A real tip that unblocks a stuck person, not a restatement of the goal.
+- GOAL: 1 to 3 lines. Start with the action. Name the function and the file to edit. Say what result it must give.
+- THE PROBLEM: 2 to 3 lines. Who uses this in real life, and what goes wrong or is missing for them now. Leave out details the task does not need.
+- EXAMPLE: one small case from this challenge with real values. "- Input:" uses the real names from the code. "- Now:" is what the starter code really returns (needed for Fix Bug; run the starter, never guess). "- Expected:" is the exact correct result. "- Why:" is one short sentence.
+- RULES: one line per rule that GOAL and EXAMPLE do not already show, with a short reason when it helps. Include limits, exact boundaries, empty input, bad input and what must not change. Harder levels may have more rules.
+- NEW IDEA: the one code idea most likely new at this level. Write it in this order: "- Old way:", "- Its problem:", "- The idea:", "- How it works:", then a tiny complete example on a DIFFERENT toy problem, 4-space indented, with "// prints: ..." showing the output. Leave the section out if nothing is new.
+- WORDS: "- word = plain meaning", one line per technical or business word used in the task.
+- HINTS: exactly 3 lines, "- Hint 1: ...", "- Hint 2: ...", "- Hint 3: ...". 1 = where to look. 2 = the missing idea. 3 = the order of the steps, but not the code.
+
+Two rules that must never break:
+- Every behavior the tests check is visible in GOAL, EXAMPLE or RULES. A closed section never holds a requirement.
+- The text says WHAT must happen, never HOW. No operator, formula or line to change.
+
+The 30-second check: after 30 seconds, can a beginner say what to do, where to do it, and what the result should be? If not, rewrite.
 
 ## 5. Technical format
 
@@ -143,7 +151,7 @@ Size by level (lines the learner writes or changes):
 ## 6. Language-native design (not translation)
 
 - TS and Go versions of the same idea are two different challenges. Each one teaches what is natural in its language.
-- They may differ in: type of challenge (Build vs Fix Bug), API shape, the bug, the trap, the LEARN FIRST idea.
+- They may differ in: type of challenge (Build vs Fix Bug), API shape, the bug, the trap, the NEW IDEA idea.
 - TS strengths: discriminated unions and exhaustive checks, immutability with spread, async/await and Promise ordering, closures, mapped types, generics.
 - Go strengths: errors.Is/As, interfaces for injection, slices and their shared backing arrays, maps and nil maps, pointer vs value receivers, goroutines, channels, select, mutex, context, defer, io.Reader/Writer, encoding/json tags.
 - Never put browser or DOM ideas in Go.
@@ -151,7 +159,7 @@ Size by level (lines the learner writes or changes):
 
 ## 7. Quality bar (self check before you finish)
 
-1. Teachable: one clear core idea. The trap is real and named in BUSINESS LOGIC or EDGE CASES.
+1. Teachable: one clear core idea. The trap is real, and RULES or EXAMPLE states the behavior it breaks.
 2. Real story: a real production situation with a real cost when it fails.
 3. Starter fails, reference passes (the gate proves this). Never a one-character fix.
 4. Tests: in the level band, cover happy path, exact boundary, empty or bad input, and the trap.
@@ -162,7 +170,7 @@ Size by level (lines the learner writes or changes):
 ## 7b. Lessons from review (mistakes writers made, do not repeat)
 
 - Overloaded scope. Fix Bug challenges had 4 to 6 separate bugs at level 3 or 4. Limits: levels 1-2 one bug, levels 3-5 at most 2 bugs, levels 6-8 at most 3, levels 9-12 at most 4. Build challenges: one core idea plus its edge cases, not a list of unrelated rules.
-- Wrong "// prints:" output in LEARN FIRST. Run every LEARN FIRST example for real before you finish (TS: save it to a scratch .ts file in your temp folder and run `npx tsx`; Go: put it in a temp dir with `package main` and a `func main`, run `go run .`). Delete the scratch files after.
+- Wrong "// prints:" output in NEW IDEA. Run every NEW IDEA example for real before you finish (TS: save it to a scratch .ts file in your temp folder and run `npx tsx`; Go: put it in a temp dir with `package main` and a `func main`, run `go run .`). Delete the scratch files after.
 - Hints that hand over the fix line. Hint 3 shows the order of steps, never the code or the exact operator to change.
 - Jargon without meaning ("unit of work", "commit", "panic", "Bearer"). Give a 1-line meaning the first time.
 - Test helpers that behave differently in the gate and the browser. Keep async tests simple: one awaited value, no timing tricks.

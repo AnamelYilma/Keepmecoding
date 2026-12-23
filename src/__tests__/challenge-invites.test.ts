@@ -1,4 +1,4 @@
-// KeepCoding - Challenge Invitations & Access Control Test Suite
+// Keep Me Coding - Challenge Invitations & Access Control Test Suite
 import fs from 'node:fs';
 import { safeDestination } from '../lib/utils';
 import crypto from 'crypto';

@@ -1,8 +1,8 @@
-// KeepCoding - Full End-to-End Workflow Manual & Automated Test Suite
+// Keep Me Coding - Full End-to-End Workflow Manual & Automated Test Suite
 
 import { SAMPLE_CHALLENGES } from '../lib/sample-challenges';
 import { validateRawChallenge } from '../lib/parser/challenge-validator';
-import { generateMasterPrompt } from '../lib/prompts/master-prompt';
+import { OPENING_WORD_LIMIT, countOpeningWords, generateMasterPrompt } from '../lib/prompts/master-prompt';
 import { buildJudgeSystemPrompt, buildJudgeUserPrompt } from '../lib/judge/judge-prompt';
 import { parseJudgeResponse } from '../lib/judge/judge-parser';
 import { ChallengeFile } from '../lib/types/challenge';
@@ -34,18 +34,25 @@ function runTestSuite() {
   if (!prompt.includes('Track 1')) throw new Error('Master prompt missing selected Track');
   if (!prompt.includes('Pure token extractor')) throw new Error('Master prompt missing history record');
   if (!prompt.includes('GOAL:')) throw new Error('Guided level 2 prompt missing GOAL section');
-  if (!prompt.includes('HOW TO APPROACH THIS:')) throw new Error('Guided level 2 prompt missing HOW TO APPROACH section');
   if (prompt.includes('—')) throw new Error('Master prompt contains forbidden em dash character');
 
-  // Verify higher-level prompt uses technical spec format
+  // Verify higher levels use the same short, plain task format
   const seniorPrompt = generateMasterPrompt({
     track: 1,
     level: 8,
     type: 'Fix',
     language: 'TypeScript',
   });
-  if (!seniorPrompt.includes('OBJECTIVE & ARCHITECTURAL CONTEXT:')) throw new Error('Senior level 8 prompt missing OBJECTIVE section');
-  if (!seniorPrompt.includes('FAILURE MODES & SYSTEM INVARIANTS:')) throw new Error('Senior level 8 prompt missing INVARIANTS section');
+  for (const [label, text] of [['Level 2', prompt], ['Level 8', seniorPrompt]]) {
+    const taskFormat = text.slice(text.indexOf('---TASK---'), text.indexOf('EXAMPLE OF THE STYLE'));
+    const positions = ['GOAL', 'THE PROBLEM', 'EXAMPLE', 'RULES', 'NEW IDEA', 'WORDS', 'HINTS'].map((h) => taskFormat.indexOf(`\n${h}:\n`));
+    if (positions.some((pos, i) => pos < 0 || (i > 0 && pos < positions[i - 1]))) throw new Error(`${label} prompt must list the short task sections in order`);
+    for (const old of ['REAL-LIFE STORY', 'OBJECTIVE & ARCHITECTURAL', 'FINISH CHECKLIST', 'WHERE TO WORK']) {
+      if (text.includes(old)) throw new Error(`${label} prompt still mentions the old section ${old}`);
+    }
+    const styleExample = text.slice(text.indexOf('EXAMPLE OF THE STYLE'), text.indexOf('CHECK BEFORE YOU ANSWER')).split('\n').slice(1).join('\n');
+    if (countOpeningWords(styleExample) > OPENING_WORD_LIMIT) throw new Error(`${label} style example breaks its own word limit`);
+  }
   if (seniorPrompt.includes('—')) throw new Error('Senior master prompt contains forbidden em dash character');
 
   console.log('[PASS] Master Prompt Generation verified with history integration and level-adaptive task guidance.');

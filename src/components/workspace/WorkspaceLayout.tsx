@@ -23,11 +23,10 @@ import {
 const KEY_STEP = 24;
 const OUTLINE_OPEN_STORAGE_KEY = 'keepcoding.outlineOpen';
 
-// The judge tries up to 3 models with a 25s timeout each, so the stage follows elapsed time.
+// The judge tries up to 2 models with a 15s timeout each, so the stage follows elapsed time.
 function judgeStage(seconds: number) {
-  if (seconds < 25) return 'Sending your code to the AI judge.';
-  if (seconds < 50) return 'Taking longer than usual. Trying a backup model.';
-  return 'Last attempt. This can take up to about 75 seconds.';
+  if (seconds < 15) return 'Sending your code to the AI judge.';
+  return 'Taking longer than usual. Trying a backup model (up to about 30 seconds).';
 }
 
 function JudgingStatus({ onCancel }: { onCancel?: () => void }) {
@@ -68,6 +67,7 @@ interface WorkspaceLayoutProps {
   onUpdateFileContent: (path: string, newContent: string) => void;
   isFileDirty: (path: string) => boolean;
   isDirty: boolean;
+  draftSaveFailed?: boolean;
   onResetFile: (path: string) => void;
   onResetAll: () => void;
   planNotes: string;
@@ -102,6 +102,7 @@ export function WorkspaceLayout({
   onUpdateFileContent,
   isFileDirty,
   isDirty,
+  draftSaveFailed = false,
   onResetFile,
   onResetAll,
   planNotes,
@@ -387,6 +388,11 @@ export function WorkspaceLayout({
       />
 
       {isJudging && <JudgingStatus onCancel={onCancelJudge} />}
+      {draftSaveFailed && (
+        <p role="alert" className="px-3 sm:px-4 py-1.5 bg-canvas border-b border-border-subtle text-xs text-status-warn shrink-0">
+          Browser storage is full or blocked. Your latest edits are not autosaved; copy or submit before closing this tab.
+        </p>
+      )}
 
       <p className="sm:hidden px-3 pt-1 text-center text-sm font-medium text-foreground [overflow-wrap:anywhere]">
         {challenge.metadata.title || challenge.metadata.type}

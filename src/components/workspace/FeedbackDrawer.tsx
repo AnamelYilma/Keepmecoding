@@ -23,7 +23,7 @@ interface FeedbackDrawerProps {
   result: JudgeResult | null;
   isComparing: boolean;
   onCompareExplanation: (explanation: string) => void;
-  onJumpToLine: (line: number) => void;
+  onJumpToLine: (line: number, filePath?: string) => void;
   onFinishAndSchedule: (intervalDays: number | null) => void;
   onKeepEditing: () => void;
 }
@@ -164,7 +164,7 @@ export function FeedbackDrawer({
               <button
                 key={idx}
                 type="button"
-                onClick={() => onJumpToLine(item.line)}
+                onClick={() => onJumpToLine(item.line, item.file)}
                 className={`w-full text-left p-2 rounded-lg border flex items-start gap-2 text-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary ${
                   item.status === 'good'
                     ? 'bg-surface border-border-subtle text-status-pass hover:border-control'

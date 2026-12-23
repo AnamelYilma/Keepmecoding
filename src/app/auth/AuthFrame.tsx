@@ -1,6 +1,6 @@
 import Link from 'next/link';
-import Image from 'next/image';
 import { Suspense } from 'react';
+import BrandMark from '@/components/ui/BrandMark';
 import './auth.css';
 
 // Sign in and sign up show a short note about practice after the form.
@@ -13,14 +13,12 @@ export default function AuthFrame({
   mode: 'signup' | 'login' | 'reset';
 }) {
   return (
+    <div className="kmc">
     <main className="auth-page">
       <header className="auth-header">
         <nav className="auth-route-nav" aria-label="Site">
-          <Link href="/" className="auth-brand" aria-label="KeepCoding home">
-            <span className="auth-brand-mark">
-              <Image src="/logo2nd.png" alt="" width={24} height={24} priority className="object-contain" />
-            </span>
-            <span>KeepCoding</span>
+          <Link href="/" className="auth-brand" aria-label="Keep Me Coding home">
+            <BrandMark />
           </Link>
         </nav>
       </header>
@@ -35,7 +33,7 @@ export default function AuthFrame({
         </section>
 
         {mode !== 'reset' && (
-          <aside className={`auth-story auth-story--${mode}`} aria-label="About practice on KeepCoding">
+          <aside className={`auth-story auth-story--${mode}`} aria-label="About practice on Keep Me Coding">
             {mode === 'signup' ? (
               <>
                 <h2>
@@ -79,5 +77,6 @@ export default function AuthFrame({
         )}
       </div>
     </main>
+    </div>
   );
 }

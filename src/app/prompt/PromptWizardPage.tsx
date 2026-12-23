@@ -1,8 +1,8 @@
 'use client';
 
 import { useState, useSyncExternalStore } from 'react';
+import BrandMark from '@/components/ui/BrandMark';
 import Link from 'next/link';
-import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import { ArrowLeft, ArrowRight, BookOpen, History } from 'lucide-react';
 import { MasterPromptCard } from '@/components/home/MasterPromptCard';
@@ -54,31 +54,17 @@ export function PromptWizardPage() {
   };
 
   return (
-    <div className="min-h-dvh bg-canvas text-foreground relative selection:bg-selected selection:text-brand-primary">
+    <div className="kmc min-h-dvh bg-canvas text-foreground relative selection:bg-selected selection:text-brand-primary">
 
       {/* Header */}
-      <header className="border-b border-border-subtle bg-canvas/90 sticky top-0 z-40">
+      <header className="kmc-mint relative z-40">
         <div className="mx-auto flex h-16 max-w-5xl items-center justify-between px-4 sm:px-6">
           <Link
             href="/prompt"
             className="group flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary rounded-lg"
-            aria-label="KeepCoding Prompt Wizard home"
+            aria-label="Keep Me Coding Prompt Wizard home"
           >
-            <div className="relative w-8 h-8 rounded-lg overflow-hidden flex items-center justify-center shrink-0">
-              <Image
-                src="/logo2nd.png"
-                alt="KeepCoding logo"
-                width={32}
-                height={32}
-                priority
-                className="object-contain w-full h-full drop-shadow-[0_2px_8px_rgba(136,189,164,0.35)]"
-              />
-            </div>
-            <div className="flex flex-col justify-center">
-              <span className="text-sm sm:text-base font-semibold text-foreground tracking-tight leading-none group-hover:text-foreground transition-colors">
-                KeepCoding
-              </span>
-            </div>
+            <BrandMark />
           </Link>
 
           <nav className="flex items-center gap-1 text-xs sm:gap-2" aria-label="Prompt navigation">
@@ -113,7 +99,7 @@ export function PromptWizardPage() {
               <History className="h-3.5 w-3.5 text-secondary" aria-hidden="true" />
               <span className="hidden sm:inline">History</span>
               {historyCount > 0 && (
-                <span className="ml-1 rounded-lg bg-selected px-1 py-0.2 font-mono text-xs text-brand-primary border border-brand-primary">
+                <span className="ml-1 rounded-lg bg-selected px-1 py-0.2 font-mono text-xs border border-control">
                   {historyCount}
                 </span>
               )}
@@ -125,11 +111,11 @@ export function PromptWizardPage() {
       {/* Main Container */}
       <main className="mx-auto flex w-full max-w-4xl flex-col space-y-6 px-4 py-6 sm:space-y-8 sm:px-6 sm:py-10 relative z-10">
         {/* Intro */}
-        <div className="space-y-2 sm:text-center">
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-4xl">
+        <div className="kmc-mint kmc-band -mt-6 sm:-mt-10">
+          <h1>
             Generate your challenge prompt
           </h1>
-          <p className="mx-auto max-w-xl text-sm leading-relaxed text-foreground">
+          <p className="mt-3 max-w-xl leading-relaxed text-foreground">
             Copy a prompt, send it to any AI chat, then paste the reply here to open it in the editor.
           </p>
         </div>
@@ -231,7 +217,7 @@ export function PromptWizardPage() {
             <div className="space-y-1">
               <h2 className="text-xl font-semibold tracking-tight text-foreground">Send the prompt to your AI</h2>
               <p className="text-sm text-foreground leading-relaxed">
-                Use any AI chat you already have. KeepCoding does not send the prompt for you.
+                Use any AI chat you already have. Keep Me Coding does not send the prompt for you.
               </p>
             </div>
 

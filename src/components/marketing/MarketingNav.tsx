@@ -1,11 +1,11 @@
 'use client';
 
 import Link from 'next/link';
-import Image from 'next/image';
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { ArrowRight, ArrowUpRight, Menu, X } from 'lucide-react';
+import { Menu, X } from 'lucide-react';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
+import BrandMark from '@/components/ui/BrandMark';
 import { signOutAction } from '@/app/auth/actions';
 import { clearUserLocalData } from '@/lib/storage/clear-user-data';
 
@@ -15,10 +15,11 @@ interface MarketingNavProps {
 }
 
 const NAV_ITEMS = [
-  { href: '#how', label: 'Loop', isAnchor: true },
-  { href: '#studio', label: 'Studio', isAnchor: true },
+  { href: '#how', label: 'How it works', isAnchor: true },
+  { href: '#work', label: 'First bug', isAnchor: true },
+  { href: '#judge', label: 'The judge', isAnchor: true },
+  { href: '#stack', label: 'Languages', isAnchor: true },
   { href: '#mcp', label: 'MCP', isAnchor: true },
-  { href: '#tracks', label: 'Tracks', isAnchor: true },
   { href: '/about', label: 'Story', isAnchor: false },
 ];
 
@@ -53,7 +54,7 @@ export default function MarketingNav({ user: initialUser, drillCount }: Marketin
           setFetchedUser({
             id: user.id,
             email: user.email,
-            name: (user.user_metadata?.full_name as string) || user.email?.split('@')[0] || 'KeepCoding developer',
+            name: (user.user_metadata?.full_name as string) || user.email?.split('@')[0] || 'Keep Me Coding developer',
           });
         } else {
           setFetchedUser(null);
@@ -105,23 +106,15 @@ export default function MarketingNav({ user: initialUser, drillCount }: Marketin
   }
 
   // No display value here, so callers choose inline-flex or hidden lg:inline-flex.
-  const linkBase =
-    'min-h-[44px] items-center rounded-md px-3 font-mono text-xs uppercase tracking-wider text-secondary transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary';
-  const menuLinkClass =
-    'flex min-h-[44px] items-center rounded-md px-3 font-mono text-sm uppercase tracking-wider text-foreground transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary';
-  const primaryClass =
-    'inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-brand-primary px-3 sm:px-4 text-sm font-semibold text-brand-primary-foreground transition-colors hover:bg-brand-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary focus-visible:ring-offset-2 focus-visible:ring-offset-canvas';
+  const linkBase = 'min-h-[44px] items-center px-3 font-medium underline-offset-8 decoration-2 hover:underline';
+  const menuLinkClass = 'flex min-h-[44px] items-center font-medium underline-offset-8 hover:underline';
+  const primaryClass = 'kmc-ink inline-flex min-h-[44px] items-center px-4 font-semibold sm:px-5';
 
   return (
-    <header className="sticky top-0 z-40 w-full border-b border-border-subtle bg-canvas/90 backdrop-blur-md">
-      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
-        <Link
-          href="/"
-          className="flex min-h-[44px] items-center gap-2 rounded-md transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
-          aria-label="KeepCoding home"
-        >
-          <Image src="/logo2nd.png" alt="" width={32} height={32} priority className="size-8 object-contain" />
-          <span className="text-base font-bold tracking-tight text-foreground">KeepCoding</span>
+    <header className="kmc-mint absolute inset-x-0 top-0 z-40 w-full bg-transparent text-[18px]">
+      <div className="mx-auto flex min-h-16 max-w-[1600px] items-center justify-between gap-3 px-[clamp(16px,3.4vw,48px)] lg:min-h-20">
+        <Link href="/" className="inline-flex min-h-[44px] items-center">
+          <BrandMark />
         </Link>
 
         <nav className="hidden items-center gap-1 lg:flex" aria-label="Main navigation">
@@ -143,7 +136,6 @@ export default function MarketingNav({ user: initialUser, drillCount }: Marketin
             <>
               <Link href="/challenges" className={primaryClass}>
                 <span>Challenges</span>
-                <ArrowRight size={14} aria-hidden="true" />
               </Link>
               <button type="button" onClick={handleSignOut} className={`hidden lg:inline-flex ${linkBase}`}>
                 Log out
@@ -156,7 +148,6 @@ export default function MarketingNav({ user: initialUser, drillCount }: Marketin
               </Link>
               <Link href="/signup" className={primaryClass}>
                 Start
-                <ArrowUpRight size={14} aria-hidden="true" />
               </Link>
             </>
           )}
@@ -165,12 +156,12 @@ export default function MarketingNav({ user: initialUser, drillCount }: Marketin
             ref={menuButtonRef}
             type="button"
             onClick={() => setMobileMenuOpen((prev) => !prev)}
-            className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-control text-foreground transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary lg:hidden"
+            className="flex min-h-[44px] min-w-[44px] items-center justify-center cursor-pointer lg:hidden"
             aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
             aria-expanded={mobileMenuOpen}
             aria-controls="marketing-mobile-menu"
           >
-            {mobileMenuOpen ? <X size={18} aria-hidden="true" /> : <Menu size={18} aria-hidden="true" />}
+            {mobileMenuOpen ? <X size={22} aria-hidden="true" /> : <Menu size={22} aria-hidden="true" />}
           </button>
         </div>
       </div>
@@ -179,7 +170,7 @@ export default function MarketingNav({ user: initialUser, drillCount }: Marketin
         <div
           ref={menuRef}
           id="marketing-mobile-menu"
-          className="max-h-[calc(100dvh-4rem)] overflow-y-auto border-t border-border-subtle bg-canvas px-4 py-3 lg:hidden"
+          className="max-h-[calc(100dvh-4rem)] overflow-y-auto bg-[#09090b] px-4 py-3 text-[#f4f4f5] lg:hidden"
         >
           <nav className="mx-auto max-w-6xl" aria-label="Menu">
             {NAV_ITEMS.map((item) =>
@@ -196,7 +187,7 @@ export default function MarketingNav({ user: initialUser, drillCount }: Marketin
             <Link href="/challenges" onClick={() => setMobileMenuOpen(false)} className={menuLinkClass}>
               {drillCount} Challenges
             </Link>
-            <div className="mt-2 border-t border-border-subtle pt-2">
+            <div className="mt-2 border-t border-[#3f3f46] pt-2">
               {currentUser ? (
                 <button
                   type="button"

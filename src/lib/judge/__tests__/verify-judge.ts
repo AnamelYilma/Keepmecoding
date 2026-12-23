@@ -1,4 +1,4 @@
-// KeepCoding - Test Verification Suite for AI Judge Utilities
+// Keep Me Coding - Test Verification Suite for AI Judge Utilities
 
 import { buildJudgeSystemPrompt, buildJudgeUserPrompt } from '../judge-prompt';
 import { parseJudgeResponse } from '../judge-parser';

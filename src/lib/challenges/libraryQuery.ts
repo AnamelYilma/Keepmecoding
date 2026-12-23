@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import { SAMPLE_CHALLENGES } from '@/lib/sample-challenges';
+import { TRACK_DEFINITIONS } from '@/lib/prompts/master-prompt';
 import { validateRawChallenge } from '@/lib/parser/challenge-validator';
 
 export type LibraryTab = 'library' | 'shared' | 'mine';
 export type LibraryVisibilityFilter = 'all' | 'built-in' | 'public' | 'private' | 'temporary';
-export type LibrarySortOption = 'newest' | 'oldest' | 'title_asc' | 'level_asc' | 'level_desc';
+export type LibrarySortOption = 'mixed' | 'newest' | 'oldest' | 'title_asc' | 'title_desc' | 'level_asc' | 'level_desc';
 
 export interface LibraryQueryParams {
   tab: LibraryTab;
@@ -15,6 +16,8 @@ export interface LibraryQueryParams {
   type: string;
   visibility: LibraryVisibilityFilter;
   sort: LibrarySortOption;
+  /** Picks one order for the mixed sort, so its pages stay consistent. */
+  seed: string;
   page: number;
   limit: number;
 }
@@ -28,7 +31,7 @@ export interface BuiltInCatalogItem {
   level: number;
   type: string;
   visibility: 'built-in';
-  ownerName: 'KeepCoding';
+  ownerName: 'Keep Me Coding';
 }
 
 const libraryQueryInputSchema = z.object({
@@ -39,7 +42,8 @@ const libraryQueryInputSchema = z.object({
   level: z.string().trim().optional(),
   type: z.string().trim().max(40).optional(),
   visibility: z.enum(['all', 'built-in', 'public', 'private', 'temporary']).optional(),
-  sort: z.enum(['newest', 'oldest', 'title_asc', 'level_asc', 'level_desc']).optional(),
+  sort: z.enum(['mixed', 'newest', 'oldest', 'title_asc', 'title_desc', 'level_asc', 'level_desc']).optional(),
+  seed: z.string().trim().max(20).optional(),
   page: z.string().trim().optional(),
   limit: z.string().trim().optional(),
 });
@@ -55,6 +59,7 @@ export function parseLibraryQueryParams(searchParams: URLSearchParams): LibraryQ
     type: searchParams.get('type') ?? undefined,
     visibility: searchParams.get('visibility') ?? undefined,
     sort: searchParams.get('sort') ?? undefined,
+    seed: searchParams.get('seed') ?? undefined,
     page: searchParams.get('page') ?? undefined,
     limit: searchParams.get('limit') ?? undefined,
   });
@@ -87,9 +92,30 @@ export function parseLibraryQueryParams(searchParams: URLSearchParams): LibraryQ
     type: data.type ?? '',
     visibility: data.visibility ?? 'all',
     sort: data.sort ?? 'newest',
+    // Without a seed the mix changes once a day.
+    seed: data.seed || new Date().toISOString().slice(0, 10),
     page,
     limit,
   };
+}
+
+const LANGUAGE_ALIASES: Record<string, string> = { golang: 'go', ts: 'typescript', js: 'javascript', py: 'python' };
+
+/**
+ * Splits a search into words that must all match, in any order.
+ * A language name matches the language only, so "go" does not find "algorithm".
+ */
+export function searchWords(query: string): { text: string; language: string | null }[] {
+  const known = new Set(['javascript', ...getBuiltInCatalogItems().map((item) => item.language.toLowerCase())]);
+  return sanitizePostgrestSearch(query)
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 8)
+    .map((text) => {
+      const name = LANGUAGE_ALIASES[text] ?? text;
+      return { text, language: known.has(name) ? name : null };
+    });
 }
 
 /** Strips PostgREST filter control characters so user search text cannot break .or() expressions. */
@@ -168,14 +194,14 @@ export function getBuiltInCatalogItems(): BuiltInCatalogItem[] {
     return [
       {
         id: `builtin:${sample.id}`,
-        title: sample.label.replace(/^Track \d+ \(Level \d+\) - /, ''),
+        title: sample.label.replace(/^Track \d+ \(Level \d+\) - /, '').replace(` (${sample.language})`, ''),
         summary: extractBuiltInSummary(parsed.task, parsed.metadata.summary),
         topic: `Track ${sample.track}`,
         language: sample.language,
         level: sample.level,
         type: sample.type,
         visibility: 'built-in' as const,
-        ownerName: 'KeepCoding' as const,
+        ownerName: 'Keep Me Coding' as const,
       },
     ];
   });
@@ -192,39 +218,70 @@ export function filterBuiltInItems(
     return [];
   }
 
-  const needle = params.q.trim().toLowerCase();
+  const words = searchWords(params.q);
   return items.filter((item) => {
     if (params.topic && item.topic !== params.topic) return false;
     if (params.language && item.language.toLowerCase() !== params.language.toLowerCase()) return false;
     if (params.level !== undefined && item.level !== params.level) return false;
     if (params.type && item.type !== params.type) return false;
-    if (needle) {
-      const searchable = `${item.title} ${item.summary} ${item.topic} ${item.type} ${item.ownerName}`.toLowerCase();
-      if (!searchable.includes(needle)) return false;
-    }
+    const trackTitle = TRACK_DEFINITIONS[Number(item.topic.replace('Track ', ''))]?.title ?? '';
+    const searchable = `${item.title} ${item.summary} ${item.topic} ${trackTitle} ${item.type} ${item.ownerName} ${item.language}`.toLowerCase();
+    if (!words.every((word) => (word.language ? item.language.toLowerCase() === word.language : searchable.includes(word.text)))) return false;
     return true;
   });
+}
+
+/** Returns the built-in spelling of a language, so saved "go" and "Go" count as one. */
+export function languageLabel(language: string): string {
+  const known = getBuiltInCatalogItems().find((item) => item.language.toLowerCase() === language.toLowerCase());
+  return known?.language ?? language;
+}
+
+/** Small stable string hash (FNV-1a). Only used for ordering, never for security. */
+function orderHash(text: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
+  }
+  hash = Math.imul(hash ^ (hash >>> 15), 0x2c1b3c6d);
+  return (hash ^ (hash >>> 13)) >>> 0;
+}
+
+export interface LibraryIndexRow {
+  id: string;
+  title: string;
+  level: number;
+}
+
+/** Sorts built-in and community challenges together, so neither group is pushed to the end. */
+export function sortLibraryIndex<T extends LibraryIndexRow>(rows: T[], sort: LibrarySortOption, seed: string): T[] {
+  const copy = [...rows];
+  const byTitle = (a: T, b: T) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
+  switch (sort) {
+    case 'mixed': {
+      const order = new Map(copy.map((row) => [row.id, orderHash(`${seed}:${row.id}`)]));
+      return copy.sort((a, b) => order.get(a.id)! - order.get(b.id)! || a.id.localeCompare(b.id));
+    }
+    case 'title_asc':
+      return copy.sort(byTitle);
+    case 'title_desc':
+      return copy.sort((a, b) => byTitle(b, a));
+    case 'level_asc':
+      return copy.sort((a, b) => a.level - b.level || byTitle(a, b));
+    case 'level_desc':
+      return copy.sort((a, b) => b.level - a.level || byTitle(a, b));
+    default:
+      return copy;
+  }
 }
 
 /** Sorts built-in challenges to match the selected library sort option. */
 export function sortBuiltInItems(
   items: BuiltInCatalogItem[],
-  sort: LibrarySortOption
+  sort: LibrarySortOption,
+  seed = ''
 ): BuiltInCatalogItem[] {
-  const copy = [...items];
-  switch (sort) {
-    case 'oldest':
-      return copy.reverse();
-    case 'title_asc':
-      return copy.sort((a, b) => a.title.localeCompare(b.title));
-    case 'level_asc':
-      return copy.sort((a, b) => a.level - b.level || a.title.localeCompare(b.title));
-    case 'level_desc':
-      return copy.sort((a, b) => b.level - a.level || a.title.localeCompare(b.title));
-    case 'newest':
-    default:
-      return copy;
-  }
+  return sort === 'oldest' ? [...items].reverse() : sortLibraryIndex(items, sort, seed);
 }
 
 /** Computes pagination slices across built-in items and database rows. */

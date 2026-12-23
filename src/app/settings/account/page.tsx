@@ -5,7 +5,7 @@ import AccountSettingsPage from './AccountSettingsPage';
 import { getServerUser, isSupabaseConfigured } from '@/lib/supabase/server';
 
 export const metadata: Metadata = {
-  title: 'Account Settings | KeepCoding',
+  title: 'Account Settings | Keep Me Coding',
   description: 'Manage your display name, password, and account deletion.',
 };
 
@@ -22,7 +22,7 @@ async function AccountSettingsContent() {
       name:
         (currentUser.user_metadata?.full_name as string) ||
         currentUser.email?.split('@')[0] ||
-        'KeepCoding developer',
+        'Keep Me Coding developer',
     };
   }
 

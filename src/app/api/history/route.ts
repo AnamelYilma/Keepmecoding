@@ -103,6 +103,9 @@ export async function GET(request: NextRequest) {
       const { body, status } = apiErrorPayload(rowsRes.error, 'Could not load practice history.', 503);
       return NextResponse.json(body, { status });
     }
+    if (statsRes.error) {
+      console.warn('[API /api/history GET] Stats query failed:', statsRes.error.code ?? 'unknown');
+    }
 
     const allStatsRows = (statsRes.data ?? []) as Array<{
       verdict: string;

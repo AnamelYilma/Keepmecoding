@@ -1,4 +1,4 @@
-// KeepCoding - Test Verification Suite for Challenge Parser and Validator
+// Keep Me Coding - Test Verification Suite for Challenge Parser and Validator
 
 import { parseChallenge } from '../challenge-parser';
 import { validateRawChallenge } from '../challenge-validator';

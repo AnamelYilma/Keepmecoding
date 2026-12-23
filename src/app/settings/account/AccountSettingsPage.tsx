@@ -201,12 +201,12 @@ export default function AccountSettingsPage({
   const showForms = loadState === 'ready' || loadState === 'stale';
 
   return (
-    <div className="flex min-h-dvh flex-col bg-canvas font-sans text-foreground">
+    <div className="kmc kmc-app flex min-h-dvh flex-col bg-canvas font-sans text-foreground">
       <AppNav user={navUser} />
 
-      <main className="mx-auto w-full max-w-3xl flex-1 space-y-6 px-4 py-10 sm:px-6">
-        <header className="border-b border-border-subtle pb-5">
-          <h1 className="text-2xl font-semibold">Account settings</h1>
+      <main className="mx-auto w-full max-w-3xl flex-1 space-y-6 px-4 pb-12 sm:px-6">
+        <header className="kmc-mint kmc-band">
+          <h1>Account settings</h1>
           <p className="mt-1 text-base text-secondary">Change your display name or password, or delete your account.</p>
         </header>
 
@@ -221,7 +221,7 @@ export default function AccountSettingsPage({
           <div role="alert" className="rounded-lg border border-border-subtle bg-surface p-5">
             <h2 className="text-lg font-semibold">Account settings are not available</h2>
             <p className="mt-1 text-base text-secondary">
-              This copy of KeepCoding is not connected to an account service, so there is nothing to change here.
+              This copy of Keep Me Coding is not connected to an account service, so there is nothing to change here.
             </p>
           </div>
         )}
@@ -421,7 +421,7 @@ export default function AccountSettingsPage({
           <section className="space-y-3 rounded-lg border border-status-fail p-5" aria-labelledby="danger-heading">
             <h2 id="danger-heading" className="text-lg font-semibold text-foreground">Delete account</h2>
             <p className="text-base leading-relaxed text-secondary">
-              This deletes your KeepCoding account together with the challenges you wrote, their solutions and invite links,
+              This deletes your Keep Me Coding account together with the challenges you wrote, their solutions and invite links,
               your agent keys and your practice history. It cannot be undone.
             </p>
             <button

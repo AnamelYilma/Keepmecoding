@@ -21,7 +21,7 @@ export default function GlobalError({
     <html lang="en" className="dark">
       <body className="flex min-h-dvh items-center justify-center bg-canvas px-4 py-16 font-sans text-foreground antialiased">
         <main role="alert" className="w-full max-w-md">
-          <h1 className="text-2xl font-semibold">KeepCoding could not open</h1>
+          <h1 className="text-2xl font-semibold">Keep Me Coding could not open</h1>
           <p className="mt-3 text-base leading-relaxed text-secondary">
             Something went wrong on our side. Try again, or reload the home page.
           </p>
@@ -42,7 +42,7 @@ export default function GlobalError({
               href="/"
               className="inline-flex min-h-[44px] items-center justify-center text-base text-foreground underline decoration-brand-primary underline-offset-4 hover:decoration-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
             >
-              KeepCoding home
+              Keep Me Coding home
             </Link>
           </div>
         </main>
