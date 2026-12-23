@@ -123,6 +123,26 @@ export async function requestPasswordResetAction(_previousState: AuthActionResul
   return { success: 'If an account exists for that email, a password reset link is on its way.' };
 }
 
+export async function resendConfirmationAction(_previousState: AuthActionResult, formData: FormData): Promise<AuthActionResult> {
+  const missing = configurationError();
+  if (missing) return missing;
+  const email = getText(formData, 'email').toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { error: 'Enter a valid email address.' };
+
+  try {
+    const supabase = await createSupabaseServerClient();
+    const { error } = await supabase.auth.resend({
+      type: 'signup',
+      email,
+      options: { emailRedirectTo: `${getSiteUrl()}/auth/callback?next=/challenges` },
+    });
+    if (error) return { error: authError(error, 'We could not send the confirmation email. Please try again.') };
+  } catch (cause) {
+    return { error: authError(cause, SERVICE_UNAVAILABLE_MESSAGE) };
+  }
+  return { success: 'If this email still needs confirming, a new link is on its way. If it is already confirmed, no email is sent and you can sign in.' };
+}
+
 export async function updatePasswordAction(_previousState: AuthActionResult, formData: FormData): Promise<AuthActionResult> {
   const missing = configurationError();
   if (missing) return missing;
