@@ -14,6 +14,7 @@ import {
 import { LocalRunReport } from '@/lib/runner/local-runner';
 
 interface ConsolePanelProps {
+  engine: 'js' | 'go';
   report: LocalRunReport | null;
   isRunning: boolean;
   isOpen: boolean;
@@ -23,6 +24,7 @@ interface ConsolePanelProps {
 }
 
 export function ConsolePanel({
+  engine,
   report,
   isRunning,
   isOpen,
@@ -142,7 +144,10 @@ export function ConsolePanel({
           </div>
 
           {isRunning ? (
-            <p role="status" className="text-secondary">Running tests…</p>
+            <p role="status" className="text-secondary">
+              Running tests…
+              {engine === 'go' && ' The first Go run downloads the Go compiler (about 20 MB), so it can take a minute. Later runs are fast.'}
+            </p>
           ) : !report ? (
             <p className="text-secondary font-mono text-xs py-2">
               Click Run to check your code locally and view test outputs or debug logs without calling the AI judge.
@@ -260,7 +265,7 @@ export function ConsolePanel({
 
               {report.logs.length === 0 && report.diagnostics.length === 0 ? (
                 <p className="text-secondary py-2">
-                  No console.log output or warnings. Add console.log(...) in your code or run a quick expression below.
+                  No printed output or warnings. Add {engine === 'go' ? 'fmt.Println(...)' : 'console.log(...)'} in your code or run a quick expression below.
                 </p>
               ) : (
                 <div className="p-2 rounded-lg bg-canvas border border-border-subtle space-y-1">
@@ -298,7 +303,7 @@ export function ConsolePanel({
                   value={scratchExpr}
                   onChange={(e) => setScratchExpr(e.target.value)}
                   aria-label="Quick debug expression"
-                  placeholder="Debug expression, e.g. console.log('test'); isTokenExpired(0, 100)"
+                  placeholder={engine === 'go' ? 'Debug expression, e.g. IsTokenExpired(0, 100)' : "Debug expression, e.g. console.log('test'); isTokenExpired(0, 100)"}
                   className="flex-1 rounded-lg bg-canvas border border-control px-2 py-2 text-xs font-mono text-foreground placeholder:text-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
                 />
                 <button
