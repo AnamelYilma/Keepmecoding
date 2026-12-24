@@ -16,6 +16,8 @@ interface ConfirmDialogProps {
   confirmKeyword?: string;
   onCancel: () => void;
   onConfirm: () => void | Promise<void>;
+  /** A second way to say yes, shown before the main button. */
+  alternative?: { label: string; onConfirm: () => void | Promise<void> };
 }
 
 function ConfirmDialogInner({
@@ -29,6 +31,7 @@ function ConfirmDialogInner({
   confirmKeyword,
   onCancel,
   onConfirm,
+  alternative,
 }: Omit<ConfirmDialogProps, 'isOpen'>) {
   const [typed, setTyped] = useState('');
 
@@ -114,7 +117,7 @@ function ConfirmDialogInner({
           </p>
         )}
 
-        <div className="flex items-center justify-end gap-2 pt-2 border-t border-border-subtle">
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-border-subtle">
           <button
             type="button"
             onClick={() => !loading && onCancel()}
@@ -123,6 +126,16 @@ function ConfirmDialogInner({
           >
             {cancelLabel}
           </button>
+          {alternative && (
+            <button
+              type="button"
+              onClick={() => void alternative.onConfirm()}
+              disabled={loading || !keywordSatisfied}
+              className="rounded-lg border border-status-fail bg-surface-elevated px-4 py-2 text-xs font-semibold text-status-fail hover:bg-surface-hover disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+            >
+              {alternative.label}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void onConfirm()}
