@@ -346,7 +346,20 @@ export function generateChallengeAuthorPrompt(input: ChallengeAuthorPromptInput)
   const domain = normalizeChallengeType(input.domain ?? '', 'Backend API & Middleware');
   const type = normalizeChallengeType(input.challengeType ?? '');
   const langLower = input.language.toLowerCase();
-  const fileExt = langLower === 'python' ? 'py' : langLower === 'go' ? 'go' : langLower === 'rust' ? 'rs' : 'ts';
+  const fileExt =
+    langLower === 'python'
+      ? 'py'
+      : langLower === 'go'
+        ? 'go'
+        : langLower === 'rust'
+          ? 'rs'
+          : langLower === 'javascript'
+            ? 'js'
+            : langLower === 'php'
+              ? 'php'
+              : langLower === 'sql'
+                ? 'sql'
+                : 'ts';
 
   const domainGuidance: Record<string, string> = {
     'Backend API & Middleware': 'REST endpoints, request validation, HTTP status codes, error middleware, route handlers, and serialization.',
