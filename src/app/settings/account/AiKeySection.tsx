@@ -1,27 +1,33 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
-import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { AlertCircle, ArrowLeft, CheckCircle2, Loader2 } from 'lucide-react';
 import { FREE_DAILY_CHECKS, USER_AI_KEY_HEADER, isAiKeyFormat } from '@/lib/ai-key';
 import { isAiKeyRemembered, loadAiKey, removeAiKey, saveAiKey } from '@/lib/storage/ai-key';
 import { humanizeClientError, readJsonSafely, responseErrorMessage } from '@/lib/errors';
+import { withQueryParam } from '@/lib/utils';
 
 const SOURCE_URL = 'https://github.com/AnamelYilma/Keepmecoding/blob/master/src/app/api/judge/route.ts';
 const linkClass = 'text-foreground underline underline-offset-4 hover:decoration-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary';
 
 export function AiKeySection({
   userId,
+  returnTo = null,
   inputClass,
   labelClass,
   primaryButton,
   secondaryButton,
 }: {
   userId: string;
+  returnTo?: string | null;
   inputClass: string;
   labelClass: string;
   primaryButton: string;
   secondaryButton: string;
 }) {
+  const router = useRouter();
   // Only the last characters are kept for display; the full key is never shown again.
   const [savedEnding, setSavedEnding] = useState('');
   const [remember, setRemember] = useState(false);
@@ -54,7 +60,13 @@ export function AiKeySection({
       if (!saveAiKey(userId, key, remember)) throw new Error('This browser blocked saving the key. Allow site storage and try again.');
       setSavedEnding(key.slice(-4));
       setValue('');
-      setMessage('Your key works. Your next check will use it.');
+      if (returnTo) {
+        const destination = withQueryParam(returnTo, 'keySaved', '1');
+        setMessage('Your key works. Taking you back to create your challenge.');
+        router.push(destination);
+      } else {
+        setMessage('Your key works. Your next check will use it.');
+      }
     } catch (cause) {
       setError(humanizeClientError(cause, 'Could not test this key. Please try again.'));
     } finally {
@@ -72,6 +84,23 @@ export function AiKeySection({
 
   return (
     <section id="ai-key" className="space-y-4 rounded-lg border border-border-subtle bg-surface p-5" aria-labelledby="ai-key-heading">
+      {returnTo && (
+        <div className="space-y-2 border-l-4 border-brand-primary bg-canvas p-4">
+          <p className="text-sm font-semibold text-foreground">
+            One quick step to build challenges with AI
+          </p>
+          <p className="text-sm leading-relaxed text-secondary">
+            Paste your Google AI Studio Gemini key below and click Test and save key. Once it works, we will take you right back to finish your challenge.
+          </p>
+          <Link
+            href={returnTo}
+            className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-foreground underline underline-offset-4 hover:decoration-2"
+          >
+            <ArrowLeft size={16} aria-hidden="true" />
+            <span>{returnTo.startsWith('/challenges/create') ? 'Back to Create Challenge' : 'Go back'}</span>
+          </Link>
+        </div>
+      )}
       <h2 id="ai-key-heading" className="text-lg font-semibold">Your own Gemini key</h2>
       <p className="text-base leading-relaxed text-secondary">
         You get {FREE_DAILY_CHECKS} free AI checks a day. Add your own key and that daily limit no longer applies. Google&apos;s limits for
@@ -142,8 +171,8 @@ export function AiKeySection({
         <ul className="mt-2 list-disc space-y-1 pl-5 text-sm leading-relaxed text-secondary">
           <li>It is kept only in this browser, not in our database. It is removed when you close this tab, unless you choose to remember it.</li>
           <li>A remembered key is stored as plain text on this device. Do not remember a key on a shared computer.</li>
-          <li>It passes through our server to Google when you test it or check your code. The server does not save or log it.</li>
-          <li>It is used only for your own checks, never for ours or for other users.</li>
+          <li>It passes through our server to Google when you test it, check your code, or build a challenge with AI. The server does not save or log it.</li>
+          <li>It is used only for your own checks and challenges, never for ours or for other users.</li>
           <li>Signing out removes it from this browser.</li>
           <li>
             The code is open.{' '}
