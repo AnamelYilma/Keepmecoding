@@ -14,6 +14,8 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     // Generated TypeScript lib definitions copied by scripts/copy-ts-lib.mjs
     "public/ts-lib/**",
+    // Go toolchain files built by scripts/build-go-runner.mjs
+    "public/runner/go*/**",
   ]),
 ]);
 
