@@ -24,7 +24,7 @@ import { CHALLENGE_TYPES, generateMasterPrompt } from '../lib/prompts/master-pro
 import { parseJudgeResponse, parseLineFeedback, parseSolutions } from '../lib/judge/judge-parser';
 import { buildJudgeSystemPrompt, buildJudgeUserPrompt } from '../lib/judge/judge-prompt';
 import { evaluateSubmissionLocally } from '../lib/judge/local-evaluator';
-import { buildReturnableSnippet, runChallengeLocally } from '../lib/runner/local-runner';
+import { buildReturnableSnippet, getRunEngine, runChallengeLocally } from '../lib/runner/local-runner';
 import { Challenge } from '../lib/types/challenge';
 
 const projectRoot = path.resolve(__dirname, '../..');
@@ -270,6 +270,16 @@ export const f = (x: number) => x <= 0;`;
   );
   assert.equal(pythonStatic.mode, 'static-check');
   assert.equal(pythonStatic.failedCount, 0);
+
+  // Run is offered only where code really executes
+  const fileAt = (path: string, isEditable = true) => ({ path, content: '', startContent: '', isEditable });
+  assert.equal(getRunEngine('TypeScript', [fileAt('solution.ts')]), 'js');
+  assert.equal(getRunEngine('code', [fileAt('solution.js')]), 'js');
+  assert.equal(getRunEngine('Go', [fileAt('main.go'), fileAt('client.ts', false)]), 'go');
+  for (const [language, path] of [['Rust', 'main.rs'], ['PHP', 'index.php'], ['Python', 'main.py']]) {
+    assert.equal(getRunEngine(language, [fileAt(path)]), null, `${language} has no Run button`);
+  }
+  assert.equal(getRunEngine('Python', [fileAt('main.py'), fileAt('client.ts', false)]), null, 'Read-only TS file does not enable Run');
 
   // 6. Anti-AI-Slop & Security Check across all updated/new UI files
   const uiFiles = [
