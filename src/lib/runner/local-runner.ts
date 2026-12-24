@@ -4,6 +4,7 @@
 
 import { Challenge, ChallengeFile, ChallengeTest } from '../types/challenge';
 import { detectEditorLanguageKey } from '../editor/languages';
+import { runGoChallenge } from './go-runner';
 
 export interface ConsoleLogEntry {
   level: 'log' | 'info' | 'warn' | 'error';
@@ -41,15 +42,14 @@ export interface LocalRunReport {
   scratchResult?: { expression: string; output?: string; error?: string };
 }
 
-function isJsOrTs(language: string, files: ChallengeFile[]): boolean {
-  const lower = language.toLowerCase();
-  if (lower.includes('typescript') || lower.includes('javascript') || lower === 'ts' || lower === 'js') {
-    return true;
-  }
-  return files.some((f) => {
-    const key = detectEditorLanguageKey(f.path);
-    return key === 'ts' || key === 'js';
-  });
+/** Which engine can really execute this challenge in the browser. The UI hides Run when there is none. */
+export function getRunEngine(language: string, files: ChallengeFile[]): 'js' | 'go' | null {
+  const lower = language.trim().toLowerCase();
+  if (lower.includes('typescript') || lower.includes('javascript') || lower === 'ts' || lower === 'js') return 'js';
+  if (lower === 'go' || lower === 'golang') return 'go';
+  const keys = files.filter((f) => f.isEditable && !f.isAnswerFile).map((f) => detectEditorLanguageKey(f.path));
+  if (keys.some((key) => key === 'ts' || key === 'js')) return 'js';
+  return keys.includes('go') ? 'go' : null;
 }
 
 function checkDelimiters(files: ChallengeFile[]): LocalRunDiagnostic[] {
@@ -557,9 +557,11 @@ export async function runChallengeLocally(
   scratchExpression?: string
 ): Promise<LocalRunReport> {
   const language = challenge.metadata.editableLanguage || 'code';
-  if (!isJsOrTs(language, files) || typeof window === 'undefined' || typeof document === 'undefined') {
+  const engine = getRunEngine(language, files);
+  if (!engine || typeof window === 'undefined' || typeof document === 'undefined') {
     return runStaticContractCheck(challenge, files);
   }
+  if (engine === 'go') return runGoChallenge(challenge, files, scratchExpression);
 
   const started = performance.now();
   const codeFiles = files.filter((f) => !f.isAnswerFile && !/\.(md|markdown|txt|json|css|sql)$/i.test(f.path));
