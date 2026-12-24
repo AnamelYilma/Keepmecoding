@@ -24,16 +24,25 @@ const SECTIONS = [
     ],
   },
   {
+    title: 'Site statistics',
+    paragraphs: [
+      'Keep Me Coding counts visits to see how the site is used. When you are signed in, it stores your account and the time of each visit. When you are not signed in, it stores a scrambled code made from your network address and browser name. The code changes every day, and the address itself is not stored. There are no advertising or tracking cookies.',
+      'When you are signed in, it also stores which challenges you open, pass, fail or give up on, and when. These records are kept while your account exists, even if you clear your practice history. Deleting your account removes them.',
+      'The site admin can see your name, email, visit times and this practice activity, and can edit, hide or delete public challenges. For a private challenge, the admin sees who created it, when, and its language, but not its title, task or solution.',
+    ],
+  },
+  {
     title: 'Code and evaluation',
     paragraphs: [
       'Your code is sent to the Keep Me Coding server-side judge when you submit it for evaluation. The judge sends your code, any explanation you write, and the challenge text to Google Gemini, an external AI service, to grade it. Do not put passwords, keys, or personal information in your code. Challenge authors cannot access your workspace code through challenge activity records.',
+      'When you use Build here with AI, your choices and the idea you write are sent through the Keep Me Coding server to Google Gemini to create the challenge. Do not put passwords, keys, or personal information in your idea.',
       "The site may use Google's free Gemini plan. On that plan, Google may use what is sent to improve its products, and people may review it.",
     ],
   },
   {
     title: 'Your own Gemini key',
     paragraphs: [
-      'You can add your own Gemini key in Account settings. It is kept only in your browser, not in the Keep Me Coding database. It is removed when you close the tab, unless you choose to remember it on your device, where it is stored as plain text. It passes through the Keep Me Coding server to Google when you test it or check your code. The server does not save or log it, and uses it only for your own checks.',
+      'You can add your own Gemini key in Account settings. It is kept only in your browser, not in the Keep Me Coding database. It is removed when you close the tab, unless you choose to remember it on your device, where it is stored as plain text. It passes through the Keep Me Coding server to Google when you test it, check your code, or build a challenge with AI. The server does not save or log it, and uses it only for your own checks and challenges.',
       'Signing out removes the key from that browser. You can also remove it in Account settings, or delete it in Google AI Studio at any time.',
     ],
   },
@@ -57,7 +66,7 @@ export default function PrivacyPage() {
             <span>Keep Me Coding home</span>
           </Link>
           <h1 className="mt-4">Privacy policy</h1>
-          <p className="mt-2 text-sm text-secondary">Updated December 23, 2026</p>
+          <p className="mt-2 text-sm text-secondary">Updated December 24, 2026</p>
         </header>
         {SECTIONS.map((section) => (
           <section key={section.title} className="mt-8 space-y-3">
