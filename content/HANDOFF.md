@@ -39,7 +39,7 @@ Status updated 2026-12-24. New backend content and legacy TS/Go upgrades are in 
 
 ## Known limits
 
-- **Go is proved offline only.** The site never runs Go: it does a static check plus an AI judge.
+- **The site runs Go in the browser.** The Run button uses the real Go compiler built as WebAssembly (`scripts/build-go-runner.mjs`, standard library only). Rust, PHP and Python have no Run button, only the AI judge.
 - **No race detector:** `go run -race` needs gcc, which is not installed. Concurrency lessons were designed so that deterministic tests catch every planted bug. Data-race-only bugs were removed.
 - **Merged editable files:** 8 old built-ins had 2 editable files. They now have 1, because the gate requires exactly one:
   - ts and go `l6-rbac-route-guard`
