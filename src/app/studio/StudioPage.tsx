@@ -359,6 +359,19 @@ export default function Home() {
     };
   }, [challengeIdParam, builtinParam, trackParam, inviteParam, router]);
 
+  // Site statistics: count this challenge as opened. A failure changes nothing for the user.
+  useEffect(() => {
+    if (!activeChallenge) return;
+    const target = activeChallengeId?.startsWith('builtin:')
+      ? { builtinId: activeChallengeId.slice('builtin:'.length) }
+      : activeChallengeId ? { challengeId: activeChallengeId } : {};
+    void fetch('/api/practice/open', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...target, language: activeChallenge.metadata.editableLanguage?.slice(0, 60) }),
+    }).catch(() => {});
+  }, [activeChallenge, activeChallengeId]);
+
   // Resolve local draft & plan keys; skip draft prompt when fresh=1 (solving from scratch via spaced repetition)
   useEffect(() => {
     if (!activeChallenge) return;
@@ -451,6 +464,7 @@ export default function Home() {
           ...(activeChallengeId && !activeChallengeId.startsWith('builtin:')
             ? { challengeId: activeChallengeId }
             : {}),
+          ...(activeChallengeId?.startsWith('builtin:') ? { builtinId: activeChallengeId.slice('builtin:'.length) } : {}),
           userFiles,
           mode,
           ...(userExplanation ? { userExplanation } : {}),
