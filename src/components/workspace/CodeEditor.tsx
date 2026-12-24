@@ -9,6 +9,8 @@ import { color, oneDarkHighlightStyle, oneDarkTheme } from '@codemirror/theme-on
 import { Lock, FileCode, FileText, WrapText } from 'lucide-react';
 import { ChallengeFile, LineFeedbackItem } from '@/lib/types/challenge';
 import { getFileExtension, getLanguageExtension, isScriptLanguage, languageForPath } from '@/lib/editor/languages';
+import { goGuidance } from '@/lib/editor/go';
+import { startGo } from '@/lib/editor/go-worker';
 import { createLanguageIntelligence } from '@/lib/editor/languageIntelligence';
 import { guideBase } from '@/lib/editor/tooltip';
 import { EditorErrorBoundary } from '@/components/workspace/EditorErrorBoundary';
@@ -86,6 +88,23 @@ const SETUP_BASE: BasicSetupOptions = {
 const SETUP_EDITABLE: BasicSetupOptions = { ...SETUP_BASE, autocompletion: true };
 // Read-only files keep highlighting and hover but get no completion.
 const SETUP_READONLY: BasicSetupOptions = { ...SETUP_BASE, autocompletion: false };
+
+const NO_EXTENSIONS: Extension = [];
+
+/** The other files that Run builds together with this one. Answer files stay out, so hints never reveal the solution. */
+function createGoFiles() {
+  let sources: Record<string, string> = {};
+  return {
+    get: () => sources,
+    set(files: ChallengeFile[], path: string) {
+      sources = Object.fromEntries(
+        files
+          .filter((f) => f.path !== path && f.path.endsWith('.go') && !f.path.endsWith('_test.go') && !f.isAnswerFile)
+          .map((f) => [f.path, f.content])
+      );
+    },
+  };
+}
 
 export interface EditorLineJump {
   line: number;
@@ -175,6 +194,30 @@ export function CodeEditor({
     });
   }, [tsGuide, companionFiles, file.path]);
 
+  // The Go helper downloads in the background once a Go file is open. Typing works with a simpler list until then.
+  const isGo = lang === 'go';
+  const [goState, setGoState] = useState<'loading' | 'ready' | 'failed'>('loading');
+  useEffect(() => {
+    if (!isGo) return;
+    let active = true;
+    startGo().then(
+      () => active && setGoState('ready'),
+      (err) => {
+        console.warn('Go guidance unavailable', err);
+        if (active) setGoState('failed');
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, [isGo]);
+
+  // Kept outside React state: files change on every key press, and new extensions would close the suggestion list.
+  const [goFiles] = useState(createGoFiles);
+  useEffect(() => {
+    if (isGo) goFiles.set(companionFiles, file.path);
+  }, [isGo, goFiles, companionFiles, file.path]);
+
   // Jump and scroll to line when targetJump or targetLine changes for the active file
   useEffect(() => {
     const requestedLine = targetJump?.line ?? targetLine;
@@ -200,10 +243,15 @@ export function CodeEditor({
 
   const languageExtension = useMemo(() => getLanguageExtension(file.path), [file.path]);
 
-  const intelligenceExtensions = useMemo(
-    () => createLanguageIntelligence(file.path, companionFiles),
-    [file.path, companionFiles]
+  const goExtension = useMemo(
+    () => (isGo ? goGuidance(file.path, file.isEditable, goState === 'ready', goFiles.get) : null),
+    [isGo, goFiles, file.path, file.isEditable, goState]
   );
+  const otherExtensions = useMemo(
+    () => (isGo ? null : createLanguageIntelligence(file.path, companionFiles)),
+    [isGo, file.path, companionFiles]
+  );
+  const intelligenceExtensions = goExtension ?? otherExtensions ?? NO_EXTENSIONS;
 
   const activeFileFeedback = useMemo(() => {
     return lineFeedback.filter((item) => {
@@ -250,7 +298,7 @@ export function CodeEditor({
       guideBase(),
       ...(languageExtension ? [languageExtension] : []),
       ...indent,
-      ...intelligenceExtensions,
+      intelligenceExtensions,
       ...highlightExtension,
       ts,
     ];
@@ -299,13 +347,13 @@ export function CodeEditor({
             </div>
           )}
 
-          {isScript && tsGuideFailed && (
+          {((isScript && tsGuideFailed) || (isGo && goState === 'failed')) && (
             <span
-              title="Live TypeScript checks could not load. You can still edit, run tests, and submit your code."
+              title={`Live ${isGo ? 'Go' : 'TypeScript'} checks could not load. You can still edit, run tests, and submit your code.`}
               aria-live="polite"
               className="hidden sm:inline-flex items-center text-xs text-status-warn font-mono"
             >
-              TS checks off
+              {isGo ? 'Go' : 'TS'} checks off
             </span>
           )}
 
