@@ -5,7 +5,6 @@ import { detectEditorLanguageKey, type EditorLanguageKey } from './languages';
 import type { StdlibEntry } from './completions/types';
 import { JS_TS_STDLIB } from './completions/javascript';
 import { PYTHON_STDLIB } from './completions/python';
-import { GO_STDLIB } from './completions/golang';
 import { RUST_STDLIB } from './completions/rust';
 import { PHP_STDLIB } from './completions/php';
 import { extractCrossFileSymbols } from './crossFileSymbols';
@@ -19,8 +18,6 @@ export function getStdlibForLanguage(langKey: EditorLanguageKey | null): StdlibE
       return JS_TS_STDLIB;
     case 'python':
       return PYTHON_STDLIB;
-    case 'go':
-      return GO_STDLIB;
     case 'rust':
       return RUST_STDLIB;
     case 'php':
