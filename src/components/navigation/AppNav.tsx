@@ -19,6 +19,7 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
   const router = useRouter();
   const [clientUser, setClientUser] = useState<AppNavProps['user']>(undefined);
   const [signedOutUserId, setSignedOutUserId] = useState<string | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
   const moreRef = useRef<HTMLDetailsElement>(null);
   const closeMore = () => {
     if (moreRef.current) moreRef.current.open = false;
@@ -64,6 +65,20 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
     };
   }, [initialUser]);
 
+  // Only decides whether to show the link. The server checks the role on every admin page and request.
+  useEffect(() => {
+    let active = true;
+    createSupabaseBrowserClient()?.auth
+      .getSession()
+      .then(({ data: { session } }) => {
+        if (active) setIsAdmin(session?.user.app_metadata?.role === 'admin');
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   async function handleSignOut() {
     clearUserLocalData();
     try {
@@ -85,6 +100,8 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
   const isHistoryActive = pathname === '/history';
   const isAgentsActive = pathname === '/mcp' || pathname === '/settings/agents';
   const isAccountActive = pathname === '/settings/account';
+  const isAdminActive = pathname === '/admin' || pathname.startsWith('/admin/');
+  const showAdmin = isAdmin && Boolean(currentUser);
 
   const mobileLinks = [
     ['/challenges', 'Library', isHomeActive],
@@ -100,6 +117,7 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
     ['/challenges?tab=mine', 'Mine', isMineActive],
     ['/history', 'History', isHistoryActive],
     ['/mcp', 'MCP', isAgentsActive],
+    ...(showAdmin ? [['/admin', 'Admin', isAdminActive] as const] : []),
   ] as const;
 
   return (
@@ -178,11 +196,14 @@ function AppNavInner({ user: initialUser }: AppNavProps) {
           }}
         >
           <summary className="flex min-h-16 cursor-pointer items-center justify-center px-2">
-            {isAgentsActive ? 'MCP' : isAccountActive ? 'Account' : 'More'}
+            {isAdminActive ? 'Admin' : isAgentsActive ? 'MCP' : isAccountActive ? 'Account' : 'More'}
           </summary>
           <div className="absolute bottom-full right-0 z-10 w-40 border border-[#85858f] bg-[#161619] p-1">
             <Link className="flex items-center px-3 hover:bg-[#1c1c20]" onClick={closeMore} href="/mcp" aria-current={isAgentsActive ? 'page' : undefined}>MCP</Link>
             <Link className="flex items-center px-3 hover:bg-[#1c1c20]" onClick={closeMore} href="/settings/account" aria-current={isAccountActive ? 'page' : undefined}>Account</Link>
+            {showAdmin && (
+              <Link className="flex items-center px-3 hover:bg-[#1c1c20]" onClick={closeMore} href="/admin" aria-current={isAdminActive ? 'page' : undefined}>Admin</Link>
+            )}
           </div>
         </details>
       </nav>
