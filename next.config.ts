@@ -26,6 +26,11 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       {
+        // The Go tools live in a folder named after their version, so a cached copy never goes stale.
+        source: "/runner/:version(go\\d[^/]*)/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
+      },
+      {
         source: "/(.*)",
         headers: [
           { key: "Content-Security-Policy", value: contentSecurityPolicy },
