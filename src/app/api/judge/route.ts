@@ -12,11 +12,14 @@ import { normalizeSources } from '@/lib/challenges/library';
 import { uuidSchema } from '@/lib/challenges/schemas';
 import { checkRateLimit, clientIpFromRequest } from '@/lib/rate-limit';
 import { apiErrorPayload } from '@/lib/errors';
+import { recordPracticeEvent } from '@/lib/tracking';
+import { SAMPLE_CHALLENGES } from '@/lib/sample-challenges';
 import { FREE_DAILY_CHECKS, USER_AI_KEY_HEADER, isAiKeyFormat, isRejectedKey } from '@/lib/ai-key';
 
 interface JudgeRequestBody {
   challenge: Challenge;
   challengeId?: string;
+  builtinId?: string;
   userFiles: ChallengeFile[];
   mode?: JudgeMode;
   userExplanation?: string;
@@ -227,6 +230,22 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const checkedChallenge = challenge;
+    const builtin = challengeId ? undefined : SAMPLE_CHALLENGES.find((sample) => sample.id === body.builtinId);
+    const finish = async (result: JudgeResult) => {
+      if (userId && mode !== 'compare_explanation') {
+        const language = checkedChallenge.metadata?.editableLanguage;
+        await recordPracticeEvent({
+          userId,
+          challengeId,
+          builtinId: builtin?.id,
+          language: builtin?.language ?? (typeof language === 'string' ? language : ''),
+          event: mode === 'giveup' ? 'giveup' : result.verdict === 'PASS' ? 'pass' : 'fail',
+        });
+      }
+      return completeLibraryAttempt(result, libraryAttempt, checkedChallenge, mode);
+    };
+
     // A user's own key is used for this request only. Never store it, log it, or fall back from it to the site's key.
     const userKey = req.headers.get(USER_AI_KEY_HEADER)?.trim();
     if (userKey && !isAiKeyFormat(userKey)) {
@@ -254,7 +273,7 @@ export async function POST(req: NextRequest) {
         'local-evaluator (mock: configure AI_API_KEY in .env.local for live Gemini)',
         { mode, userExplanation }
       );
-      return await completeLibraryAttempt(mockResult, libraryAttempt, challenge, mode);
+      return await finish(mockResult);
     }
 
     // Google's -latest aliases follow model retirements, so the fallback list does not go stale; override via AI_MODEL to pin a version.
@@ -317,7 +336,7 @@ export async function POST(req: NextRequest) {
               parsedJudgeResult.gaveUp = true;
               parsedJudgeResult.verdict = 'FAIL';
             }
-            return await completeLibraryAttempt(parsedJudgeResult, libraryAttempt, challenge, mode);
+            return await finish(parsedJudgeResult);
           }
         } else {
           console.warn(`Model ${model} returned status ${res.status}.`);
@@ -365,7 +384,7 @@ export async function POST(req: NextRequest) {
       'deterministic-engine (fallback: live AI service temporarily unavailable)',
       { mode, userExplanation }
     );
-    return await completeLibraryAttempt(fallbackResult, libraryAttempt, challenge, mode);
+    return await finish(fallbackResult);
   } catch (err) {
     console.error('Unexpected error in Judge route.', err);
     const { body, status } = apiErrorPayload(err, 'Judge evaluation failed due to an unexpected internal error.');
