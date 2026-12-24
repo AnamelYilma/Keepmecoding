@@ -13,6 +13,7 @@ import {
 import { getHistory } from '@/lib/storage/history';
 import { copyText } from '@/lib/clipboard';
 import { ManualCopyFallback } from '@/components/common/ManualCopyFallback';
+import { PromptCopiedDialog } from '@/components/common/PromptCopiedDialog';
 
 interface MasterPromptCardProps {
   selectedTrack?: number;
@@ -20,6 +21,7 @@ interface MasterPromptCardProps {
   selectedType?: string;
   selectedLanguage?: string;
   onOptionsChange?: (options: { track: number; level: number; type: string; language: string }) => void;
+  onCopiedContinue?: () => void;
 }
 
 const CATEGORIES = ['All', 'Frontend', 'Backend', 'Security', 'Systems & Architecture'] as const;
@@ -51,6 +53,7 @@ export function MasterPromptCard({
   selectedType,
   selectedLanguage,
   onOptionsChange,
+  onCopiedContinue,
 }: MasterPromptCardProps) {
   const [track, setTrack] = useState<number>(selectedTrack ?? 1);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
@@ -67,6 +70,7 @@ export function MasterPromptCard({
   const effectiveType = isCustomType ? customType.trim() : type;
   const [language, setLanguage] = useState<string>(selectedLanguage ?? 'TypeScript');
   const [copied, setCopied] = useState<boolean>(false);
+  const [copiedDialogOpen, setCopiedDialogOpen] = useState<boolean>(false);
   const [manualCopyText, setManualCopyText] = useState<string | null>(null);
   const [showPreview, setShowPreview] = useState<boolean>(false);
 
@@ -98,11 +102,13 @@ export function MasterPromptCard({
 
     if (!(await copyText(promptText))) {
       setCopied(false);
+      setCopiedDialogOpen(false);
       setManualCopyText(promptText);
       return;
     }
     setManualCopyText(null);
     setCopied(true);
+    setCopiedDialogOpen(true);
   };
 
   return (
@@ -306,6 +312,14 @@ export function MasterPromptCard({
           })}
         </div>
       )}
+
+      <PromptCopiedDialog
+        isOpen={copiedDialogOpen}
+        onClose={() => setCopiedDialogOpen(false)}
+        onContinue={onCopiedContinue}
+        continueLabel="Next: paste the reply"
+        mode="idea"
+      />
     </div>
   );
 }
