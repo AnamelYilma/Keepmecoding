@@ -9,115 +9,56 @@ editableLanguage: go
 editableFiles: store.go
 
 ---TASK---
-ACTION:
-FIX BUG
+GOAL:
+- Fix Pay in store.go.
+- A repeated payment must not charge twice, and a reused key must be checked.
 
-REAL-LIFE STORY:
-- A school portal lets parents pay semester fees online. On slow home Wi-Fi, a parent taps "Pay" twice or the browser retries.
-- Right now, a retry while the first charge is still running slips past, a reused key with a different child returns the old receipt, and old keys never expire.
-- idempotency key = a unique id the browser sends with a payment request so the server can spot a repeat.
-- fingerprint = a short fixed text built from the request fields to check if two requests have the exact same body.
-- in-flight = a payment request that has started charging the card and has not finished yet.
-- mutex = a lock (sync.Mutex) that lets only one request read or change the map at a time.
-- deadlock = a freeze where a request waits forever for a lock it already holds.
-- TTL = time to live, the length of time a finished key is kept before it expires.
+THE PROBLEM:
+- A parent pays school fees on slow Wi-Fi and taps twice.
+- Reusing a key for a second child shows the first child's receipt.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Fix `IdempotencyStore.Pay` in `store.go`.
-- The question `Pay` answers: should we run the card charge now, replay a saved receipt, or reject this key?
+EXAMPLE:
+- Input: pay with key "k1" for stu-1. Then use "k1" for stu-2.
+- Now: status 200 with the old receipt.
+- Expected: status 422 and ErrBodyMismatch.
+- Why: this is a different payment.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: an in-flight key returns an empty receipt with status 200 instead of 409.
-- Current: reusing a key with a different student or amount replays the first receipt instead of returning 422.
-- Current: expired keys still replay the old receipt instead of running a new charge.
-- Expected: a fresh key runs the charge once and saves the receipt. Same key and same body before TTL replays it. Same key while in flight returns 409 (`ErrInFlight`). Same key and different body returns 422 (`ErrBodyMismatch`). Expired keys are cleared and charged fresh.
+RULES:
+- The same key and body after success gives 200, Replayed true and the saved receipt, without charging.
+- The same key and body while the charge runs gives 409 and ErrInFlight, without waiting.
+- A saved receipt lasts the ttl. At exactly ttl it has expired, and the call charges again.
+- A failed charge gives 502 and its error, and forgets the key.
+- An empty key gives 400 and ErrMissingKey.
 
-LEARN FIRST:
-- Lock around the map, unlock before slow work = hold `sync.Mutex` only while reading or writing the map, never while calling an external payment gateway.
-- If you hold the lock during the charge, a second request with the same key blocks or deadlocks instead of getting a fast 409.
+NEW IDEA:
+- Old way: find a key in a map and treat every hit the same.
+- Its problem: a stored item can be in different stages.
+- The idea: store a state with it and decide by that state.
+- How it works: a switch handles each state on its own.
     package main
 
-    import (
-        "fmt"
-        "sync"
-    )
-
-    type Gate struct {
-        mu   sync.Mutex
-        busy map[string]bool
-    }
-
-    func (g *Gate) Run(key string, work func() string) string {
-        g.mu.Lock()
-        if g.busy[key] {
-            g.mu.Unlock()
-            return "busy"
-        }
-        g.busy[key] = true
-        g.mu.Unlock()
-
-        out := work()
-
-        g.mu.Lock()
-        delete(g.busy, key)
-        g.mu.Unlock()
-        return out
-    }
+    import "fmt"
 
     func main() {
-        var g *Gate
-        var inner string
-        g = &Gate{busy: map[string]bool{}}
-        res := g.Run("k1", func() string {
-            inner = g.Run("k1", func() string { return "never" })
-            return "done"
-        })
-        fmt.Println(res, inner)
+        parcels := map[string]string{"box1": "packing", "box2": "shipped"}
+        switch parcels["box1"] {
+        case "packing":
+            fmt.Println("wait") // prints: wait
+        case "shipped":
+            fmt.Println("track it")
+        }
     }
-    // prints: done busy
 
-BUSINESS LOGIC:
-- Missing or empty key returns status 400 and `ErrMissingKey`. A payment without an idempotency key cannot be safely retried.
-- Before calling `charge`, save an in-flight entry in the map under the mutex, then unlock. This blocks a second call with the same key from charging the card again.
-- If an entry exists and is in flight, return status 409 and `ErrInFlight`. Telling the client to wait stops double charges without blocking the server. (409 means "still running, try again soon"; 422 means "wrong data for this key".)
-- If an entry is done and the current time is at or after `expiresAt`, delete it and treat the request as new. Old keys must expire so the map does not grow forever.
-- If an active done entry has a different body fingerprint, return status 422 and `ErrBodyMismatch`. A key belongs to one exact payment, never two different students or amounts.
-- If an active done entry has the same fingerprint, return status 200 with `Replayed: true` and the saved receipt. The parent sees their receipt without paying twice.
-- If `charge` returns an error, delete the in-flight entry so the parent can retry the same key after fixing the card or network.
-
-TARGET BOUNDARY:
-- Edit: `store.go`, method `(*IdempotencyStore).Pay`.
-- Reference: `types.go` has `FeeRequest`, `Receipt`, `PayResponse`, and the shared error values (`ErrMissingKey`, `ErrInFlight`, `ErrBodyMismatch`). Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- Never hold `s.mu` while calling `s.charge`. Holding the lock during a slow call or a call that enters `Pay` again deadlocks the store.
-- A single key never charges the card twice unless the key expired or the first charge failed.
-- A failed charge never leaves a stuck `stateInFlight` entry behind.
-- Reusing a key with a different body never returns another student's receipt.
-
-HOW TO APPROACH THIS:
-1. Read `Pay` from top to bottom while `s.mu` is locked on the first check.
-2. Ask in order: is the key still in flight, is a finished entry expired, or does the body differ?
-3. Make sure you unlock `s.mu` on every early return path.
-4. Keep the `charge` call outside the lock, and clean up the in-flight entry if `charge` fails.
-
-EDGE CASES & CONSTRAINTS:
-- Empty key `""` -> status 400, `ErrMissingKey`.
-- Same key, same body, within TTL -> status 200, `Replayed: true`, `charge` called once.
-- Same key while first call is still inside `charge` -> status 409, `ErrInFlight`.
-- Same key, different `AmountCents` or `StudentID` -> status 422, `ErrBodyMismatch`.
-- Same key at exactly `expiresAt` (`now == expiresAt`) -> expired, runs `charge` again, `Replayed: false`.
-- First `charge` returns an error, second call with same key -> runs `charge` again and succeeds.
-
-FINISH CHECKLIST:
-- `Pay` checks expiry, in-flight state, and fingerprint in the right order (tests 2, 3, 4, 5).
-- `Pay` never holds `s.mu` during `s.charge`, so re-entrant test 3 returns 409 without deadlocking.
-- Failed charges remove the in-flight entry so retries succeed (test 6).
+WORDS:
+- idempotency key = a unique id the client sends so the server can spot a repeat.
+- fingerprint = a short code made from the request body.
+- in flight = started and not finished yet.
+- ttl = how long a saved result is kept.
 
 HINTS:
-- Hint 1: Look at the `if entry, ok := s.entries[key]; ok` block in `Pay`. It currently returns `Replayed: true` for every existing entry without checking anything.
-- Hint 2: Check `stateInFlight` before checking expiry. An in-flight entry has no `expiresAt` yet (its time is zero), so checking expiry first would treat a running charge as expired.
-- Hint 3: Inside the existing-entry branch, first unlock and return 409 if the entry is in flight. Next, if it is expired, delete it and fall through to a fresh charge. Otherwise reject a different fingerprint with 422, or replay the saved receipt.
+- Hint 1: Look at what Pay does when the key is found. Which entry fields does it ignore?
+- Hint 2: An entry can be old, different, still running or done.
+- Hint 3: Check the key, then expiry, then the body, then the state, and only then charge.
 
 ---FILE: types.go (readonly)---
 package main

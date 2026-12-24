@@ -9,95 +9,51 @@ editableLanguage: go
 editableFiles: patch.go
 
 ---TASK---
-ACTION:
-FIX BUG
-
-REAL-LIFE STORY:
-- A to-do app lets people edit one part of a task, like its title, its due date, or the done box.
-- A user removes the due date from "Pay rent". The app sends {"due": null}. The server says OK, but the date is still there, and the app keeps sending "overdue" alerts.
-- PATCH = an update that sends only the fields that changed. Every other field must stay as it is.
-- null in JSON = "this field is now empty". It is not the same as leaving the field out.
-
 GOAL:
-- Fix ApplyPatch so each field is handled in one of three ways: not sent, sent as null, or sent with a value.
+- Fix ApplyPatch in patch.go. Each field must be treated as not sent, sent as null, or sent with a value.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: {"due": null} keeps the old due date. {"title": null} is accepted and does nothing. A body that is only null is accepted too.
-- Expected: a field that was not sent stays the same. "due": null removes the due date. null for title or done gives ErrCannotClear.
-- Expected: a body that is not a JSON object, has an unknown key, or has a wrong value gives ErrBadBody.
+THE PROBLEM:
+- A to-do app lets people edit one part of a task, like its due date.
+- A user removes the due date from "Pay rent". The app sends {"due": null}.
+- Right now the server says OK, but the date stays, and the overdue alerts keep coming.
 
-LEARN FIRST:
-- Pointer field trap = json.Unmarshal puts nil in a *string field for a missing key. It also puts nil there for null. After decoding, you cannot tell them apart.
-- json.RawMessage = the raw bytes of one JSON value, kept for later.
-- Decode a body into map[string]json.RawMessage. The map shows which keys were sent and what each one holds. Then decode each value into the right type.
-    package main
+EXAMPLE:
+- Input: the task "Pay rent" has due "2026-03-01". The body is {"due": null}.
+- Now: due is still "2026-03-01".
+- Expected: due is null. Title and done stay the same.
+- Why: null means the field is now empty. A missing key means "keep it".
 
-    import (
-        "encoding/json"
-        "fmt"
-    )
+RULES:
+- A key that is not in the body keeps its old value.
+- "due": null removes the due date.
+- "title": null and "done": null return ErrCannotClear.
+- An empty title, a due date that is not YYYY-MM-DD, or a value of the wrong type returns ErrBadBody.
+- An unknown key, like "owner", returns ErrBadBody. A task must not move to another person's list.
+- A body that is not a JSON object, including a plain null, returns ErrBadBody.
+- On any error, return an empty Task.
+- Never change the caller's Task, or the date its Due pointer points to.
 
-    type Weather struct {
-        City *string `json:"city"`
-    }
+NEW IDEA:
+- Old way: read a value from the map and check if it is zero.
+- Its problem: zero can be a real value, so a missing key and a zero value look the same.
+- The idea: the comma-ok form gives a second answer. It says if the key was in the map at all.
+- How it works: found is true whenever the key exists, even when its value is zero.
+    prices := map[string]int{"tea": 0}
+    a, found1 := prices["tea"]
+    b, found2 := prices["cake"]
+    fmt.Println(a, found1, b, found2) // prints: 0 true 0 false
 
-    func main() {
-        var a, b Weather
-        json.Unmarshal([]byte(`{"city": null}`), &a)
-        json.Unmarshal([]byte(`{}`), &b)
-        fmt.Println(a.City == nil, b.City == nil)
-
-        var fields map[string]json.RawMessage
-        json.Unmarshal([]byte(`{"city": null, "units": "C"}`), &fields)
-        city, sent := fields["city"]
-        fmt.Println(sent, string(city))
-        _, sent = fields["lang"]
-        fmt.Println(sent)
-
-        var units string
-        err := json.Unmarshal(fields["units"], &units)
-        fmt.Println(units, err)
-    }
-    // prints: true true
-    // prints: true null
-    // prints: false
-    // prints: C <nil>
-
-BUSINESS LOGIC:
-- A key that is not in the body keeps its old value. The app sends only what the user changed.
-- "due": null removes the due date. Then the task has no deadline and gets no overdue alerts.
-- "title": null and "done": null give ErrCannotClear. Every task needs a title on the list, and a task is either done or not.
-- An empty title, a due date that is not YYYY-MM-DD, or a value of the wrong type gives ErrBadBody. The starter already checks these, keep them.
-- An unknown key, like "owner", gives ErrBadBody. A user must not move a task into another person's list.
-- A body that is not a JSON object, including a plain null, gives ErrBadBody. It is a broken request, not an empty change.
-- Never change the caller's Task, and never change the date its Due pointer points to. Another part of the server may still use the old task.
-
-WHERE TO WORK:
-- Edit: patch.go, the function ApplyPatch. You may add small helpers there and remove taskPatch.
-- Reference: task.go has Task, ErrBadBody, ErrCannotClear and the test helper sample. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Run {"due": null} through the starter on paper. What is p.Due after Decode, and how is that different from {}?
-2. Pick a decoding step that keeps "was this key sent?" and "is it null?" as two separate facts.
-3. For each known key, decide what null means, then what a real value means. Decide what an unknown key means.
-4. Return Task{} and the error at the first problem, so a half-applied task never leaves the function.
-
-EDGE CASES TO WATCH:
-- {} -> the task is unchanged, no error.
-- {"due": null} -> due becomes nil, title and done stay. This is the main trap.
-- {"done": true} -> done is true, the old due date stays.
-- {"title": null} or {"done": null} -> ErrCannotClear.
-- null, [1], or not json -> ErrBadBody.
-- {"owner": "ana"}, {"title": ""}, {"done": "yes"}, {"due": "tomorrow"} -> ErrBadBody.
-
-FINISH CHECKLIST:
-- ApplyPatch(t, body) returns the updated Task and nil, or Task{} and ErrBadBody or ErrCannotClear (tests 1 to 5).
-- The caller's Task, including what its Due pointer points to, is unchanged (test 5).
+WORDS:
+- PATCH = an update that sends only the fields that changed.
+- null in JSON = "this field is now empty". It is not the same as leaving the field out.
+- pointer = a value that stores the address of another value. It can be nil.
+- ErrBadBody = the error for a broken request body.
+- ErrCannotClear = the error for a field that must always have a value.
 
 HINTS:
-- Hint 1: Look at the taskPatch struct. Ask which value p.Due has after {"due": null} and which value it has after {}.
-- Hint 2: A pointer can only say "nil" or "not nil", but you need three answers. A map from key to raw JSON keeps all three.
-- Hint 3: Work in this order. First decode the whole body and refuse anything that is not an object. Then handle one key at a time, and ask about null before you decode its value.
+- Hint 1: Look at the taskPatch struct. Ask which value p.Due has after {"due": null}, and which value it has after {}.
+- Hint 2: A pointer can only say nil or not nil, but you need three answers. A map from key to raw JSON keeps all three.
+- Hint 3: Work in this order. First decode the whole body and refuse anything that is not an object. Then handle one key at a time, and check for null before you decode its value.
 
 ---FILE: task.go (readonly)---
 package main

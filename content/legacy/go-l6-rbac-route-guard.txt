@@ -4,100 +4,64 @@ level: 6
 type: Fix Bug
 topic: Authorization
 title: Fix Role Hierarchy and Route Guard in Go
-summary: A clinic portal blocks doctors from viewing notes and lets anyone edit records if they claim ownership. Fix the Go role resolver and route guard.
+summary: A clinic portal must let directors read patient notes, and must stop owners from skipping locked routes. Fix the Go role and route check.
 editableLanguage: go
 editableFiles: route_guard.go
 
 ---TASK---
-ACTION:
-FIX BUG
+GOAL:
+- Fix ResolveUserPermissions in route_guard.go. It must collect inherited permissions too.
+- Fix EvaluateRouteAccess in route_guard.go. The owner rule must follow AllowOwner.
 
-REAL-LIFE STORY:
-- A clinic portal uses roles so receptionists (`viewer`), nurses (`editor`), and clinic directors (`admin`) see only what they should.
-- Right now, clinic directors cannot even read patient notes because inherited permissions are missing.
-- Worse, a nurse who created a note can bypass restrictions even on locked routes where the owner rule is turned off.
-- RBAC = role-based access control. Permissions come from the roles attached to a user.
-- permission = one allowed action, such as `read`, `write`, `delete`, or `publish`.
-- route = one endpoint or action in the portal, such as "view note" or "publish schedule".
-- role hierarchy = higher roles inherit every permission from lower roles (`admin` inherits `editor`, `editor` inherits `viewer`).
-- owner rule = a policy flag (`AllowOwner`) that lets a record's creator access it without the required role permission.
+THE PROBLEM:
+- A clinic portal has three roles: receptionist (viewer), nurse (editor) and director (admin). Higher roles get the rights of the roles below them.
+- Now a director is refused when reading patient notes. Also, an owner can open a locked note even when AllowOwner is false.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Fix `ResolveUserPermissions` and `EvaluateRouteAccess` in `route_guard.go`.
-- The question `EvaluateRouteAccess` answers: is this user allowed on this route under this policy, and if not, why?
+EXAMPLE:
+- Input: EvaluateRouteAccess(&UserContext{ID: "u1", Roles: []Role{RoleAdmin}}, nil, RoutePolicy{RequiredPermission: PermissionRead})
+- Now: {"allowed":false,"reason":"insufficient_permissions"}
+- Expected: {"allowed": true}
+- Why: admin inherits editor, and editor inherits viewer. So admin holds read.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: `ResolveUserPermissions` only reads direct permissions on each role and ignores `Inherits`, so `admin` cannot read or write.
-- Current: `EvaluateRouteAccess` lets a resource owner bypass `RequiredPermission` even when `policy.AllowOwner` is `false`.
-- Expected: `admin` inherits `editor` and `viewer` permissions, and owner bypass only runs when `policy.AllowOwner` is `true`.
+RULES:
+- A role gets its own permissions and the permissions of every role it inherits, at any depth.
+- Admin holds read, write, delete and publish. Editor holds read and write, but not delete or publish.
+- A user with several roles gets the permissions of all of them together.
+- Inheritance can loop, for example A inherits B and B inherits A. The code must still finish.
+- A role that is not in RoleHierarchy adds nothing and must not cause a panic. An empty role list also gives no permissions.
+- A nil user is always denied with unauthenticated, even when AllowOwner is true or RequiredPermission is empty.
+- The owner is allowed only when AllowOwner is true and the resource is not nil.
+- When AllowOwner is false, owning the resource does not help. The user needs RequiredPermission.
+- When AllowOwner is true but the resource is nil, the owner rule is skipped and the permission is checked.
 
-LEARN FIRST:
-- Recursive closure = a function variable declared before it is assigned, so it can call itself while sharing a `visited` map.
+NEW IDEA:
+- Old way: a list of names, searched one by one to find out if a name is there.
+- Its problem: the search reads the whole list every time, and the list can hold a name twice.
+- The idea: a map from a name to true. One lookup answers "is it there" at once.
+- How it works: a missing key gives the zero value, which is false for a bool.
     package main
 
     import "fmt"
 
     func main() {
-        parent := map[string][]string{"lead": {"staff"}, "staff": {"guest"}}
-        visited := map[string]bool{}
-        var order []string
-        var walk func(string)
-        walk = func(name string) {
-            if visited[name] {
-                return
-            }
-            visited[name] = true
-            order = append(order, name)
-            for _, p := range parent[name] {
-                walk(p)
-            }
-        }
-        walk("lead")
-        fmt.Println(order)
+        basket := map[string]bool{"apple": true, "pear": true}
+        fmt.Println(basket["apple"]) // prints: true
+        fmt.Println(basket["kiwi"])  // prints: false
+        fmt.Println(len(basket))     // prints: 2
     }
-    // prints: [lead staff guest]
 
-BUSINESS LOGIC:
-- Deny by default when `user` is `nil`. A request without a logged-in user has no identity, so every route must block it first. Return `AccessDecision{Allowed: false, Reason: "unauthenticated"}` before checking anything else.
-- Follow `RoleHierarchy` inheritance. `admin` inherits `editor`, and `editor` inherits `viewer`, so an `admin` holds `read`, `write`, `delete`, and `publish`.
-- Unknown roles must not panic or grant access. If a role is not in `RoleHierarchy`, skip it cleanly.
-- Apply the owner rule only when allowed. A user with `user.ID == resource.OwnerID` bypasses `RequiredPermission` only when `policy.AllowOwner` is `true` and `resource != nil`.
-- When `policy.AllowOwner` is `false`, owning the record does not grant access. The user must still have `policy.RequiredPermission`.
-
-TARGET BOUNDARY:
-- Edit: `route_guard.go`, functions `ResolveUserPermissions`, `HasPermission`, and `EvaluateRouteAccess`.
-- Reference: `types.go` defines `Role`, `Permission`, `UserContext`, `ResourceContext`, `RoutePolicy`, and `AccessDecision`. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- A `nil` user is never allowed, even if `RequiredPermission` is empty.
-- Unknown roles produce an empty permission map and never cause a panic (a Go crash that stops the program).
-- A cycle in `RoleHierarchy` cannot cause infinite recursion because visited roles are tracked.
-- Owner bypass is strictly gated by `policy.AllowOwner`.
-
-HOW TO APPROACH THIS:
-1. Check `ResolveUserPermissions` first: trace what happens when `roles` is `[]Role{RoleAdmin}` and see which roles are never visited.
-2. Add a visited map and a recursive helper so every inherited role is collected once.
-3. Check the owner condition in `EvaluateRouteAccess`: ask which boolean flag is missing from the `if` statement.
-4. Keep `user == nil` first and `RequiredPermission` last.
-
-EDGE CASES & CONSTRAINTS:
-- `user == nil` -> `{"allowed": false, "reason": "unauthenticated"}`.
-- `RoleAdmin` with `PermissionRead` -> `{"allowed": true}`.
-- `RoleViewer` who owns the resource, `PermissionWrite`, `AllowOwner: true` -> `{"allowed": true}`.
-- `RoleViewer` who owns the resource, `PermissionWrite`, `AllowOwner: false` -> `{"allowed": false, "reason": "insufficient_permissions"}`.
-- Unknown role `Role("intern")` or empty slice -> empty permission map, denied for any `RequiredPermission`.
-- Multiple roles `[]Role{RoleViewer, RoleEditor}` -> permissions from all roles are combined.
-- `AllowOwner: true` with `resource == nil` -> no panic, falls back to `RequiredPermission`.
-
-FINISH CHECKLIST:
-- `ResolveUserPermissions(roles)` collects direct and inherited permissions and skips unknown roles (tests 1, 5, 6, 7).
-- `HasPermission(userPermissions, required)` checks whether `required` is in the map (test 6).
-- `EvaluateRouteAccess(user, resource, policy)` checks auth, `AllowOwner`, and `RequiredPermission` in order (tests 1 to 7).
+WORDS:
+- RBAC = role-based access control. Access depends on the role a user has.
+- permission = one allowed action, such as read, write, delete or publish.
+- inherit = a role gets the permissions of another role too.
+- owner rule = AllowOwner. It lets the creator of a record open it without the usual permission.
+- nil = Go's empty value for a pointer. A nil user means nobody is logged in.
+- zero value = the value a variable gets when you do not set it.
 
 HINTS:
-- Hint 1: Look at `ResolveUserPermissions`. Notice `cfg.Inherits` is never read anywhere in the function.
-- Hint 2: Look at the owner `if` statement in `EvaluateRouteAccess`. It checks `resource` and `OwnerID`, but does it check the policy?
-- Hint 3: Use a `visited` map and a recursive helper to walk `cfg.Inherits`, then gate the owner check on the policy flag.
+- Hint 1: Look at RoleHierarchy first. It shows each role's own permissions and what each role inherits.
+- Hint 2: Inheritance can go several levels deep. Keep track of the roles you already visited, so a loop never repeats forever.
+- Hint 3: In EvaluateRouteAccess, check for a nil user first. Then check the owner rule. Then check the permission.
 
 ---FILE: types.go (readonly)---
 package main

@@ -9,85 +9,62 @@ editableLanguage: typescript
 editableFiles: src/slots.ts
 
 ---TASK---
-ACTION:
-BUILD
+GOAL:
+- Build overlaps, findConflict, listAvailableSlots and bookSlot in src/slots.ts.
+- listAvailableSlots returns the free start times of one day.
+- bookSlot adds a booking only when its window is valid and free.
 
-REAL-LIFE STORY:
-- A neighborhood barber shop has a booking page for one chair. Customers pick a 30-minute haircut time and tap "Book".
-- Lately two customers got the same 10:00 chair, and back-to-back cuts at 09:30 and 10:00 were blocked by mistake. The shop loses money and gets angry calls.
-- slot = one fixed time window on the schedule, like 09:30 to 10:00.
-- interval = a span of time between a start time and an end time.
-- half-open interval = an interval [start, end) that includes start and stops just before end.
-- overlap = two intervals that share at least one millisecond of time. Touching at 09:30 is not an overlap.
-- UTC = Coordinated Universal Time, one shared world clock without daylight saving jumps.
-- epoch = the shared starting point of a clock, here midnight on 1 January 1970 in UTC. All times here are UTC milliseconds since epoch.
+THE PROBLEM:
+- A barber shop has a booking page for one chair. Customers pick a 30-minute haircut time.
+- Two customers can get the same chair. Back-to-back cuts at 09:30 and 10:00 are blocked by mistake.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Build the booking engine in src/slots.ts: overlaps, findConflict, listAvailableSlots and bookSlot.
-- The two questions the code answers: which slot start times are still open today, and can we safely book this requested window?
+EXAMPLE:
+- Input: the shop opens at 09:00 and closes at 10:15. Slots are 30 minutes long. There are no bookings.
+- Expected: only the 09:00 and 09:30 slots are offered.
+- Why: a 10:00 slot ends at 10:30, which is after the shop closes at 10:15.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: all four functions are stubs. listAvailableSlots returns an empty list, and bookSlot always rejects with slot_taken.
-- Expected: listAvailableSlots returns every free slot start time that fits before closing, is not in the past, and does not hit an active booking.
-- Expected: bookSlot rejects bad windows, out-of-hours windows, past starts, and overlaps, and adds valid bookings without changing the caller's array.
+RULES:
+- A booking that ends at 09:30 does not block a booking that starts at 09:30.
+- Cancelled bookings do not block a slot.
+- A booking that sits inside an old booking, or wraps it, returns slot_taken.
+- Bookings can come in any order. Every active booking must be checked.
+- A slot that starts before now is not offered. A slot that starts exactly at now is allowed.
+- A request that starts before now returns in_the_past.
+- A request whose start is not before its end returns invalid_slot.
+- A request outside the opening hours returns outside_hours.
+- slotMinutes that is 0, negative or not a whole number returns an empty list.
+- Free slots come back from earliest to latest.
+- bookSlot returns a new array with the booking added. The array you pass in must not change.
 
-LEARN FIRST:
-- Half-open interval = a range [start, end) where start is inside and end is outside. Two ranges overlap when a.start < b.end and b.start < a.end.
-- Using strict "<" instead of "<=" lets one booking end at 09:30 and the next one start at 09:30.
-    type Span = { start: number; end: number };
-    function hits(a: Span, b: Span): boolean {
-      return a.start < b.end && b.start < a.end;
+NEW IDEA:
+- Old way: return one object with a flag and some optional fields, and check each field by hand.
+- Its problem: the code may read a field that is empty when the request failed.
+- The idea: a union of two shapes, where each shape has its own ok value.
+- How it works: after an if check on ok, TypeScript knows which fields exist.
+    type Pay =
+      | { ok: true; receipt: string }
+      | { ok: false; reason: string };
+
+    function describe(p: Pay): string {
+      if (p.ok) {
+        return `paid: ${p.receipt}`;
+      }
+      return `failed: ${p.reason}`;
     }
-    console.log(hits({ start: 10, end: 20 }, { start: 20, end: 30 })); // prints: false
-    console.log(hits({ start: 10, end: 25 }, { start: 20, end: 30 })); // prints: true
 
-BUSINESS LOGIC:
-- Overlap uses strict "<" on both sides: a.start < b.end and b.start < a.end. If both endpoints were included, a 09:00 to 09:30 cut would block a 09:30 to 10:00 cut.
-- Cancelled bookings free their time. Only active bookings (cancelled is false) block slots or cause a conflict.
-- Bookings may arrive unsorted. Conflict checks must inspect every active booking in the list.
-- A slot that would run past closing time is never offered. If the shop closes at 10:15, a 30-minute cut at 10:00 cannot finish in time.
-- Slots before "now" are never offered. A customer cannot book a haircut that already started. A slot starting at exactly "now" is still allowed.
-- bookSlot checks inputs in order: valid window first, then opening hours, then "now", then active booking conflicts. Clear error codes tell the UI what to show.
-- Never read Date.now() or local timezone hours. Always use passed-in UTC timestamps so daylight saving jumps or server timezone changes never shift slots.
+    console.log(describe({ ok: true, receipt: "R-7" })); // prints: paid: R-7
+    console.log(describe({ ok: false, reason: "no card" })); // prints: failed: no card
 
-TARGET BOUNDARY:
-- Edit: src/slots.ts, functions overlaps, findConflict, listAvailableSlots and bookSlot.
-- Reference: src/types.ts has Interval, Booking, DayHours, BookingRequest and BookResult. Do not change it.
-- Reference: src/fixtures.ts has the utc(hour, min) helper and sample bookings. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- No two active bookings in the shop ever overlap.
-- Back-to-back bookings that touch end-to-start are always allowed.
-- listAvailableSlots returns start times in ascending order, never past closing, never before now.
-- bookSlot never mutates the input bookings array. Other requests may read the same list at the same time.
-
-HOW TO APPROACH THIS:
-1. Write overlaps first. Test it in your head with a touching pair, a partial overlap, and one range inside another.
-2. Write findConflict next. Decide which bookings in the list should be skipped before checking overlaps.
-3. In listAvailableSlots, validate the day hours and slot length before stepping from openAt in fixed steps. Check closing time, now, and conflicts for each step.
-4. In bookSlot, guard bad intervals, hours, and past starts before checking conflicts, then return a new array.
-
-EDGE CASES & CONSTRAINTS:
-- Open 09:00 to 10:15, 30-minute slots -> 09:00 and 09:30 are offered, 10:00 is not because 10:30 is past 10:15.
-- Booking 09:00 to 09:30 exists, request 09:30 to 10:00 -> allowed, touching end-to-start is not an overlap.
-- Active booking 10:00 to 10:30, request 09:45 to 10:45 -> slot_taken, even though the new range wraps the old one.
-- Active booking 09:40 to 09:50 (inside the 09:30 to 10:00 slot) -> 09:30 is not offered, even when bookings arrive unsorted.
-- Cancelled booking at 09:30 to 10:00 -> 09:30 is offered and can be booked.
-- Start equals now -> allowed. Start 1 ms before now -> not offered, bookSlot returns in_the_past.
-- slotMinutes <= 0 or non-integer, or openAt >= closeAt -> listAvailableSlots returns [].
-- candidate.start >= candidate.end -> bookSlot returns invalid_slot.
-
-FINISH CHECKLIST:
-- overlaps(a, b) returns true only when two half-open intervals share positive time (tests 1, 2, 5).
-- findConflict(candidate, bookings) ignores cancelled bookings and returns the first active overlap (tests 3, 5).
-- listAvailableSlots(day, slotMinutes, bookings, now) returns sorted free start times in UTC (tests 1, 3, 4, 6, 7).
-- bookSlot(day, request, bookings, now) returns { ok: true, ... } with a new array, or { ok: false, code } (tests 2, 4, 5, 6).
+WORDS:
+- interval = a span of time from a start to an end.
+- overlap = two intervals share at least one millisecond of time.
+- UTC = the shared world clock. All times here are UTC milliseconds since 1970.
+- slot = one fixed time window on the schedule, like 09:30 to 10:00.
 
 HINTS:
-- Hint 1: Start with overlaps. If you used "<=" anywhere, a cut ending at 09:30 will block a cut starting at 09:30.
-- Hint 2: In listAvailableSlots, check that each slot finishes by closeAt before accepting it, and skip cancelled bookings when looking for conflicts.
-- Hint 3: In bookSlot, check window validity first, then shop opening hours, then whether the start is before now, and only then search active bookings for a conflict.
-
+- Hint 1: Start with overlaps. Test a pair that only touches, a partial overlap, and one range inside another.
+- Hint 2: Each slot must end before the shop closes. Cancelled bookings must not count when you look for a conflict.
+- Hint 3: In bookSlot, check the window first, then the opening hours, then the start against now. Only then search the bookings for a conflict.
 ---FILE: src/types.ts (readonly)---
 export interface Interval {
   start: number; // UTC epoch milliseconds

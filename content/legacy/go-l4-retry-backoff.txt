@@ -9,67 +9,57 @@ editableLanguage: go
 editableFiles: solution.go
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A school fee portal posts paid receipt webhooks to an accounting service.
-- When the accounting service restarts for a few seconds, retrying right away hammers the server, while waiting forever delays receipts.
-- webhook = an automatic HTTP call that sends an event, like a paid receipt, to another service.
-- exponential backoff = multiplying the wait time after each failed try up to a ceiling.
-- MaxInterval = the longest wait allowed between tries so a receipt is never delayed for hours.
-
 GOAL:
-- Write CalculateBackoff. It answers one question: should the portal retry this failed webhook, and how long should it wait before the next try?
+- Write CalculateBackoff. It answers: should the portal retry this failed webhook, and how long should it wait first?
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: CalculateBackoff always returns ShouldRetry: false with zero delay, so failed webhooks never retry.
-- Expected: CalculateBackoff multiplies InitialInterval by Multiplier for each past attempt, clamps the wait at MaxInterval, and returns ShouldRetry: false once MaxRetries is reached.
+THE PROBLEM:
+- A school portal sends fee updates to a payment webhook. When the call fails, the portal must try again later.
+- Waiting too little floods a server that is already down. Waiting forever leaves the fee update stuck.
+- Right now CalculateBackoff never asks for a retry, so failed webhooks are never sent again.
 
-LEARN FIRST:
-- time.Duration arithmetic = time.Duration is an integer count of nanoseconds, so convert it to float64 before multiplying by a decimal, then convert back.
-    d := 100 * time.Millisecond
-    next := time.Duration(float64(d) * 1.5)
-    fmt.Println(next) // prints: 150ms
-- Clamping a duration = capping a computed wait at a ceiling so repeated multiplication never grows too large.
-    wait := 1600 * time.Millisecond
-    maxWait := 1000 * time.Millisecond
-    if wait > maxWait {
-        wait = maxWait
+EXAMPLE:
+- Input: CalculateBackoff(BackoffConfig{InitialInterval: ms(100), MaxInterval: ms(1000), Multiplier: 2.0, MaxRetries: 3}, 0)
+- Now: {"shouldRetry":false,"nextDelay":0,"attempt":0}
+- Expected: {"shouldRetry": true, "nextDelay": 100000000, "attempt": 1}
+- Why: attempt 0 is the first retry. It waits InitialInterval, which is 100 ms, and the next attempt index is 1.
+
+RULES:
+- Each earlier attempt multiplies the wait by Multiplier. Attempt 2 with Multiplier 2.0 and 100 ms waits 400 ms.
+- The wait never goes above MaxInterval, even when the growth would be larger.
+- A negative attempt, or an attempt equal to MaxRetries or more, stops the retries.
+- When retries stop, ShouldRetry is false, NextDelay is 0, and Attempt is the same value that was sent.
+- When a retry is allowed, Attempt is the sent value plus 1.
+
+NEW IDEA:
+- Old way: write the cleanup code at the end of each return path.
+- Its problem: one return path is easy to forget, and then the cleanup never runs.
+- The idea: defer schedules a call that runs when the function ends, on every path.
+- How it works: the deferred call waits until the function is about to return. Then it runs.
+    package main
+
+    import "fmt"
+
+    func report() {
+        defer fmt.Println("finished")
+        fmt.Println("working")
     }
-    fmt.Println(wait) // prints: 1s
 
-BUSINESS LOGIC:
-- attempt is 0-indexed for retries: attempt 0 is the first retry after the initial failure and waits InitialInterval.
-- If attempt is negative or has reached cfg.MaxRetries, stop retrying and return ShouldRetry: false, NextDelay: 0, and Attempt: attempt. A job that used all its tries must stop rather than loop forever.
-- For valid attempts, grow InitialInterval by Multiplier once per attempt, then cap the result at cfg.MaxInterval. Capping keeps a long outage from stretching retries into hours.
-- Return ShouldRetry: true, the capped NextDelay, and Attempt: attempt + 1 so the caller knows which attempt index to pass next.
+    func main() {
+        report() // prints: working, then finished
+    }
 
-WHERE TO WORK:
-- Edit: solution.go, function CalculateBackoff.
-- Reference: types.go defines BackoffConfig, RetryDecision, and the ms test helper. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Check the stop condition first: has attempt reached MaxRetries or is it negative?
-2. Convert InitialInterval to float64 so you can multiply by Multiplier for each past attempt.
-3. Convert the result back to time.Duration and cap it at MaxInterval.
-4. Return RetryDecision with ShouldRetry: true and the next attempt index.
-
-EDGE CASES TO WATCH:
-- attempt 0 -> ShouldRetry: true, NextDelay: InitialInterval, Attempt: 1.
-- attempt 2 with Multiplier 2.0 and InitialInterval 100ms -> NextDelay: 400ms, Attempt: 3.
-- Grown delay larger than MaxInterval -> clamped to MaxInterval.
-- attempt equals MaxRetries -> ShouldRetry: false, NextDelay: 0, Attempt: attempt.
-- Negative attempt -> ShouldRetry: false, NextDelay: 0, Attempt: attempt.
-
-FINISH CHECKLIST:
-- CalculateBackoff(cfg, attempt) computes clamped exponential delays and increments Attempt (tests 1 to 3).
-- Reaching MaxRetries or passing a negative attempt stops retries cleanly (test 4).
+WORDS:
+- webhook = a message one server sends to another when something happens.
+- backoff = a wait that grows after each failed try.
+- multiplier = the number the wait is multiplied by after each try.
+- MaxInterval = the longest wait allowed.
+- MaxRetries = the number of tries after which the portal stops.
+- time.Duration = Go's type for a length of time, stored in nanoseconds.
 
 HINTS:
-- Hint 1: Handle attempt < 0 or attempt >= cfg.MaxRetries at the top before doing any math.
-- Hint 2: Start with float64(cfg.InitialInterval) and multiply by cfg.Multiplier in a loop that runs attempt times.
-- Hint 3: Convert the grown float64 back to time.Duration, cap it at cfg.MaxInterval if needed, and return Attempt: attempt + 1.
+- Hint 1: Start with CalculateBackoff in solution.go. Find the check that stops the retries, and decide whether it runs before any math.
+- Hint 2: Each earlier attempt grows the wait once. Think about how many times the multiplier must be applied for a given attempt.
+- Hint 3: Work in this order: stop when attempt is out of range, grow the wait, cap it at MaxInterval, then return the decision with the next attempt index.
 
 ---FILE: types.go (readonly)---
 package main

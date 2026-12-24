@@ -9,80 +9,53 @@ editableLanguage: typescript
 editableFiles: src/trimmer.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A school homework helper bot lets students ask follow-up questions about math and science.
-- When a chat gets long, the AI model rejects the request because it goes over the token limit. Students lose their help mid-problem.
-- token = a small piece of text the AI model counts.
-- budget = the maximum number of tokens one request is allowed to use.
-- role = a label on each message ("system", "user", "assistant", or "tool") showing who sent it.
-- system message = the instructions at the top of the chat that tell the bot how to behave, like "Explain step by step".
-- tool call = an assistant message that asks an external tool (like a calculator) to run.
-- tool result = the tool message right after a tool call that holds the answer from the tool.
-
 GOAL:
-- Write messageTokens and trimConversation. Together they answer: which messages fit inside the token budget without breaking the rules of the chat?
+- Write messageTokens and trimConversation in src/trimmer.ts. Together they keep a chat under the token budget and keep the chat rules.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: messageTokens returns 0 and trimConversation returns an empty list, so the bot sends nothing.
-- Expected: trimConversation keeps every system message and the newest user message. It drops the oldest unpinned messages until the total fits, keeps tool pairs together, and returns an error if pinned messages are too big.
+THE PROBLEM:
+- A school homework bot answers follow-up questions in one long chat.
+- When the chat gets long, the AI model rejects the request for going over the token limit. The student loses help in the middle of a problem.
 
-LEARN FIRST:
-- Discriminated union = one type with a few shapes, where a shared field ("kind" or "role") tells TypeScript which fields exist on each shape.
-    type Step =
-      | { kind: "wait"; seconds: number }
-      | { kind: "note"; text: string };
-    function describe(s: Step): string {
-      if (s.kind === "wait") return "wait " + s.seconds + "s";
-      return s.text;
-    }
-    console.log(describe({ kind: "wait", seconds: 5 })); // prints: wait 5s
-- Filtering without mutating = track which items to keep in a new list so the input array stays untouched and order stays the same.
-    const nums = [10, 20, 30];
-    const keep = [false, true, true];
-    const out = nums.filter((_, i) => keep[i]);
-    console.log(nums.length, out.join(",")); // prints: 3 20,30
+EXAMPLE:
+- Input: a system message, then three user questions with their replies, the 2+2 turn first. The budget is 25 tokens.
+- Now: an empty list of messages, and 0 tokens.
+- Expected: the system message, the 3+3 turn, and the 4+4 question. That is 25 tokens.
+- Why: the oldest turn goes first, and the system message is always kept.
 
-BUSINESS LOGIC:
-- Each message costs MESSAGE_OVERHEAD (4) tokens plus countText(msg.content). Counting overhead per message stops many tiny messages from slipping past the limit.
-- Always keep every system message (role "system"). Dropping it makes the bot forget its safety and teaching rules.
-- Always keep the newest user message (the last message with role "user"), even if assistant or tool messages come after it. Dropping the student's current question leaves the bot with nothing to answer.
-- Drop the oldest unpinned units first until the total tokens are at or below budget. Students care most about what they just talked about.
-- Keep all remaining messages in their original order. Reordering messages confuses the model about who said what.
-- Never split an assistant tool call from its tool result. groupUnits in src/types.ts pairs them into one unit so you drop both or keep both. Sending a tool result without its call causes an API error.
-- Never cut a message in half. If the pinned messages alone are over budget, return { ok: false, reason: "budget_too_small" }.
-- Never change the input array. Other parts of the app may still read the full chat log.
+RULES:
+- A message costs 4 tokens of overhead, plus the tokens of its text. messageTokens uses the counter it gets.
+- Keep every system message. Never drop one.
+- Keep the newest user message, even when replies come after it.
+- Drop the oldest unpinned messages first, until the total is at or below the budget.
+- An assistant tool call and its tool result are kept or dropped together. Never keep only one of them.
+- Keep the kept messages in their original order.
+- If the pinned messages alone are over the budget, return budget_too_small. Never cut a message in half.
+- An empty chat gives ok, no messages and 0 tokens.
+- Never change the input list. Other parts of the app still read the full chat.
 
-WHERE TO WORK:
-- Edit: src/trimmer.ts, functions messageTokens and trimConversation.
-- Reference: src/types.ts has ChatMessage, TokenCounter, TrimResult, MessageUnit, MESSAGE_OVERHEAD, approxTokens, and groupUnits. Do not change it.
+NEW IDEA:
+- Old way: remove items from the list while you loop over it, with splice.
+- Its problem: each removal shifts the positions. It also changes the list that other code still uses.
+- The idea: build a new list with only the items to keep. The input list stays the same.
+- How it works: filter keeps each item where the flag is true. Each item has one flag.
+    const songs = ["intro", "rain", "outro"];
+    const skip = [false, true, false];
+    const kept = songs.filter((_, i) => !skip[i]);
+    console.log(songs.length, kept.join(",")); // prints: 3 intro,outro
 
-HOW TO APPROACH THIS:
-1. Start with messageTokens. Add the fixed overhead to the text token count.
-2. Call groupUnits(messages) so tool pairs are already grouped and system or newest user units are marked pinned.
-3. Compute the token cost for each unit and the total across all units.
-4. Walk from the oldest unit to the newest, dropping unpinned units until the total fits or no droppable units remain.
-5. Check if the total still exceeds budget; if so return the error, otherwise flatten the kept units into a new array.
-
-EDGE CASES TO WATCH:
-- Empty message list with budget >= 0 -> { ok: true, messages: [], tokens: 0 }.
-- Total equals budget exactly -> { ok: true, ... }, nothing dropped.
-- System message + newest user message > budget -> { ok: false, reason: "budget_too_small" }.
-- Assistant with toolCallId followed by tool message -> both dropped together when over budget.
-- Newest message is a tool result after a user message -> the user message stays pinned and the trailing tool pair can be dropped if over budget.
-- Input array after trimConversation -> exact same length and elements as before.
-
-FINISH CHECKLIST:
-- messageTokens(msg, countText) returns MESSAGE_OVERHEAD + countText(msg.content) (tests 1 to 4).
-- trimConversation(messages, budget, countText) returns { ok: true, messages, tokens } or { ok: false, reason: "budget_too_small" } (tests 1 to 5).
-- Oldest unpinned units are dropped first, tool pairs are never split, and the input array is never changed (tests 1, 2, 3, 5).
+WORDS:
+- token = a small piece of text that the AI model counts.
+- budget = the most tokens one request may use.
+- role = who sent a message: system, user, assistant or tool.
+- system message = the instructions at the top of the chat, like "Explain step by step".
+- tool call = an assistant message that asks a tool, like a calculator, to run.
+- tool result = the tool message that answers a tool call.
+- pinned = a message that must be kept.
 
 HINTS:
-- Hint 1: Use groupUnits(messages) from src/types.ts. That way your trimming loop only thinks about units, never individual messages.
-- Hint 2: Track which units stay kept and subtract each dropped unit's tokens from the running total as you walk from index 0 upward.
-- Hint 3: Check the final total against budget after the loop finishes, then collect messages from the kept units in order.
+- Hint 1: Use groupUnits from src/types.ts. It joins each tool call with its result, and marks the messages that must stay.
+- Hint 2: Count all units first. Then remove only unpinned units, starting from the oldest, until the total fits.
+- Hint 3: Work in this order: count the tokens of each unit, drop the old unpinned units, check the budget, then build the new list from the kept units in order.
 
 ---FILE: src/types.ts (readonly)---
 export type ChatMessage =

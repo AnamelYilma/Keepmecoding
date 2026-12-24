@@ -9,89 +9,57 @@ editableLanguage: typescript
 editableFiles: src/intake.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A medical clinic lets patients type free-text symptom notes before a visit, like "Fever for two days and ear pain".
-- An AI model reads the note and returns JSON so the front desk knows which department and urgency level to book.
-- Sometimes the model wraps the JSON in a code fence, invents an unknown urgency like "asap", adds extra fields, or forgets a field.
-- JSON = a text format for sending structured data like objects and lists.
-- intake = the first check-in step where a clinic records why a patient needs care.
-- type guard = a TypeScript function returning "x is Type" that proves to the compiler an unknown value has the exact shape you checked.
-- unknown field = a JSON key that is not part of our expected Triage type.
-- repair prompt = a second message sent to the AI model telling it the exact validation errors from its first reply.
-- fallback = a safe default result used when the AI fails twice.
-
 GOAL:
-- Build isTriage and triageSymptomNote in src/intake.ts.
-- They answer one question: can we turn the AI reply into a valid triage record in at most two tries, or send it to a nurse?
+- Write isTriage and triageSymptomNote in src/intake.ts.
+- Together they turn the AI reply into a valid triage record in at most two tries, or send the note to a nurse.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: isTriage always returns false and triageSymptomNote always returns the nurse fallback without calling the model.
-- Expected: isTriage checks every field type, range, and key name on an unknown value, rejecting unknown fields.
-- Expected: triageSymptomNote parses JSON safely, retries at most once with the exact validation errors if invalid, and falls back to nurse review if the second reply also fails.
+THE PROBLEM:
+- A clinic asks an AI model to turn patient symptom notes into data for the front desk.
+- The model sometimes adds extra fields, uses a wrong urgency, or sends plain text.
+- Right now the model is never called.
 
-LEARN FIRST:
-- unknown = a safe top type in TypeScript. Unlike any, you cannot read fields on unknown until you check its type first.
-- JSON.parse returns any by default, so assign its result to unknown inside try/catch before checking it.
-    interface Badge {
-      role: "staff" | "guest";
-      floor: number;
+
+EXAMPLE:
+- Input: the model replies with a valid triage inside a code block with three backticks and "json".
+- Now: the nurse fallback comes back with attempts 0, and the model is never called.
+- Expected: department is "ent", needsNurseReview is false, attempts is 1.
+- Why: the reply is valid, so one model call is enough.
+
+RULES:
+- Remove an outer code block (three backticks, optional "json") before you read the JSON.
+- Broken JSON or plain text is a failed try. It must not crash the check-in.
+- A valid triage is an object with only urgency, department and note. null and lists are not valid.
+- urgency must be "routine", "soon" or "urgent". Any other value, like "asap", is invalid.
+- department is 1 to 60 characters after trimming. note is 1 to 200 characters after trimming. 200 is allowed, 201 is not.
+- An extra key like "vip" makes the object invalid, even when the other fields are right.
+- A model call that throws counts as a failed try.
+- After a failed first try, call the model once more. The repair prompt must name the exact error, such as the urgency rule.
+- The model is called at most two times for one note.
+- If the second try also fails, return the nurse fallback with attempts 2.
+
+NEW IDEA:
+- Old way: check the input and stop at the first problem.
+- Its problem: the repair prompt can only name one error, so the model fixes one thing and fails again.
+- The idea: collect every problem in one list, then decide from the list.
+- How it works: the list is empty when the input is valid. Any text in it is a reason to report.
+    function checkSignup(form: { name: string; age: number }): string[] {
+      const problems: string[] = [];
+      if (form.name.trim() === "") problems.push("name is empty");
+      if (form.age < 18) problems.push("age must be 18 or more");
+      return problems;
     }
-    function isBadge(x: unknown): x is Badge {
-      if (typeof x !== "object" || x === null || Array.isArray(x)) return false;
-      const obj = x as Record<string, unknown>;
-      const keys = Object.keys(obj);
-      if (keys.some((k) => k !== "role" && k !== "floor")) return false;
-      return (obj.role === "staff" || obj.role === "guest") && typeof obj.floor === "number";
-    }
-    let parsed: unknown = null;
-    try {
-      parsed = JSON.parse('{"role":"staff","floor":2}');
-    } catch {
-      parsed = null;
-    }
-    console.log(isBadge(parsed), isBadge({ role: "staff", floor: 2, extra: true }));
-    // prints: true false
+    console.log(checkSignup({ name: " ", age: 12 })); // prints: [ 'name is empty', 'age must be 18 or more' ]
 
-BUSINESS LOGIC:
-- If the model reply starts with a markdown code fence (three backticks plus optional "json") and ends with three backticks, strip the outer fence before JSON.parse. Do not hunt for JSON inside chat text.
-- Parse with JSON.parse inside try/catch into an unknown value. Invalid JSON must never throw an uncaught error and crash check-in.
-- Reject unknown keys on the parsed object. AI output cannot be trusted blindly because extra keys like "override": true may come from model guesses or patient text trying to trick the model.
-- urgency must be "routine", "soon", or "urgent". department must be a non-empty string up to 60 characters after trimming. note must be a non-empty string up to 200 characters after trimming.
-- If the first reply fails parsing or validation, call askModel ONE more time with a repair prompt that includes the exact error reasons.
-- Never call askModel more than twice for one patient note. Calling a model in a loop wastes money and delays patient check-in.
-- If the second reply also fails (or askModel rejects), return the safe nurse fallback: urgency "soon", department "general", note "Needs nurse review", needsNurseReview true, and attempts 2. A nurse can review unclear notes safely.
-
-WHERE TO WORK:
-- Edit: src/intake.ts, functions isTriage and triageSymptomNote.
-- Reference: src/types.ts has Urgency, Triage, IntakeResult, and AskModel. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Write a helper that returns a list of error strings for an unknown value, checking object shape, allowed keys, and each field rule.
-2. Have isTriage use that same check so the type guard and error list never disagree.
-3. Write a small parse helper that strips a clean outer code fence and runs JSON.parse in try/catch.
-4. In triageSymptomNote, call askModel once, validate, and only if needed send one repair prompt with the errors before falling back to the nurse.
-
-EDGE CASES TO WATCH:
-- Valid JSON inside a ```json code fence -> passes on try 1, needsNurseReview false, attempts 1.
-- Invalid urgency like "asap" -> fails try 1, repair prompt includes the error, passes on try 2 with attempts 2.
-- Extra field like "vip": true -> rejected by isTriage and triggers repair retry.
-- Reply is "null" or "[]" or missing a required field -> isTriage returns false and triggers repair retry.
-- note of exactly 200 characters (or department of 60) -> accepted. Over the limit -> rejected.
-- Two invalid replies or a rejected promise -> returns nurse fallback with needsNurseReview true and attempts 2.
-- JSON.parse throws on plain text like "Sorry, I cannot help" -> caught safely, triggers repair retry.
-
-FINISH CHECKLIST:
-- isTriage(x) returns true only for valid Triage objects with no extra keys (tests 1, 3).
-- triageSymptomNote(noteText, askModel) strips clean code fences and succeeds in 1 attempt on valid output (test 1).
-- triageSymptomNote retries once with the validation errors and falls back to nurse review after 2 failed attempts (tests 2, 3, 4, 5).
+WORDS:
+- valid = the reply has the right shape and passes every rule.
+- repair prompt = a second message to the model that names the exact errors.
+- fallback = the safe default result that a nurse must review.
+- type guard = a function that returns true or false, and tells TypeScript the shape it checked.
 
 HINTS:
-- Hint 1: Start with isTriage. Check for null and arrays before reading Object.keys.
-- Hint 2: Keep one list of error messages when validating, so both isTriage and the repair prompt use the exact same rules.
-- Hint 3: In triageSymptomNote, wrap each askModel call in try/catch. Only call askModel a second time if the first attempt did not produce a valid Triage.
+- Hint 1: Start with isTriage. Check for null and lists before you read any key.
+- Hint 2: Keep one list of error messages. Use it for the check and for the repair prompt.
+- Hint 3: Put each model call inside try and catch. Ask the model a second time only when the first try was not valid.
 
 ---FILE: src/types.ts (readonly)---
 export type Urgency = "routine" | "soon" | "urgent";

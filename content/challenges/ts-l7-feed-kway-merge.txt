@@ -9,95 +9,46 @@ editableLanguage: typescript
 editableFiles: src/feed.ts
 
 ---TASK---
-ACTION:
-BUILD
+GOAL:
+- Build encodeCursor, decodeCursor, compareNewestFirst and mergeClassFeed in src/feed.ts.
+- Show class posts newest first, page by page.
 
-REAL-LIFE STORY:
-- A school parent portal shows updates from every class a child attends, such as Math, Art, and Sports.
-- Each class already keeps its own timeline sorted newest first. A parent may follow many classes and clubs, each with hundreds of old posts.
-- Joining every class timeline and sorting the whole array on every scroll is too slow. We want to merge only the front items we need for one page.
-- feed = one combined list of updates from every class the parent follows.
-- timeline = the list of updates posted by one class, already sorted newest first.
-- page = one small batch of posts sent to the screen, controlled by limit.
-- k-way merge = combining k already sorted lists by tracking a front index per list and picking the newest front item each step.
-- priority queue = a list (often built as a heap) that keeps the newest item at the top. Here a short scan of k head pointers keeps the code simple.
-- tie-breaker = a second sort rule (here bigger id first) used when two posts share the same timestamp.
-- cursor = a bookmark string holding the timestamp and id of the last post shown.
-- opaque = the phone app never parses or builds the cursor; it only sends it back.
+THE PROBLEM:
+- Parents read updates from several school classes in one feed.
+- Today the feed is empty, and pages must not repeat or skip posts.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Build src/feed.ts: encodeCursor, decodeCursor, compareNewestFirst, and mergeClassFeed.
-- The question mergeClassFeed answers: which posts from followed, non-blocked classes come next after this cursor, and is there another page?
+EXAMPLE:
+- Input: follow "math", "art" and "sports" with limit 2.
+- Now: posts is [] and nextCursor is null.
+- Expected: posts p5 and p4, and a nextCursor for the next page.
+- Why: p4, p3 and p2 share a time, so the ID decides.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: all four functions are stubs returning empty values, so parents see no class updates.
-- Expected: mergeClassFeed returns up to limit posts newest first. Ties on createdAt are broken by id, bigger id first (so p4 comes before p3).
-- Expected: walking every page from the start shows each non-blocked post once, with no duplicates and no gaps.
-- Expected: blocked classes are skipped, an empty following list returns an empty page with nextCursor null, and the last page returns nextCursor null.
+RULES:
+- Success is { ok: true, posts, nextCursor }. nextCursor is null when no posts remain.
+- Same time means bigger ID first. compareNewestFirst returns below 0 when its first item goes first.
+- A page starts after the cursor post, even if that post was deleted.
+- Skip blocked classes. Following nobody gives an empty page.
+- A cursor must survive encode then decode, also with ":" inside the ID.
+- A broken cursor, such as "", "abc", "100:", ":p1" or "12.5:p1", gives { ok: false, code: "bad_cursor" }.
+- limit must be a whole number from 1 to 50, else code "bad_limit".
 
-LEARN FIRST:
-- Head pointers = keep one index per sorted list instead of copying and sorting all lists together. Each step scans the k front items (O(k) per output item, or O(limit * k) for a page) instead of sorting all N posts (O(N log N)).
-    const a = [90, 70, 40];
-    const b = [85, 75, 50];
-    const lists = [a, b];
-    const heads = [0, 0];
-    const top3: number[] = [];
-    for (let step = 0; step < 3; step++) {
-      let best = -1;
-      for (let i = 0; i < lists.length; i++) {
-        if (heads[i] < lists[i].length) {
-          if (best === -1 || lists[i][heads[i]] > lists[best][heads[best]]) best = i;
-        }
-      }
-      top3.push(lists[best][heads[best]]);
-      heads[best]++;
-    }
-    console.log(top3.join(",")); // prints: 90,85,75
+NEW IDEA:
+- Old way: split a text at every ":" into pieces.
+- Its problem: a value that holds ":" breaks into too many pieces.
+- The idea: cut only at the first one.
+- How it works: indexOf gives the place of the first ":" only.
+    const line = "lunch:soup: hot";
+    console.log(line.indexOf(":"), line.split(":").length); // prints: 5 3
 
-BUSINESS LOGIC:
-- Sort newest createdAt first. When two posts have the same createdAt, the bigger id comes first. Without this tie-breaker, two posts in the same second can swap places across pages.
-- encodeCursor formats a Cursor as "<createdAt>:<id>". decodeCursor must split on the first colon, check that createdAt is a finite integer string, and check that id is non-empty.
-- The next page includes only posts strictly after the cursor in (createdAt, id) order. Do not look up the cursor post by id, because a teacher may delete a post between scrolls.
-- Skip any class in blocked before setting up the merge pointers. Also ignore duplicate class ids in following so a class is never merged twice.
-- Return nextCursor null when no posts remain after this page, or when following is empty. A non-null cursor on the last page makes the app show a broken "Load more" button.
-- limit must be a whole number from 1 to MAX_LIMIT (50). A 0, negative, or non-integer limit returns { ok: false, code: "bad_limit" }, and a malformed cursor returns { ok: false, code: "bad_cursor" }.
-
-TARGET BOUNDARY:
-- Edit: src/feed.ts, functions encodeCursor, decodeCursor, compareNewestFirst, and mergeClassFeed.
-- Reference: src/types.ts defines Post, Cursor, FeedResult, and MAX_LIMIT. Do not change it.
-- Reference: src/fixtures.ts defines CLASS_TIMELINES and walkAll. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- Walking every page with walkAll returns every non-blocked post exactly once, in the same order as one sorted feed.
-- A page boundary splitting several posts with the same timestamp never repeats or skips a post.
-- Malformed cursors and invalid limits always return { ok: false, code } and never throw.
-- mergeClassFeed never mutates the caller's timeline arrays or following array.
-
-HOW TO APPROACH THIS:
-1. Write compareNewestFirst first, including the tie-breaker on id.
-2. Build encodeCursor and decodeCursor next, and test malformed strings like "100:", ":p1", and "12.5:p1".
-3. In mergeClassFeed, validate limit and after before touching any timelines.
-4. Filter out blocked and duplicate classes, advance each list's head pointer past the cursor, then pick the newest head up to limit times.
-
-EDGE CASES & CONSTRAINTS:
-- Several posts at timestamp 200 across different classes, limit 2 -> walkAll returns p5, p4, p3, p2, p1 with no duplicates or gaps.
-- Cursor whose post was deleted -> next page still continues at the first post strictly after the cursor.
-- One timeline, an empty timeline, or limit larger than all posts -> returns available posts and nextCursor null.
-- Blocked class -> its posts are skipped; if all followed classes are blocked, return { ok: true, posts: [], nextCursor: null }.
-- Empty following array -> { ok: true, posts: [], nextCursor: null }.
-- Exact boundary where remaining posts equal limit -> nextCursor is null.
-- Malformed cursor ("", "abc", "100:", ":p1", "12.5:p1") -> { ok: false, code: "bad_cursor" }.
-- limit 0, -1, 51, or 2.5 -> { ok: false, code: "bad_limit" }.
-
-FINISH CHECKLIST:
-- encodeCursor and decodeCursor round-trip a Cursor (including ids with a colon) and reject malformed strings (tests 5, 6).
-- compareNewestFirst sorts newest createdAt first and breaks ties with bigger id first (tests 1, 2, 6).
-- mergeClassFeed performs a k-way merge skipping blocked classes, honoring cursor and limit, handling deleted cursor posts, and setting nextCursor to null on the last page (tests 1 to 5, 7).
+WORDS:
+- cursor = a bookmark that says where the last page ended.
+- k-way merge = joining several sorted lists into one sorted list.
+- pagination = showing a long list one page at a time.
 
 HINTS:
-- Hint 1: compareNewestFirst can be reused both to pick the best head at each merge step and to skip posts that are not strictly after the cursor.
-- Hint 2: Split on the first colon so an id containing a colon still works, and verify the timestamp is a whole number with no extra characters.
-- Hint 3: After picking limit posts in the loop, check whether any head index is still less than its list length. Only then is nextCursor non-null.
+- Hint 1: Each class list is already sorted. Look at the fixtures to see the ties.
+- Hint 2: One rule for order must drive both the merge and the "after the cursor" test.
+- Hint 3: Build compare and the cursor pair first. Then check input, skip old posts, and merge up to limit.
 
 ---FILE: src/types.ts (readonly)---
 export interface Post {

@@ -9,30 +9,38 @@ editableLanguage: go
 editableFiles: token.go
 
 ---TASK---
-ACTION:
-BUILD
+GOAL:
+- Build newToken, hashToken, Issue and Verify in token.go.
+- Issue makes a fresh random token, stores only its hash with an end time, and returns the token.
+- Verify accepts a token once, and only before its end time.
 
-REAL-LIFE STORY:
-- A bank app has a "Forgot password?" button. The server emails the user a link with a secret token in it.
-- Whoever holds a working token can set a new password and take over the account. A weak, leaked, or reusable token means stolen money.
-- token = a long random secret that proves "this person can read this email inbox".
-- hex = writing each byte as two characters from 0-9 and a-f. 32 bytes become 64 characters.
-- hash = a one-way fingerprint of a text. sha256 turns the same text into the same 32 bytes, but you cannot turn the bytes back into the text.
-- single use = after one successful use, the token is dead, even if someone copies the link later.
+THE PROBLEM:
+- A bank app emails a reset link to a user who forgot the password.
+- A guessed, leaked or reused link lets a thief take over the account.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Build newToken, hashToken, Issue and Verify in token.go. The question they answer: is this link real, fresh, and unused?
-- The email sender calls Issue. The reset page calls Verify.
-- The random source and the clock are passed in, so tests can control them.
+EXAMPLE:
+- Input: the random source gives 32 bytes of value 1. Issue("u1") returns raw. Then Verify("u1", raw) runs twice.
+- Expected: raw is 32 pairs of "01" (64 characters). The first Verify returns nil. The second returns ErrInvalidToken.
+- Why: a reset link works once. After a success, it is gone.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: Issue sends back an empty token and Verify refuses every link, so no customer can reset a password.
-- Expected: Issue makes a fresh random token, keeps only its hash with an end time, and returns the token for the email.
-- Expected: Verify accepts the right token once, before its end time. Every other case gets a clear error value.
+RULES:
+- Read exactly 32 random bytes and turn them into 64 hex characters.
+- If the random source runs short, Issue returns an error and stores nothing.
+- Store only the sha256 hash of the token text. Never store the raw token.
+- The end time is 15 minutes after Issue. At exactly 15 minutes the token is expired.
+- Verify at 14 minutes 59 seconds returns nil. Verify at exactly 15 minutes returns ErrExpired.
+- A wrong or empty token returns ErrInvalidToken, and it does not remove the real token.
+- Only the right token can return ErrExpired. A wrong token never does.
+- A new Issue for the same user replaces the old token. The old link returns ErrInvalidToken.
+- Compare hashes in constant time, so the check does not reveal how much matched.
+- Twenty Verify calls at the same moment give exactly one success.
+- An empty user id returns ErrEmptyUser. Verify for an unknown user returns ErrInvalidToken.
 
-LEARN FIRST:
-- io.ReadFull = read until a byte slice is completely full. A plain Read may stop early, but ReadFull returns an error if the source runs out.
-- Any value with a Read method is an io.Reader. Real code passes crypto/rand.Reader. Tests pass a fake reader with known bytes.
+NEW IDEA:
+- Old way: call Read once and trust that the buffer is full.
+- Its problem: Read may return fewer bytes than the buffer holds. The rest stays empty.
+- The idea: io.ReadFull keeps reading until the buffer is full.
+- How it works: if the source ends first, it returns an error. You can then refuse the value.
     package main
 
     import (
@@ -41,73 +49,24 @@ LEARN FIRST:
         "strings"
     )
 
-    func ticketNumber(src io.Reader) (string, error) {
-        buf := make([]byte, 4)
-        if _, err := io.ReadFull(src, buf); err != nil {
-            return "", err
-        }
-        return fmt.Sprintf("%x", buf), nil
-    }
-
     func main() {
-        code, err := ticketNumber(strings.NewReader("abcd"))
-        fmt.Println(code, err)
-        _, err = ticketNumber(strings.NewReader("ab"))
-        fmt.Println(err)
+        r := strings.NewReader("hi")
+        buf := make([]byte, 4)
+        n, err := io.ReadFull(r, buf)
+        fmt.Println(n, err) // prints: 2 unexpected EOF
     }
-    // prints: 61626364 <nil>
-    // prints: unexpected EOF
 
-BUSINESS LOGIC:
-- Read exactly 32 random bytes and hex encode them. Fewer random bytes means a token that is much easier to guess.
-- If the random source fails or runs short, Issue returns an error and stores nothing. A half-random token is worse than no email.
-- Store only the sha256 hash of the token, never the token itself. If the database leaks, the thief still cannot build a working link.
-- A fast hash like sha256 is enough here. The token is 32 random bytes, so nobody can guess it from the hash.
-- Compare hashes with subtle.ConstantTimeCompare, not bytes.Equal. A normal compare stops at the first different byte.
-- That small time difference tells an attacker how much of a guess was right. Constant time hides it.
-- A token lives 15 minutes (the ttl, time to live). At exactly 15 minutes it is already expired. Short life means an old email in a shared inbox is useless.
-- Each user has at most one live token. A new Issue replaces the old one, so only the newest email works.
-- A wrong token returns ErrInvalidToken and keeps the real token alive. Otherwise anyone could cancel your reset by sending junk.
-- Say ErrExpired only when the token matched. A stranger with a wrong token learns nothing about the real one.
-- An empty user id returns ErrEmptyUser. A token for "nobody" must never exist.
-
-TARGET BOUNDARY:
-- Edit: token.go, the functions newToken, hashToken, Issue and Verify.
-- Reference: support.go holds the error values, a fake clock, and test helpers. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- A token verifies successfully at most once, even when two clicks arrive at the same moment. The mutex makes "check and delete" one step.
-- The raw token is never stored. Only the person who got the email knows it.
-- A failed Issue changes nothing in the store.
-- Verify never returns success after the end time.
-
-HOW TO APPROACH THIS:
-1. Start with the two small helpers. Ask: what can go wrong when I read from the random source?
-2. In Issue, check the input first, then make the token, and only then touch the map.
-3. In Verify, decide the order of checks. Which answer is safe to give a stranger, and which only to the real owner?
-4. Think about the double click. Where must the lock start so that no second caller can slip in between "found it" and "deleted it"?
-
-EDGE CASES & CONSTRAINTS:
-- Random source gives 32 bytes of value 1 -> token "0101...01" (64 characters).
-- Verify 14 minutes 59 seconds after Issue -> nil. Verify at exactly 15 minutes -> ErrExpired.
-- Wrong token after 15 minutes -> ErrInvalidToken, not ErrExpired.
-- Verify the same token twice -> nil, then ErrInvalidToken.
-- Twenty clicks at the same moment -> exactly one nil.
-- Verify(user, "") or Verify(unknownUser, token) -> ErrInvalidToken.
-- Random source with only 10 bytes -> Issue returns "" and an error, and the store stays empty.
-- Issue("") -> ErrEmptyUser.
-
-FINISH CHECKLIST:
-- newToken() returns 64 hex characters from 32 random bytes, or an error (tests 1, 7).
-- hashToken(raw) returns the sha256 bytes of the token text (test 2).
-- Issue(userID) stores hash and end time and returns the raw token (tests 1, 2, 6, 7).
-- Verify(userID, raw) returns nil once, ErrExpired or ErrInvalidToken otherwise (tests 1, 3, 4, 5, 6).
+WORDS:
+- sha256 = a one-way fingerprint. The same text always gives the same 32 bytes.
+- hex = two characters from 0-9 and a-f for each byte. 32 bytes make 64 characters.
+- constant time = the check takes the same time, whatever byte differs first.
+- ttl = time to live. How long a token stays valid.
+- single use = a token works once. After a success, it is dead.
 
 HINTS:
-- Hint 1: Look at the imports you will need: crypto/sha256, crypto/subtle, encoding/hex, io and fmt. Each one does one job in this task.
-- Hint 2: Turn the ttl rule into a question: "is now still earlier than the end time?" Then test it in your head with now exactly equal to the end time.
-- Hint 3: Verify in order: lock, find the record, compare the hashes, delete the record, then check the time.
-
+- Hint 1: Think about the standard Go packages you need. One fills random bytes, one makes text from bytes, one makes the fingerprint, and one compares safely.
+- Hint 2: Test the exact moment 15 minutes after Issue. Ask yourself: is the token still valid at that exact moment?
+- Hint 3: In Verify, lock first, find the record, compare the hashes, remove the record, then check the time.
 ---FILE: support.go (readonly)---
 package main
 

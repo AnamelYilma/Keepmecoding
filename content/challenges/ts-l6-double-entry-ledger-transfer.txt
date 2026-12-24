@@ -9,82 +9,54 @@ editableLanguage: typescript
 editableFiles: src/ledger.ts
 
 ---TASK---
-ACTION:
-BUILD
+GOAL:
+- Build balanceOf, splitFee, transfer and transferWithFee in src/ledger.ts.
+- Every money move is written as balanced lines in whole cents, or not at all.
+- splitFee gives a net and a fee that add up to the amount.
 
-REAL-LIFE STORY:
-- An online craft marketplace holds buyer payments and pays sellers after deducting a platform fee.
-- When the payout code used dollar decimals and rounded both parts of a fee split, cents disappeared or appeared from nowhere.
-- Finance could not match the bank statement at the end of the month, and some sellers were overpaid.
-- minor unit = the smallest coin of a currency, such as cents (1 dollar = 100 cents), stored as a whole number.
-- ledger = an append-only list of money moves. Each account's balance is the sum of its lines.
-- debit = a negative line showing money leaving an account.
-- credit = a positive line showing money entering an account.
-- double-entry = every money move writes two lines, a debit on one account and a credit on another, so all lines sum to zero.
-- overdraft limit = how many cents below zero a special account (like the platform funding account) is allowed to go.
-- invariant = a rule that must stay true after every transfer, no matter what input arrives.
+THE PROBLEM:
+- An online craft market pays sellers after it takes a platform fee.
+- Decimal math lost or created cents. The month-end bank statement did not match the ledger.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Build the core ledger functions in src/ledger.ts: balanceOf, splitFee, transfer and transferWithFee.
-- The question the ledger answers: can this payout happen under the account limits, and how do we record every cent without losing or creating one?
+EXAMPLE:
+- Input: splitFee(10, 15). A 15 percent fee on 10 cents is 1.5 cents.
+- Expected: { net: 9, fee: 1 }.
+- Why: the fee rounds down to 1 cent, and the seller keeps the remaining 9 cents, so no cent is lost.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: all four functions are empty stubs that return zero or unchanged state.
-- Expected: balances are computed from ledger lines, transfers reject invalid amounts or low balances with no lines written, and fee splits keep every single cent.
+RULES:
+- An amount must be a whole number above 0. Zero, -10 and 12.5 return invalid_amount, and no lines are written.
+- A transfer needs two different, non-empty accounts. The same account returns same_account.
+- An account balance is the sum of its own lines. There is no separate balance value.
+- A sender may go down to its overdraft limit. Going lower returns insufficient_funds and writes no lines.
+- A sender can move its whole balance. One cent more is refused.
+- Normal accounts have an overdraft limit of 0.
+- A fee percent must be a whole number from 0 to 100. Otherwise the result is invalid_fee.
+- splitFee(1, 15) gives net 1 and fee 0. splitFee(101, 15) gives net 86 and fee 15.
+- transferWithFee sends the net part to the seller and the fee to the platform account.
+- A fee of 0 writes no fee lines. Only the net pair is written.
+- The ledger you pass in must not change. Return a new ledger.
 
-LEARN FIRST:
-- Integer cents = storing money as whole minor units instead of decimal floats. Binary float math cannot store many decimal fractions, so adding dollars like 0.1 + 0.2 drifts by a tiny fraction.
-    console.log(0.1 + 0.2); // prints: 0.30000000000000004
-    const aCents = 10;
-    const bCents = 20;
-    console.log(aCents + bCents, Number.isInteger(aCents + bCents)); // prints: 30 true
+NEW IDEA:
+- Old way: push the new lines onto the array you were given.
+- Its problem: the caller's array changes too. An old copy of the data is no longer the old data.
+- The idea: build a new array from the old items and the new ones. Leave the old array alone.
+- How it works: spread copies the items into a new array, so the old array keeps its length.
+    const shoppingList = ["milk"];
+    const withEggs = [...shoppingList, "eggs"];
+    console.log(shoppingList.length, withEggs.length); // prints: 1 2
 
-BUSINESS LOGIC:
-- Store and move all money as positive integer cents. Reject zero, negative, or fractional amounts like 12.5 so no partial cent can enter the ledger.
-- A transfer must move money between two different non-empty accounts. Sending to the same account hides bugs and clutters the audit log.
-- Compute each account balance by summing all its lines in the ledger. A separate cached balance field can drift out of sync with the history.
-- Before writing any lines, check that the sender will not drop below its allowed floor (-overdraftLimit, which is 0 for normal accounts). A failed transfer must write zero lines so no half-move is recorded.
-- When splitting a payout with a fee percentage (integer 0 to 100), calculate the fee with Math.floor and give the remaining amount (amount - fee) to the seller. Rounding both parts creates or drops a cent.
-- Only write non-zero pairs in transferWithFee. If the fee is 0 cents, skip the fee pair so the ledger is not cluttered with empty lines.
-- Never mutate the input ledger or its entries array. Return a new ledger object so failed or concurrent reads still see the old state.
-
-TARGET BOUNDARY:
-- Edit: src/ledger.ts, functions balanceOf, splitFee, transfer and transferWithFee.
-- Reference: src/types.ts has LedgerEntry, Ledger, TransferResult and ledgerSum. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- The sum of amount across all entries in the ledger is always 0.
-- A failed transfer (bad amount, same account, bad fee, or insufficient funds) leaves the entries array identical in length and content.
-- In splitFee, net + fee always equals amount, with any remainder cent going to the seller (net).
-- Normal accounts never drop below 0 unless an explicit overdraft limit is configured for that account.
-
-HOW TO APPROACH THIS:
-1. Start with balanceOf: sum every entry whose account matches the requested name.
-2. Build splitFee next using integer floor math for the fee, then subtract from the total for net.
-3. In transfer, validate the accounts, the integer amount, and the sender's floor before creating the debit and credit pair.
-4. In transferWithFee, validate all inputs and the full amount against the sender's floor first, then record the balanced pairs for net and fee.
-
-EDGE CASES & CONSTRAINTS:
-- transfer 100 from "buyer" (balance 100) to "seller" -> succeeds, buyer balance is 0, seller balance is 100.
-- transfer 101 from "buyer" (balance 100, overdraft 0) -> { ok: false, code: "insufficient_funds" }, zero lines added.
-- transfer 50 from "treasury" (balance 0, overdraft 1000) to "buyer" -> succeeds, treasury balance is -50.
-- transfer 12.5 or 0 or -10 -> { ok: false, code: "invalid_amount" }.
-- transfer from "seller" to "seller" -> { ok: false, code: "same_account" }.
-- splitFee(10, 15) -> { net: 9, fee: 1 } (10 * 15 / 100 = 1.5, fee floors to 1, remainder cent goes to net).
-- splitFee(1, 15) -> { net: 1, fee: 0 } (1 cent cannot be split further, so seller keeps it).
-- transferWithFee with feePercent 0 -> writes only the 2-line net pair and 0 fee lines.
-
-FINISH CHECKLIST:
-- balanceOf(entries, account) returns the integer cent balance for that account (tests 1, 2, 3, 5, 6).
-- splitFee(amount, feePercent) returns { net, fee } with net + fee === amount (test 4).
-- transfer(ledger, req) validates inputs and appends a balanced debit and credit pair without mutating input (tests 1, 2, 3, 6).
-- transferWithFee(ledger, req) validates full amount and writes balanced lines for net and fee (tests 4, 5).
+WORDS:
+- minor unit = the smallest coin of a currency. Here, one cent.
+- ledger = a list of money moves. An account balance is the sum of its lines.
+- debit = a negative line. Money leaves an account.
+- credit = a positive line. Money enters an account.
+- double-entry = each move writes a debit and a credit, so all lines sum to 0.
+- overdraft limit = how many cents below zero an account may go.
 
 HINTS:
-- Hint 1: Check Number.isInteger before any math, and remember that a non-integer feePercent should also be rejected in transferWithFee.
-- Hint 2: To check funds, compute the sender's current balance, subtract amount, and compare against -overdraftLimit (using 0 if the account has no entry in overdrafts).
-- Hint 3: In transferWithFee, validate everything once up front, split the amount into net and fee, and append only non-zero balanced pairs (debit from, credit recipient) into a new entries array.
-
+- Hint 1: Start with the checks. Which inputs must be whole numbers, and which must stay inside a range?
+- Hint 2: What is the sender's limit when the account has no overdraft entry? Use that limit when you check the balance after the move.
+- Hint 3: In transferWithFee, check everything first. Then split the amount, and add only the non-zero pairs to a new list.
 ---FILE: src/types.ts (readonly)---
 export interface LedgerEntry {
   txId: string;

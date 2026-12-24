@@ -4,42 +4,55 @@ level: 4
 type: Build Feature
 topic: Distributed Systems & Workers
 title: Token Bucket Rate Limiter with Time Refill
+summary: Build a token bucket rate limiter for a clinic SMS service that allows short bursts up to a cap and refills tokens steadily over elapsed time.
 editableLanguage: rust
 editableFiles: src/solution.rs
 
 ---TASK---
-ACTION:
-BUILD
-
 GOAL:
-Implement a Token Bucket rate limiter struct in Rust that tracks token capacity and refills tokens over elapsed seconds according to a fill rate.
+- Write consume in the TokenBucket struct in src/solution.rs. It answers: does the clinic have enough tokens right now?
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: consume always returns allowed = true without tracking capacity or refilling over time.
-- Expected: Calculates tokens added based on elapsed seconds (elapsed_sec * refill_rate_per_sec), clamps at max_capacity, and permits requests only when tokens >= tokens_requested.
+THE PROBLEM:
+- A dental clinic sends SMS reminders. The SMS provider allows short bursts, then blocks the clinic if too many messages go out at once.
+- Right now consume allows every request and never takes tokens away, so bursts are never blocked.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: Token Bucket algorithm for rate limiting (Search: "token bucket algorithm rate limiting")
-- Syntax: Rust struct with mutable methods (&mut self) and f64 arithmetic (Search: "rust struct mutable method state")
+EXAMPLE:
+- Input: let mut b = TokenBucket::new(10.0, 2.0, 0), then b.consume(5.0, 0).
+- Now: RateLimitResult { allowed: true, remaining_tokens: 10 }
+- Expected: RateLimitResult { allowed: true, remaining_tokens: 5 }
+- Why: the bucket starts full with 10 tokens. Taking 5 leaves 5.
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: Update last_refill_sec whenever refilling occurs.
-- Tip: Clamp current tokens so it never exceeds max_capacity.
-- Tip: When allowed, deduct tokens_requested from available tokens.
+RULES:
+- Tokens come back at refill_rate_per_sec for each second that passed since the last refill.
+- Tokens never go above max_capacity, even after a long idle time.
+- A request is allowed only when the tokens are at least tokens_requested. An allowed request takes its tokens out.
+- A refused request takes no tokens. Its remaining_tokens stays the same.
+- If now_sec is not later than the last refill time, no tokens are added. The time must not go back.
+- Keep part of a token between calls. Half a token earned in one call still counts in the next call.
+- remaining_tokens shows whole tokens only, rounded down.
 
-WHERE TO WORK:
-- Edit: src/solution.rs (Target struct: TokenBucket)
-- Reference: src/types.rs (RateLimitResult)
+NEW IDEA:
+- Old way: a for loop with a mut total variable that adds each number.
+- Its problem: the total is changed in several places, so a small slip gives a wrong sum.
+- The idea: iter().sum() adds up all the items in one expression.
+- How it works: the type on the left tells Rust which number type to use for the sum.
+    fn main() {
+        let sizes = vec![3, 5, 2];
+        let total: i32 = sizes.iter().sum();
+        println!("{}", total); // prints: 10
+    }
 
-HOW TO APPROACH THIS:
-1. On consume, check if now_sec > last_refill_sec.
-2. If time elapsed, add (now_sec - last_refill_sec) as f64 * refill_rate_per_sec, capped at max_capacity, and update last_refill_sec.
-3. Check if tokens >= tokens_requested. If so, deduct and return allowed = true.
-4. Otherwise, return allowed = false with floored remaining tokens.
+WORDS:
+- token bucket = a counter of send permits. It refills at a steady rate, up to a cap.
+- refill = add tokens back for the time that has passed.
+- burst = many requests that arrive at the same moment.
+- f64 = a decimal number type. It keeps parts of a token.
+- floor = round down to a whole number, such as 2.7 becomes 2.
 
-EDGE CASES TO WATCH:
-- Consuming full capacity: remaining tokens drop to 0.
-- Time not advancing: if now_sec <= last_refill_sec, no tokens refilled.
+HINTS:
+- Hint 1: Start with consume in src/solution.rs. Look at what it returns today. It never reads the tokens or the last refill time.
+- Hint 2: A refill counts only the time that moved forward. Think about what must not happen when the time goes back, or when a request is refused.
+- Hint 3: Work in this order: refill, refuse a request of 0 or less, compare tokens with the request, then take tokens out and return the rounded-down count.
 
 ---FILE: src/types.rs (readonly)---
 #[derive(Debug, PartialEq, Eq, Clone)]

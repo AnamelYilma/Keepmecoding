@@ -9,84 +9,48 @@ editableLanguage: typescript
 editableFiles: src/refresh.ts
 
 ---TASK---
-ACTION:
-BUILD
+GOAL:
+- Build login, refresh, logout and isActive in src/refresh.ts.
+- Each token works once. A reused token blocks every token from that login.
 
-REAL-LIFE STORY:
-- A food delivery app keeps customers logged in for weeks. The phone holds a refresh token and trades it for a new one on each use.
-- Last month a fake "coupon" app copied refresh tokens from some phones. The thieves ordered food on saved cards for days, because nothing ever noticed the copied token.
-- refresh token = a long-lived ticket the app sends to get new access. The server keeps a row for each one.
-- rotation = each refresh token works only once. Using it gives back a new token and retires the old one.
-- token family = every token that came from one login, one after another. They share one familyId.
-- reuse = a retired token is sent again. Only two people can have it: the real customer and a thief. The server cannot tell which one is the thief.
-- revoke = block for good. A revoked family can never be used again, so the customer must log in once more.
+THE PROBLEM:
+- A food delivery app keeps you signed in with a refresh token.
+- A thief who copies one must not stay signed in.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Write login, refresh, logout, and isActive in the RefreshTokens class.
-- The app calls the "/auth/refresh" address on the server. This class does the real work behind it.
-- refresh answers one question: may this token be traded for a new one right now, and if not, why not?
+EXAMPLE:
+- Input: const t1 = login("ana", 0), then refresh(t1, 10).
+- Now: t1 is "" and refresh returns code "unknown_token".
+- Expected: t1 is "rt_1". refresh returns { ok: true, token: "rt_2", userId: "ana" }.
+- Why: every refresh trades the old token for a new one.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: login gives back an empty string, refresh always says "unknown_token", and nothing is ever stored or blocked.
-- Expected: login starts a new family. refresh trades a good token for a new one in the same family.
-- Expected: when a retired token comes back, refresh blocks the whole family. The newest token stops working too, so a thief who rotated first is locked out.
+RULES:
+- Make every token id with newId. A token lasts ttlMs and is expired at exactly expiresAt.
+- A used token that comes back returns "reuse_detected", even after it expired. Revoke its whole family.
+- A token from a revoked family returns "family_revoked".
+- Other logins of the same user keep working.
+- An unused old token returns "expired". An empty or unknown token returns "unknown_token".
+- logout revokes the family and returns true. For an unknown token it returns false.
+- isActive is true only if refresh would accept the token now.
 
-LEARN FIRST:
-- Map stores references = map.get gives back the same object that lives inside the Map, not a copy.
-- Change a field on that object, and the Map sees the change. Build a new object with spread, and the Map does not see it until you set it again.
-    const cards = new Map<string, { name: string; fines: number }>();
-    cards.set("c1", { name: "Lea", fines: 0 });
-    const card = cards.get("c1");
-    if (card) card.fines += 5;
-    console.log(cards.get("c1")?.fines); // prints: 5
-    const copy = { ...cards.get("c1")!, fines: 0 };
-    console.log(copy.fines, cards.get("c1")?.fines); // prints: 0 5
+NEW IDEA:
+- Old way: delete a thing once it is spent.
+- Its problem: later you cannot tell "spent" from "never existed".
+- The idea: keep the record and write down when it was used.
+- How it works: a null field means not yet. A number means done.
+    const coupons = new Map([["SAVE5", { usedAt: null as number | null }]]);
+    const c = coupons.get("SAVE5")!;
+    c.usedAt = 42;
+    console.log(coupons.get("SAVE5")?.usedAt, coupons.get("NOPE")?.usedAt); // prints: 42 undefined
 
-BUSINESS LOGIC:
-- login makes a new token with newId(). That first token id is also the familyId. Each login on a new phone gets its own family, so one stolen phone does not log out the laptop.
-- Every new token is valid until now + ttlMs. A token is expired when now is equal to or later than expiresAt.
-- refresh checks in this order. Unknown token gives "unknown_token". A token whose family is revoked gives "family_revoked".
-- Next, a token that was already used gives "reuse_detected" and revokes its whole family. Why the whole family? The thief may already hold the newest token.
-- The reuse check comes before the expiry check. A retired token that shows up late is still proof of theft, so it must still block the family.
-- Last, an expired token gives "expired". Expired is normal, so it does not revoke anything.
-- A good refresh marks the old token as used at now, then makes a new token in the same family for the same user.
-- logout(token) revokes the family of that token and sends back true. An unknown token sends back false. The customer pressed "Log out", so no token from that login may keep working.
-- isActive(token, now) is true only for a token that refresh would accept right now. It changes nothing. Support staff use it to check a customer's report.
-
-TARGET BOUNDARY:
-- Edit: src/refresh.ts, the methods login, refresh, logout, and isActive. You may add private helpers or fields.
-- Reference: src/types.ts has TokenRow, RefreshResult, and seqIds, a test helper that gives "rt_1", "rt_2", and so on. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- A token works at most once. After a successful refresh, the old token is never active again.
-- Once a family is revoked, no token of that family is active, old or new.
-- Revoking one family never touches another family, even of the same user.
-- refresh never throws. Every failure is a RefreshResult with a code. The server then answers 401, the HTTP code for "please log in again".
-
-HOW TO APPROACH THIS:
-1. Draw one family on paper: login gives rt_1, refresh gives rt_2, then rt_1 comes back. Which tokens must stop working, and how will you know them all?
-2. Decide what state you need. Ask: should "revoked" live on each token row, or in one place per family?
-3. Write the order of checks in refresh as a list of questions before you write code. Test it against the late reuse case.
-4. Write isActive last. It is the same questions as refresh, but it changes nothing.
-
-EDGE CASES & CONSTRAINTS:
-- ttlMs 1000. Login at 0, refresh at 999 -> ok, new token "rt_2".
-- Refresh "rt_2" at exactly its expiresAt 1999 -> { ok: false, code: "expired" }.
-- Refresh "rt_1" again after it was rotated -> "reuse_detected". Then refresh "rt_2" -> "family_revoked".
-- rt_1 was rotated at 100 and comes back at 1000, after its own expiry -> still "reuse_detected", and rt_2 is revoked. This is the main trap.
-- Phone and laptop of the same user. Reuse on the phone -> the laptop token still refreshes fine.
-- refresh("") or refresh("rt_999") -> "unknown_token". logout("nope") -> false.
-
-FINISH CHECKLIST:
-- login(userId, now) stores a token row that starts a new family and returns its id (tests 1, 5).
-- refresh(token, now) returns a RefreshResult and follows the check order (tests 1 to 7).
-- logout(token) revokes the family and returns true, or false for an unknown token (tests 4, 7).
-- isActive(token, now) returns true only for a usable token (tests 1, 2).
+WORDS:
+- refresh token = a long-lived ticket you trade for a new one, so you stay signed in.
+- family = all tokens that came from one login.
+- revoke = switch off for good.
 
 HINTS:
-- Hint 1: Start from test 2. The old token rt_1 cannot point you to rt_2, but both rows hold the same familyId.
-- Hint 2: Store "revoked" once per family, not on each token row. Then one write blocks every token of the family, even rows you never look at.
-- Hint 3: The order in refresh is: find the row, check the family, check "used", check expiry, then mark used and make the next token.
+- Hint 1: Read TokenRow. Each field answers one question about a token.
+- Hint 2: You also need to remember which families are blocked.
+- Hint 3: In refresh, check: known, family blocked, already used, expired. Only then trade it.
 
 ---FILE: src/types.ts (readonly)---
 export interface TokenRow {

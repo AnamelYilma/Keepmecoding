@@ -9,83 +9,59 @@ editableLanguage: go
 editableFiles: view.go
 
 ---TASK---
-ACTION:
-FIX BUG
-
-REAL-LIFE STORY:
-- A food delivery app has three kinds of users for one order: the customer, the courier, and the restaurant.
-- The courier needs the phone and address. The restaurant needs the dishes and a name for the bag.
-- Two bugs reached production. A new staff role, not on any list yet, got the full order, platform fee included.
-- And a screen that shows two views of one order showed the second view almost empty.
-- role = the kind of user, read from the login token as text, like "courier".
-- platform fee = the part of the price the app keeps. It is a business secret.
-- view = the order as one role sees it: a map with only the allowed fields.
-
 GOAL:
 - Fix FilterFields and OrderView in view.go.
-- OrderView answers one question: which fields of this order may this role see?
+- Together they return only the fields this role may see.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: an unknown role gets every field of the order. Making a second view from the same map gives a view with fields missing.
-- Expected: an unknown role gets ErrUnknownRole and no data. Every view is built fresh, and the map it came from stays the same.
 
-LEARN FIRST:
-- Map sharing = when you pass a map to a function, the function gets the same map, not a copy. A delete inside it changes the caller's map.
-- nil map = a map variable that was never made. You can read it, but writing to it panics. panic = a Go crash that stops the request.
-- Use make to get a new, empty map that you own.
-    package main
+THE PROBLEM:
+- A food app shows each role only some order fields.
+- Right now an unknown staff role gets the whole order, including the platform fee.
+- A screen with two views of one order shows the second almost empty.
 
-    import "fmt"
+EXAMPLE:
+- Input: one order map. A courier view is built first, then a restaurant view, from the same map.
+- Now: each view has 2 fields, and the order map has 2 left.
+- Expected: the courier view has 6 fields, the restaurant view has 4, and the order map still has 9.
+- Why: each view is copied from the full order, so no view removes fields from another.
 
-    func dropB(m map[string]int) {
-        delete(m, "b")
+
+RULES:
+- A role sees only the fields on its visibleFields list. A field on no list is never shown, like platformFeeCents.
+- An unknown role gets nil and ErrUnknownRole. This includes "", "Courier" with a capital letter, and "admin".
+- FilterFields never changes the map it gets. It returns a new map.
+- FilterFields returns an empty map, not nil, for a nil map or an empty allowed list.
+- Known roles always get a real map, never nil.
+
+NEW IDEA:
+- Old way: remove the unwanted keys from the map you were given.
+- Its problem: the caller's map loses keys too, so the next user of that map gets less data.
+- The idea: make a new, empty map, and copy in only the keys you want.
+- How it works: make creates a map that you own. Writes to it never change the original map.
+    func onlyEven(m map[string]int) map[string]int {
+        out := make(map[string]int)
+        for k, v := range m {
+            if v%2 == 0 {
+                out[k] = v
+            }
+        }
+        return out
     }
+    scores := map[string]int{"ana": 4, "ben": 7, "cy": 10}
+    evens := onlyEven(scores)
+    fmt.Println(len(evens), len(scores)) // prints: 2 3
 
-    func main() {
-        stock := map[string]int{"a": 1, "b": 2}
-        dropB(stock)
-        fmt.Println(stock) // prints: map[a:1]
-
-        var empty map[string]int
-        fmt.Println(empty["x"], len(empty)) // prints: 0 0
-
-        fresh := make(map[string]int)
-        fresh["x"] = 7
-        fmt.Println(fresh) // prints: map[x:7]
-    }
-
-BUSINESS LOGIC:
-- A role sees only the fields on its list in visibleFields. A new field then stays hidden until someone adds it to a list on purpose.
-- platformFeeCents is on no list, so no role ever sees it. Couriers and restaurants who see the fee start to argue about their pay.
-- An unknown role gets ErrUnknownRole and a nil map. This includes "", "Courier" with a capital C, and "admin". When the server is unsure, it must show nothing, not everything.
-- FilterFields must never change the map it gets. One screen builds several role views from the same map, one after another.
-- FilterFields always returns a real map, even for nil input or an empty list. A nil map turns into "null" in JSON, and the phone app expects "{}".
-
-WHERE TO WORK:
-- Edit: view.go, functions FilterFields and OrderView. toMap already works, keep it.
-- Reference: types.go has the Order struct, visibleFields, ErrUnknownRole and sampleOrder for the tests. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Read OrderView and follow a role that is not in visibleFields. Where does it go, and what does it send back?
-2. Read FilterFields and ask: whose map does delete change?
-3. Decide where the view should live so the input map is only read, never written.
-4. Run test 3 in your head: one map, then a courier view, then a restaurant view.
-
-EDGE CASES TO WATCH:
-- OrderView(sampleOrder(), "courier") -> id, restaurant, customerName, customerPhone, deliveryAddress, courierPayCents.
-- OrderView(order, "") or "Courier" or "admin" -> nil, ErrUnknownRole.
-- One map, courier view then restaurant view -> 6 fields, then 4 fields. The map still has all 9.
-- FilterFields(nil, []string{"id"}) -> an empty map, not nil.
-- FilterFields(m, nil) -> an empty map.
-
-FINISH CHECKLIST:
-- FilterFields(m, allowed) returns a new map with only the allowed keys, and never changes m (tests 3 and 4).
-- OrderView(o, role) returns the role's view, or nil and ErrUnknownRole (tests 1, 2 and 5).
+WORDS:
+- role = the kind of user, read from the login token, like "courier".
+- platform fee = the part of the price that the app keeps. It is a business secret.
+- view = the order as one role sees it: a map with only the allowed fields.
+- allowlist = a fixed list of names that are allowed. Anything not on it is hidden.
+- nil map = a map that was never made. Writing to it panics.
 
 HINTS:
-- Hint 1: In OrderView, read the "not ok" branch and its comment. Ask who sees the data when the role is unknown.
-- Hint 2: Deleting from the input works on the caller's map. Think about the opposite direction: start empty and add.
-- Hint 3: FilterFields has three steps. Get a map you own. Walk the allowed names and copy only the ones the input has. Return your map.
+- Hint 1: In OrderView, read the branch for a role that is not on the list. Ask who would see the data in that branch.
+- Hint 2: Removing keys changes the caller's map. Try the opposite: start with an empty map you own, then add only what is allowed.
+- Hint 3: FilterFields has three steps. Make a new map first. Then walk the allowed names, copy the ones the input has, and return the new map.
 
 ---FILE: types.go (readonly)---
 package main

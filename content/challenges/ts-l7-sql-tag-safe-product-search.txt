@@ -9,95 +9,49 @@ editableLanguage: typescript
 editableFiles: src/sql.ts
 
 ---TASK---
-ACTION:
-BUILD
+GOAL:
+- Build sql, join, toQuery, orderBy and searchProducts in src/sql.ts.
+- Text typed by a customer must never become part of the database command.
 
-REAL-LIFE STORY:
-- An online shop has a product search. Customers pick a category, a sort order like "price, low to high", and how many items to show.
-- An older search page glued the customer's text right into the SQL. Someone typed a quote and some SQL into the category box.
-- The page then showed products from every other shop on the platform.
-- SQL injection = user text gets read as part of the SQL command, so the user can change what the command does.
-- placeholder = a marker like $1 in the SQL text. The database fills it with a value from a separate list, and never reads that value as SQL.
-- allowlist = a fixed list of the only choices we accept. Everything not on the list is refused.
+THE PROBLEM:
+- A shop lets customers search products.
+- Glued text lets a customer rewrite the command.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Build sql, join, toQuery, orderBy and searchProducts in src/sql.ts. The question: can any customer text change the meaning of our SQL?
-- Your code does not talk to a database. It returns the SQL text and the values list. The database driver gets both later.
+EXAMPLE:
+- Input: toQuery(sql`x = ${"a' OR 1=1"}`).
+- Now: text is "" and values is [].
+- Expected: text "x = $1", values ["a' OR 1=1"].
+- Why: the typed text stays a value.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: every function is an empty stub, so the search page sends no query.
-- Expected: every customer value travels in the values list and appears in the text only as $1, $2, $3.
-- Expected: the sort column and direction come only from our allowlist. A bad sort or a bad page size gets a clear error result.
+RULES:
+- Placeholders are $1, $2 and so on, in order, also across nested fragments. Even "" is a value.
+- join puts the separator only between fragments. No fragments gives an empty query.
+- orderBy returns "ORDER BY <column> ASC" or DESC, or null. Sort keys are only SORT_COLUMNS' own keys. dir is exactly "asc" or "desc".
+- The search text is "SELECT id, name, price_cents FROM products WHERE shop_id = $1", then " AND category = $2" for a category, then " ORDER BY ..." and " LIMIT $n".
+- Success is { ok: true, query }. Defaults are "newest", "desc" and limit 20. An empty category adds nothing.
+- A bad sort or dir gives { ok: false, code: "bad_sort" }.
+- A limit above 100 becomes 100. Below 1 or not whole gives code "bad_limit".
 
-LEARN FIRST:
-- Tagged template = a function called with a template literal right after its name, like shout`...`.
-- JavaScript does not build the string first. It hands your function the fixed text pieces and the ${} values as two separate lists.
-- So your function decides what to do with each value.
-- There is always one more text piece than values.
-    function shout(strings: TemplateStringsArray, ...values: unknown[]): string {
-      console.log(JSON.stringify(strings), JSON.stringify(values));
-      let out = strings[0];
-      values.forEach((v, i) => {
-        out += String(v).toUpperCase() + strings[i + 1];
-      });
-      return out;
+NEW IDEA:
+- Old way: a template string mixes your text and the values into one string.
+- Its problem: afterwards you cannot tell them apart.
+- The idea: a tag function receives the text pieces and the values separately.
+- How it works: put the function name right before the backtick.
+    function peek(strings: TemplateStringsArray, ...values: unknown[]) {
+      console.log(strings.length, values.length);
     }
-    const pet = "cat";
-    const food = "fish";
-    console.log(shout`My ${pet} likes ${food}.`);
-    // prints: ["My "," likes ","."] ["cat","fish"]
-    // prints: My CAT likes FISH.
+    peek`I have ${3} cats and ${1} dog`; // prints: 3 2
 
-BUSINESS LOGIC:
-- Every ${} value becomes a placeholder, never SQL text. Even "x' OR '1'='1" is then only a strange category name with no products.
-- A fragment can go inside another fragment, like sql`WHERE ${conditions}`. Its text joins the outer text and its values join the outer values.
-- Number the placeholders only once, in toQuery, for the whole query. If each small fragment counts from $1, two conditions both say $1, and the wrong value is used.
-- A placeholder can hold a value, but never a column name or a word like ASC. ORDER BY $3 sorts every row by the same fixed value, so the sort silently does nothing.
-- So the sort column comes from SORT_COLUMNS. The customer sends a key like "price", and we put our own column name "price_cents" in the text.
-- Look up only own keys of SORT_COLUMNS. own key = a key written in the object itself, not one every object gets for free.
-- Every plain object has hidden keys like "constructor" and "toString". They must not count as columns.
-- Direction must be exactly "asc" or "desc". Anything else, even "asc; DROP TABLE products", is refused with code "bad_sort".
-- Missing sort means "newest". Missing direction means "desc". New products first is what most shoppers want.
-- The page size (limit) defaults to 20 and is capped at 100. A huge limit would make one request load the whole catalog.
-- A limit that is not a whole number, or is less than 1, gets code "bad_limit". 2.5 items per page has no meaning.
-- Only add the category condition when category is a non-empty string. Empty means "all categories".
-- shopId comes from our own server, not from the customer's form. It is always the first condition, so a search never shows another shop's products.
-
-TARGET BOUNDARY:
-- Edit: src/sql.ts, the functions sql, join, toQuery, orderBy and searchProducts.
-- Reference: src/types.ts has Part, Sql, Query, SearchInput, SearchResult, SORT_COLUMNS and the isSql helper. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- No customer value ever appears in the text. The text holds only our own words, our own column names, and $n.
-- The values list has exactly one entry for each $n, in the same order. $1 is values[0].
-- Placeholder numbers in one query are 1, 2, 3 with no gap and no repeat.
-- A refused search returns an error result. It never returns a query with a guessed default.
-
-HOW TO APPROACH THIS:
-1. Start with sql and toQuery only. Decide what a fragment keeps: finished text with numbers, or pieces that still wait for numbers?
-2. Test nesting in your head: a fragment with one value placed inside a fragment with two values. Which numbers must each get?
-3. Then orderBy. Ask: which part of ORDER BY can be a placeholder, and which part must be our own trusted text?
-4. Last, searchProducts. Check every input before you build anything, then put the fragments together.
-
-EDGE CASES & CONSTRAINTS:
-- sql`email = ${"ana@shop.com"} AND age > ${18}` -> text "email = $1 AND age > $2", values ["ana@shop.com", 18].
-- Two fragments with one value each, placed in one query -> $1 and $2, never $1 twice.
-- join of an empty list -> text "" and values [].
-- sort "constructor" or "price; DROP TABLE products" -> { ok: false, code: "bad_sort" }.
-- limit 100 -> 100. limit 101 -> 100. limit 0, -5 or 2.5 -> { ok: false, code: "bad_limit" }.
-- category "" -> no category condition.
-
-FINISH CHECKLIST:
-- sql(strings, ...values) returns an Sql fragment, and keeps nested fragments as SQL (tests 1, 2).
-- join(fragments, separator) returns one fragment with the separator between parts (test 3).
-- toQuery(fragment) returns { text, values } with $1, $2, ... in order (tests 1 to 3).
-- orderBy(sort, dir) returns a fragment from SORT_COLUMNS, or null (test 6).
-- searchProducts(shopId, input) returns { ok: true, query } or { ok: false, code } (tests 4 to 7).
+WORDS:
+- SQL injection = typed text that changes the database command.
+- placeholder = a mark like $1 where the driver puts a value safely.
+- fragment = a piece of a query.
+- allowlist = the fixed list of accepted choices.
 
 HINTS:
-- Hint 1: Look at the Part type in types.ts. A fragment is a list of text parts and value parts. Nothing is numbered yet.
-- Hint 2: When a ${} value is itself a fragment, copy its parts in. Do not wrap it as one value. isSql tells you which case you have.
-- Hint 3: toQuery is the only function that sees the whole query, so only it can number. Keep one values list for the whole query. A number comes from that list, not from the fragment.
+- Hint 1: Read the Part type. There are only two kinds of pieces.
+- Hint 2: Numbers can be given only when the whole query is known.
+- Hint 3: Build sql and toQuery first, then join, then orderBy, then the search.
 
 ---FILE: src/types.ts (readonly)---
 // A fragment is a list of parts. Placeholders get numbers only in toQuery.

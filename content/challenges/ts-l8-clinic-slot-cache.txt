@@ -9,82 +9,51 @@ editableLanguage: typescript
 editableFiles: src/cache.ts
 
 ---TASK---
-ACTION:
-BUILD
+GOAL:
+- Build createSlotCache in src/cache.ts.
+- It must give a doctor's free slots from a cache, with one database load at a time per doctor.
 
-REAL-LIFE STORY:
-- A clinic booking site shows how many open appointment slots each doctor has today.
-- Hundreds of patients refresh the page at 08:00. When a doctor's cached summary expires, every request misses at once and hits the scheduling database together.
-- If a nurse updates a doctor's schedule while a slow query is running, the slow query can finish last and write old slot counts back into the cache.
-- cache-aside = check the cache first, and on a miss load from the database and store the result.
-- cache miss = when a key is not in the cache or has expired, so the app must load from the database.
-- stampede = when a popular entry expires and many callers miss at the same time, sending duplicate queries.
-- in-flight = a database load that has started and has not finished yet.
-- TTL = time to live, how long a cached summary stays fresh before expiring.
-- generation = a per-key counter that goes up on each invalidation, so an older load knows not to save its stale result.
+THE PROBLEM:
+- A clinic page shows free appointment times.
+- When a saved answer expires, many visitors hit the database at once.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Implement createSlotCache in src/cache.ts, returning get, invalidate, size, and inFlightCount.
-- The question get answers: can I return a fresh cached summary, await a load already running for this doctor, or start one shared load?
+EXAMPLE:
+- Input: two get("dr-1") calls while the first load is still running.
+- Now: both return code "load_failed" with "not implemented".
+- Expected: load runs once, and both get the same slots.
+- Why: the second call waits for the first load.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: createSlotCache returns empty stubs, so every call fails or reports 0.
-- Expected: fresh hits return source "cache" without calling load. Concurrent misses for the same doctor share one promise. Failed loads return { ok: false, code: "load_failed", message } without caching. Invalidating during a load blocks stale writes.
+RULES:
+- A success is { ok: true, value, source }. source is "loader" for a fresh load and "cache" for a saved one.
+- A saved value is used until ttlMs passes. At exactly ttlMs, load again. With ttlMs 0, save nothing.
+- A failed load is not saved. Every waiting call gets { ok: false, code: "load_failed", message } with the error's message.
+- invalidate(doctorId) drops the saved value. A load already running must not be saved, but its callers still get it.
+- A get after invalidate starts a new load. The old load ending must not remove the new one.
+- Different doctors load at the same time. An unknown doctor in invalidate is safe.
+- size() counts saved values. inFlightCount() counts running loads.
 
-LEARN FIRST:
-- Shared in-flight promise = store a pending Promise in a Map before awaiting it, so concurrent callers share the same async work.
-    let calls = 0;
-    const pending = new Map<string, Promise<number>>();
-    async function loadTemp(city: string): Promise<number> {
-      const existing = pending.get(city);
-      if (existing) return existing;
-      const p = Promise.resolve().then(() => { calls++; return 22; }).finally(() => pending.delete(city));
-      pending.set(city, p);
-      return p;
+NEW IDEA:
+- Old way: save only finished results.
+- Its problem: while the work runs, nothing is saved, so others start it again.
+- The idea: a promise is a value. You can keep it and hand it to many callers.
+- How it works: everyone who awaits the same promise gets the same result.
+    const bake = new Promise<string>((done) => setTimeout(() => done("bread"), 10));
+    async function eat(name: string) {
+      return name + " ate " + (await bake);
     }
-    Promise.all([loadTemp("oslo"), loadTemp("oslo")]).then((r) => console.log(r, calls)); // prints: [22, 22] 1
+    Promise.all([eat("Sam"), eat("Ola")]).then((r) => console.log(r.join(", ")));
+    // prints: Sam ate bread, Ola ate bread
 
-BUSINESS LOGIC:
-- A hit before expiresAt returns { ok: true, value, source: "cache" } without calling load. At or after expiresAt, the entry is expired and must reload.
-- Concurrent misses for the same doctorId share one in-flight promise. Store that promise in the in-flight Map before the first await, otherwise two callers both start separate loads.
-- If load rejects, never cache the error. Remove the key from the in-flight Map, return { ok: false, code: "load_failed", message } to all waiters, and let the next call retry.
-- Calling invalidate(doctorId) removes the cached entry, bumps the key's generation, and removes any active in-flight entry so new callers do not join a stale load.
-- When an older load finishes after an invalidation, its generation no longer matches, so it must not write to the cache or delete a newer load's in-flight entry.
-- Different doctors must load in parallel without waiting for each other.
-
-TARGET BOUNDARY:
-- Edit: src/cache.ts, function createSlotCache.
-- Reference: src/types.ts has SlotSummary, CacheResult, SlotCacheOptions, SlotCache, and createDeferred. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- get never throws or rejects on loader failure; it always resolves to a CacheResult.
-- At most one loader promise runs per doctorId unless invalidate replaced it.
-- Stale data from before an invalidation never enters the cache after that invalidation.
-- inFlightCount returns to 0 once all active loads settle.
-
-HOW TO APPROACH THIS:
-1. Keep three Maps inside createSlotCache: cached entries (value + expiresAt), in-flight promises, and generation numbers.
-2. In get, check the entry cache first using now(). Next, check the in-flight Map and return any existing promise.
-3. Build the loader wrapper promise, store it in the in-flight Map before awaiting, and attach cleanup that only deletes your own promise.
-4. Before writing to the entry cache, verify that ttlMs > 0 and that the key's generation matches the one captured when the load started.
-
-EDGE CASES & CONSTRAINTS:
-- Hit at now < expiresAt -> source is "cache", load not called.
-- Call at now === expiresAt -> expired, calls load and returns source "loader".
-- 2 concurrent misses for "dr-1" -> 1 load call, both resolve with the loaded value.
-- Loader rejects -> all waiters get { ok: false, code: "load_failed", message }, size() stays 0, next get retries.
-- invalidate("dr-1") while load is pending -> old load resolves for its callers, but size() stays 0 and next get loads fresh data.
-- ttlMs <= 0 -> never caches, every get calls load.
-
-FINISH CHECKLIST:
-- get(doctorId) handles TTL hits, exact expiry, shared in-flight promises, and rejected loads (tests 1 to 3, 5, 6).
-- invalidate(doctorId) bumps generation and blocks stale write-backs (test 4).
-- size() and inFlightCount() reflect live cache and active promise counts (tests 2 to 6).
+WORDS:
+- cache = a saved copy of data, so the database is asked less.
+- TTL = how long a saved copy may be used.
+- in-flight = started and not finished yet.
+- invalidate = mark a saved copy as no longer valid.
 
 HINTS:
-- Hint 1: If you await load(doctorId) before calling inFlight.set(doctorId, promise), concurrent callers will miss the Map and start duplicate loads.
-- Hint 2: Wrap load(doctorId) in an async helper that catches errors into { ok: false, code: "load_failed", message }. Store that promise in inFlight before any await, then return it.
-- Hint 3: Capture the doctor's generation before starting the async work. In finally, remove the in-flight entry only if it is still your promise. On success, save to the cache only when the TTL is positive and the generation still matches.
+- Hint 1: List what the cache must remember: saved values, and also loads that are running.
+- Hint 2: An old load needs a way to know that someone called invalidate after it started.
+- Hint 3: In get: fresh value, then running load, then a new load. When it ends, check it is still current before saving.
 
 ---FILE: src/types.ts (readonly)---
 export interface SlotSummary {

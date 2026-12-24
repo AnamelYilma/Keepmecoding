@@ -4,42 +4,48 @@ level: 3
 type: Build Feature
 topic: Database & SQL Schemas
 title: API Pagination Query Parser with Boundary Clamping
+summary: Clamp the page and limit values for an API list in Rust, then compute the SQL offset so bad numbers never reach the database.
 editableLanguage: rust
 editableFiles: src/solution.rs
 
 ---TASK---
-ACTION:
-BUILD
-
 GOAL:
-Parse and clamp pagination query parameters (page and limit) into safe database SQL query offset and limit values in Rust.
+- Write parse_pagination in src/solution.rs. It cleans up page and limit, then computes the offset.
+- Return PaginationParams with safe page, limit, and offset values.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: Uses default constants (page: 1, limit: 20, offset: 0) without processing inputs.
-- Expected: Clamps page to >= 1 (default 1) and limit to range [1, 100] (using clamp(1, 100)), calculating offset = (page - 1) * limit.
+THE PROBLEM:
+- A web API lets clients ask for one page of results at a time.
+- Right now the function ignores its inputs. A page of -1 or a limit of 500 is not fixed, so the database gets bad values.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: SQL OFFSET and LIMIT pagination formulas (Search: "sql offset limit pagination formula")
-- Syntax: Rust i64 clamp method and arithmetic (Search: "rust number clamp min max")
+EXAMPLE:
+- Input: parse_pagination(2, 25).
+- Now: PaginationParams { page: 1, limit: 20, offset: 0 }
+- Expected: PaginationParams { page: 2, limit: 25, offset: 25 }
+- Why: page 2 starts after the 25 rows of page 1.
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: When page is 1, offset is always 0.
-- Tip: If page is 0 or negative, clamp it to 1. If limit is less than 1, clamp it to 1. If limit exceeds 100, clamp to 100.
+RULES:
+- A page below 1 becomes 1. parse_pagination(-1, 500) gives page 1.
+- A limit below 1 becomes 1. A limit above 100 becomes 100.
+- Offset is the number of rows on all earlier pages. Page 1 has offset 0.
+- Keep the PaginationParams struct as it is.
 
-WHERE TO WORK:
-- Edit: src/solution.rs (Target function: parse_pagination)
+NEW IDEA:
+- Old way: subtract with a normal minus, then check for a negative result with an if.
+- Its problem: with unsigned numbers, a result below zero makes the program crash in debug builds.
+- The idea: saturating_sub stops at zero instead of going below it.
+- How it works: the result is never less than zero for unsigned numbers.
+    let a: u8 = 3;
+    println!("{}", a.saturating_sub(5)); // prints: 0
 
-HOW TO APPROACH THIS:
-1. Ensure page is at least 1 (e.g., if page < 1 { 1 } else { page }).
-2. Clamp limit to the inclusive range [1, 100] using limit.clamp(1, 100).
-3. Calculate offset as (safe_page - 1) * safe_limit.
-4. Construct and return PaginationParams.
+WORDS:
+- page = one fixed-size slice of a long list of rows.
+- limit = the most rows one page may show.
+- offset = how many rows to skip before the current page starts.
 
-EDGE CASES TO WATCH:
-- Zero or negative page: page = -1 -> page = 1, offset = 0.
-- Extreme limit: limit = 500 -> limit = 100.
-- Zero limit: limit = 0 -> limit = 1.
-
+HINTS:
+- Hint 1: Find parse_pagination in src/solution.rs. It returns fixed defaults right now.
+- Hint 2: Page only has a lower bound. Limit has a lower bound and an upper bound.
+- Hint 3: Work in this order: fix the page, fix the limit, compute the offset from the fixed values, then build the struct.
 ---FILE: src/solution.rs---
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct PaginationParams {

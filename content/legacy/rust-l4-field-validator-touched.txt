@@ -4,43 +4,59 @@ level: 4
 type: Build Feature
 topic: Distributed Systems & Workers
 title: Exponential Backoff and Retry State Machine
+summary: Work out how long a failed payment webhook waits before its next try, and when the portal should stop retrying.
 editableLanguage: rust
 editableFiles: src/solution.rs
 
 ---TASK---
-ACTION:
-BUILD
-
 GOAL:
-Build an exponential backoff retry decision engine in Rust that calculates the next delay in milliseconds, clamps to maximum duration, and enforces maximum retry limits.
+- Write calculate_backoff in src/solution.rs. It answers: should the portal retry this failed webhook, and how long should it wait first?
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: The function stub returns default zero values without calculating progressive backoff delays or capping retries.
-- Expected: calculate_backoff multiplies initial_ms by multiplier for each completed attempt, clamps the result to max_ms, and sets should_retry to false once max_retries is reached.
+THE PROBLEM:
+- A school portal sends fee updates to a payment webhook. When the call fails, the portal must try again later.
+- Waiting too little floods a down server. Waiting forever leaves the update stuck.
+- Right now calculate_backoff never asks for a retry, so failed webhooks are never sent again.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: Exponential backoff algorithm for network resilience (Search: "exponential backoff retry algorithm rust")
-- Syntax: Rust structs, type casting (u64 / f64), and cmp min (Search: "rust u64 f64 min clamp")
+EXAMPLE:
+- Input: let cfg = BackoffConfig { initial_ms: 100, max_ms: 1000, multiplier: 2.0, max_retries: 3 }; calculate_backoff(&cfg, 0)
+- Now: RetryDecision { should_retry: false, next_delay_ms: 0, attempt: 0 }
+- Expected: RetryDecision { should_retry: true, next_delay_ms: 100, attempt: 1 }
+- Why: attempt 0 is the first retry. It waits initial_ms, 100 ms.
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: For attempt 0 (first retry after initial failure), the delay is initial_ms.
-- Tip: Clamp calculated delay so it never exceeds max_ms.
-- Tip: If attempt >= max_retries, return should_retry: false and next_delay_ms: 0.
+RULES:
+- Each earlier attempt multiplies the wait by multiplier. Attempt 2 with multiplier 2.0 and 100 ms waits 400 ms.
+- The wait never goes above max_ms, even when the growth would be larger.
+- An attempt equal to max_retries or more stops the retries.
+- When retries stop, should_retry is false, next_delay_ms is 0, and attempt is the value that was passed in.
+- When a retry is allowed, attempt is the value passed in plus 1.
 
-WHERE TO WORK:
-- Edit: src/solution.rs (Target function: calculate_backoff)
-- Reference: src/types.rs (readonly BackoffConfig and RetryDecision structs)
+NEW IDEA:
+- Old way: a chain of if and else if lines that test one number.
+- Its problem: the chain is long, and a case can be missed without any warning.
+- The idea: match tests a value against patterns. The _ pattern catches everything else.
+- How it works: each arm runs for the first pattern that fits. Ranges like 70..=89 include both ends.
+    fn main() {
+        let score = 75;
+        let grade = match score {
+            90..=100 => "A",
+            70..=89 => "B",
+            _ => "C",
+        };
+        println!("{}", grade); // prints: B
+    }
 
-HOW TO APPROACH THIS:
-1. Check if attempt >= cfg.max_retries. If so, return should_retry: false with 0 delay.
-2. Calculate delay: initial_ms * (multiplier ^ attempt).
-3. Clamp delay to max_ms.
-4. Return RetryDecision with should_retry: true, clamped next_delay_ms, and attempt + 1.
+WORDS:
+- webhook = a message one server sends to another when something happens.
+- backoff = a wait that grows after each failed try.
+- multiplier = the number the wait is multiplied by after each try.
+- max_ms = the longest wait allowed, in milliseconds.
+- max_retries = the number of tries after which the portal stops.
+- ms = milliseconds. One second is 1000 ms.
 
-EDGE CASES TO WATCH:
-- Max retries reached: attempt >= max_retries returns should_retry: false.
-- Attempt 0: returns initial_ms with attempt = 1.
-- Excessive delay: large multipliers clamp cleanly to max_ms.
+HINTS:
+- Hint 1: Start with calculate_backoff in src/solution.rs. Find the check that stops the retries, and decide whether it runs before any math.
+- Hint 2: Each earlier attempt grows the wait once. Think about how many times the multiplier must be applied for a given attempt.
+- Hint 3: Work in this order: stop when attempt reaches max_retries, grow the wait, cap it at max_ms, then return the decision with the next attempt number.
 
 ---FILE: src/types.rs (readonly)---
 #[derive(Debug, PartialEq, Clone)]

@@ -9,32 +9,34 @@ editableLanguage: go
 editableFiles: api.go
 
 ---TASK---
-ACTION:
-FIX BUG
-
-REAL-LIFE STORY:
-- A bank app lets customers send money between accounts. The Go server checks the request, then the bank service moves the money.
-- Today even a perfect transfer fails, so customers cannot pay their rent.
-- Support also gets many "500 server error" tickets. Most are just a wrong account number or not enough money.
-- One customer even saw "db timeout at 10.0.0.5" on the phone. That is a private server address.
-- wrapping an error = adding context to it with fmt.Errorf("...: %w", err). The original error is still inside.
-- sentinel error = one fixed error value everybody compares with, like ErrAccountNotFound.
-- 400 = the request is wrong. 404 = not found. 422 = the request is fine, but a business rule says no. 500 = the server broke.
-
 GOAL:
 - Fix ValidateTransfer and ToResponse in api.go.
-- ValidateTransfer answers: is this request good? ToResponse answers: which status code and body belong to this error?
+- ValidateTransfer answers: is this transfer request good? ToResponse answers: which HTTP status and body belong to this error?
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: a valid transfer is still reported as an error, so no money moves.
-- Current: errors that come back from the bank service always become 500.
-- Current: the 500 body shows the internal error text to the customer.
-- Expected: ValidateTransfer returns a real nil for a valid request. A bad request still gets one ValidationError with every problem.
-- Expected: ToResponse finds the real error inside any wrapping and picks 400, 404, 422 or 500.
-- Expected: the 500 body only has the safe, fixed message.
+THE PROBLEM:
+- A bank app lets customers send money between accounts. Good transfers fail today, so customers cannot pay their rent.
+- Errors are wrong too. Most show as a server error, and one customer saw a private server address in the text.
 
-LEARN FIRST:
-- errors.Is and errors.As = they look inside wrapped errors. A plain == or a type assertion only looks at the outer layer.
+EXAMPLE:
+- Input: ValidateTransfer(TransferRequest{From: "acc_1", To: "acc_2", AmountCents: MaxTransferCents}).
+- Now: an error, so a valid transfer is refused.
+- Expected: nil.
+- Why: this request is valid, so the function must return a real nil error.
+
+RULES:
+- A valid request returns a real nil error.
+- A bad request returns one ValidationError with every bad field. Field codes: "required", "same_account", "must_be_positive" and "too_large".
+- MaxTransferCents is 500000, which is 5000.00. Exactly that amount is allowed.
+- ToResponse must find the real error inside a wrapped error, however many layers there are.
+- A ValidationError gives 400 with "validation_failed" and its fields.
+- ErrAccountNotFound gives 404 with "account_not_found". ErrInsufficientFunds gives 422 with "insufficient_funds".
+- Any other error gives 500 with "internal_error" and the fixed message. Never put the error text in the body.
+
+NEW IDEA:
+- Old way: "if err == ErrOverdue" to find one known error.
+- Its problem: after fmt.Errorf wraps the error with %w, the outer error is new. The == check fails.
+- The idea: errors.Is looks through the wrapped layers for the same value.
+- How it works: the check unwraps the error step by step, until it finds the match or runs out.
     package main
 
     import (
@@ -42,72 +44,24 @@ LEARN FIRST:
         "fmt"
     )
 
-    var ErrClosed = errors.New("shop closed")
-
-    type LateError struct{ Minutes int }
-
-    func (e *LateError) Error() string { return "late" }
+    var ErrOverdue = errors.New("book is overdue")
 
     func main() {
-        a := fmt.Errorf("open door: %w", ErrClosed)
-        fmt.Println(a == ErrClosed, errors.Is(a, ErrClosed)) // prints: false true
-
-        b := fmt.Errorf("bus: %w", &LateError{Minutes: 7})
-        var late *LateError
-        if errors.As(b, &late) {
-            fmt.Println(late.Minutes) // prints: 7
-        }
-    }
-- Typed nil = an interface value is nil only when it holds nothing at all. An error that holds a nil *LateError is not a nil error.
-    package main
-
-    import "fmt"
-
-    type LateError struct{ Minutes int }
-
-    func (e *LateError) Error() string { return "late" }
-
-    func main() {
-        var p *LateError
-        var err error = p
-        fmt.Println(p == nil, err == nil) // prints: true false
+        err := fmt.Errorf("return book: %w", ErrOverdue)
+        fmt.Println(err == ErrOverdue, errors.Is(err, ErrOverdue)) // prints: false true
     }
 
-BUSINESS LOGIC:
-- The field checks in ValidateTransfer are already right. Keep them. They list every problem at once, so the customer fixes the form in one try.
-- The limit is MaxTransferCents, which is 5000.00. Exactly 5000.00 is allowed. Bigger amounts need a phone check, by bank policy.
-- A valid request must give a true nil error. Otherwise the server rejects good transfers and customers cannot pay.
-- Status codes: ValidationError 400 "validation_failed", ErrAccountNotFound 404 "account_not_found", ErrInsufficientFunds 422 "insufficient_funds", anything else 500 "internal_error". The app picks its screen by this code.
-- The bank service wraps its errors to add context for the logs. ToResponse must still recognize them.
-- Build every body with newBody, so every error has the same shape and a safe message.
-- For 500, never put err.Error() in the body. It can hold server details that strangers must not see.
-
-WHERE TO WORK:
-- Edit: api.go, functions ValidateTransfer and ToResponse.
-- Reference: errors.go has the sentinel errors, ValidationError, the ErrorBody shape, newBody, MaxTransferCents, and the Bank service that wraps errors. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Start with ValidateTransfer. Ask: when there is no problem, what value does the function really return?
-2. Read Bank.Transfer in errors.go. What does an error look like by the time it reaches ToResponse?
-3. For each check in ToResponse, ask: does this still work when the error is wrapped once or twice?
-4. Last, read the 500 branch as a customer. What text would you see on your phone?
-
-EDGE CASES TO WATCH:
-- From "acc_1", To "acc_2", AmountCents MaxTransferCents -> nil (exactly the maximum is fine).
-- Empty request -> fields from, to, amountCents. No "same_account".
-- From "acc_1", To "acc_1", AmountCents MaxTransferCents + 1 -> fields to "same_account", amountCents "too_large".
-- Transfer to "acc_9" (unknown) -> 404 "account_not_found".
-- Send the whole balance -> ok. Then send 1 more cent -> 422 "insufficient_funds".
-- An unknown error with "db timeout at 10.0.0.5" inside -> 500, and that text is not in the body.
-
-FINISH CHECKLIST:
-- ValidateTransfer(req) returns nil for a valid request, or a *ValidationError with every problem (tests 1, 2).
-- ToResponse(err) returns the status code and the shared ErrorBody, also for wrapped errors (tests 1 to 5).
+WORDS:
+- wrapping an error = adding context with fmt.Errorf and %w. The original error stays inside.
+- sentinel error = one fixed error value, like ErrAccountNotFound, that callers compare with.
+- status code = a number that tells the app what happened, like 404 for not found.
+- 422 = the request is fine, but a business rule says no.
+- ErrorBody = the one error shape that every endpoint sends back.
 
 HINTS:
-- Hint 1: Test 1 fails even for a perfect request. Print ValidateTransfer(goodRequest) == nil and think about the typed nil idea above.
-- Hint 2: verr is a nil pointer, but the function returns it as an error. The "no problems" path must return a plain nil instead.
-- Hint 3: In ToResponse, swap each outer-layer check for errors.Is (for fixed values) or errors.As (for the error type). Build the 500 body like the others.
+- Hint 1: The first test fails for a valid request. Look at what ValidateTransfer returns when there is no problem.
+- Hint 2: An error variable that holds a nil pointer is not the same as a nil error. Look at verr and at what the function returns.
+- Hint 3: In ToResponse, each check must look inside wrapped errors. Handle the fallback last, with the fixed 500 message.
 
 ---FILE: errors.go (readonly)---
 package main

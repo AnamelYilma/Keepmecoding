@@ -9,122 +9,54 @@ editableLanguage: go
 editableFiles: tokens.go
 
 ---TASK---
-ACTION:
-FIX BUG
+GOAL:
+- Fix Rotate in tokens.go.
+- Each refresh token works once. A reused token blocks every token from that login.
 
-REAL-LIFE STORY:
-- A mobile bank app keeps customers logged in with refresh tokens. The server must notice when a token is copied by malware.
-- A security tester copied a customer's refresh token and used it next to the real app. Both kept working for a week. The tester could move money the whole time.
-- refresh token = a long-lived ticket the app trades for a new one. The trade is called Rotate.
-- rotation = each token works once. Rotate retires the old token and gives back a new one.
-- family = all tokens that came from one login. Each Token keeps the id of its family.
-- reuse = a retired token is sent again. The server cannot tell the thief from the customer, so it blocks the whole family.
-- goroutine = a light thread in Go. The server runs each request in its own goroutine.
-- race = two goroutines touch the same data at the same time, and the result depends on who is faster.
-- sentinel error = a fixed error value, like ErrExpired, that callers compare with errors.Is.
-- mutex = a lock. Only one goroutine can hold it. Others wait at Lock until it is free.
+THE PROBLEM:
+- A bank app keeps you signed in with a refresh token.
+- If a thief copies it, the copy keeps working.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Fix Rotate and check in tokens.go. The Store is shared by every request goroutine, so it holds a sync.Mutex.
-- Rotate answers one question: may this token be traded right now? If not, it returns a sentinel error.
+EXAMPLE:
+- Input: Login gives token rt_1. Rotate(rt_1) gives rt_2.
+- Now: rt_1 is still active.
+- Expected: rt_1 is not active, and rt_2 is.
+- Why: a traded token is spent.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: a rotated token still works, so the same token can be traded again and again.
-- Current: when reuse is noticed, only the old token is deleted. The newest token in the thief's hands keeps working.
-- Current: two Rotate calls with the same token at the same moment can both succeed.
-- Expected: a token works once. Reuse revokes the whole family. Of two calls at the same moment, at most one wins.
+RULES:
+- Rotating a spent token returns ErrReused and revokes its whole family. Later tries with that family return ErrRevoked.
+- Revoke only that family. The same user's other logins keep working.
+- If two calls use one token at the same moment, one wins and one gets ErrReused. No new token stays active.
+- A token is expired at exactly ExpiresAt. It returns ErrExpired.
+- An empty or unknown token returns ErrUnknownToken.
 
-LEARN FIRST:
-- Check then act = read a value, decide, then change it. With goroutines, the check and the change must sit inside one lock.
-- If you unlock between them, another goroutine can pass the same check before you change anything.
+NEW IDEA:
+- Old way: read a struct from a map into a variable and change a field.
+- Its problem: the map still holds the old value.
+- The idea: a map of structs gives you a copy.
+- How it works: to keep a change, put the struct back under its key.
     package main
 
-    import (
-        "fmt"
-        "sync"
-    )
+    import "fmt"
 
-    type Shelf struct {
-        mu   sync.Mutex
-        left int
-    }
-
-    // Take checks and changes under one lock, so two buyers
-    // can never both see "1 left".
-    func (s *Shelf) Take() bool {
-        s.mu.Lock()
-        defer s.mu.Unlock()
-        if s.left == 0 {
-            return false
-        }
-        s.left--
-        return true
-    }
+    type Lamp struct{ On bool }
 
     func main() {
-        shelf := &Shelf{left: 1}
-        results := make(chan bool, 3)
-        var wg sync.WaitGroup
-        for i := 0; i < 3; i++ {
-            wg.Add(1)
-            go func() {
-                defer wg.Done()
-                results <- shelf.Take()
-            }()
-        }
-        wg.Wait()
-        close(results)
-        sold := 0
-        for ok := range results {
-            if ok {
-                sold++
-            }
-        }
-        fmt.Println("sold:", sold, "left:", shelf.left) // prints: sold: 1 left: 0
+        lamps := map[string]Lamp{"hall": {}}
+        l := lamps["hall"]
+        l.On = true
+        fmt.Println(lamps["hall"].On) // prints: false
     }
 
-BUSINESS LOGIC:
-- A token works once. After a good Rotate, the old token must be marked Used in the map. A thief who copied it a minute ago must not be able to trade it.
-- A Used token that comes back means theft. Revoke its whole family and send back ErrReused. The thief may already hold the newest token, so deleting only the old one protects nothing.
-- A token of a revoked family sends back ErrRevoked. The customer simply logs in again and gets a new family.
-- Other families are never touched. A theft on the phone must not log the customer out of the laptop.
-- A token is expired when now is equal to or later than ExpiresAt. The check order is: unknown, revoked, used, expired. Reuse is found even on an old token.
-- Two Rotate calls with the same token at the same moment are a theft signal too. One may win, the other must see the token as Used and revoke the family.
-
-TARGET BOUNDARY:
-- Edit: tokens.go, the method Rotate and the helper check. Login, Active, and NewStore are correct.
-- Reference: types.go has Token, the error values, and the test helpers seqIDs, at, errIs, and raceRotate. Do not change it.
-- raceRotate makes the second request arrive exactly while the first is making its new id. That is the gap a race needs.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- Every read and write of tokens and revoked happens while s.mu is held.
-- A token is traded at most once, even when many goroutines send it at the same time.
-- After a family is revoked, Active is false for every token in it.
-- A sync.Mutex cannot be locked twice by the same goroutine. A second Lock waits forever. So exactly one function in each call path takes the lock.
-
-HOW TO APPROACH THIS:
-1. Run test 1 in your head. After Rotate sets Used, read the map again. Is Used true there? Ask whether t is the map entry or a copy of it.
-2. Look at the reuse branch in check. Which tokens of the family can still be used after it runs?
-3. Mark where the lock is taken and released in Rotate. Could a second goroutine run check between those points?
-4. Decide which function owns the lock, so that check runs inside it and never locks by itself.
-
-EDGE CASES & CONSTRAINTS:
-- TTL 60s. Login at second 0, Rotate at second 59 -> new token, nil error.
-- Rotate at exactly second 60 -> ErrExpired.
-- Rotate "rt_1" twice -> second call ErrReused. Then Rotate "rt_2" -> ErrRevoked.
-- Rotate("") or an id never issued -> ErrUnknownToken.
-- Phone family revoked -> laptop family still rotates.
-- Two Rotate calls with "rt_1" at the same moment -> exactly 1 success, 1 ErrReused, and no new token is active.
-
-FINISH CHECKLIST:
-- Rotate(tok, now) returns the new token id or a sentinel error, and saves Used in the map (tests 1, 2, 3, 6).
-- check(tok, now) applies the order unknown, revoked, used, expired, and revokes the family on reuse (tests 2 to 5).
-- The lock covers the whole check and change, so test 6 gives 1 success and 1 reuse.
+WORDS:
+- refresh token = a long-lived ticket you trade for a new one, so you stay signed in.
+- family = all tokens that came from one login.
+- revoke = switch off for good.
 
 HINTS:
-- Hint 1: Start with test 1. Right after Rotate, print s.tokens[t1].Used. Then look at where the variable t comes from.
-- Hint 2: A struct read from a map is a copy. Changing the copy does not change the map. Also ask: what does Active read to know a family is blocked?
-- Hint 3: The order in Rotate is: lock once with a deferred unlock, run check, mark the old token Used and save it, then make and store the next token.
+- Hint 1: After one good Rotate, what does the map say about the old token?
+- Hint 2: Think about the gap between check and the save. Another call can run there.
+- Hint 3: Work in this order, with no gap: find, test family, test spent, test time, mark spent, save the new one.
 
 ---FILE: types.go (readonly)---
 package main

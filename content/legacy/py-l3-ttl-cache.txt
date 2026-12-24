@@ -4,41 +4,51 @@ level: 3
 type: Build Feature
 topic: Backend API & Middleware
 title: In-Memory TTL Cache with Expiration
+summary: Build a small in-memory cache in Python where each value expires after a set number of milliseconds, and expired values are never returned.
 editableLanguage: python
 editableFiles: solution.py
 
 ---TASK---
-ACTION:
-BUILD
-
 GOAL:
-Implement a lightweight in-memory cache supporting set, get, and size operations with millisecond time-to-live (TTL) expiration.
+- Write set, get, and size on MemoryCache in solution.py. They keep a short-lived cache of values.
+- set saves a value with its expiry time. get returns it while it is fresh. size counts the fresh entries.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: The cache retains keys forever without checking TTL expiration.
-- Expected: get(key, now_ms) returns the value if not expired, or None if expired. Expired entries are evicted when accessed.
+THE PROBLEM:
+- A web app keeps user names in memory, so it does not ask the database on every request.
+- Right now nothing is stored. get always returns None, so every request must ask the database.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: TTL caching and lazy eviction strategy (Search: "in memory ttl cache eviction python")
-- Syntax: Python dictionary operations and type hints (Search: "python dictionary get pop del")
+EXAMPLE:
+- Input: c.set("user:1", "Alice", 1000, 100), then c.get("user:1", 500).
+- Now: None
+- Expected: "Alice"
+- Why: the entry lasts until time 1100, and time 500 is still fresh.
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: Calculate expires_at as now_ms + ttl_ms.
-- Tip: In get(key, now_ms), if now_ms >= entry['expires_at'], delete the entry from storage and return None.
+RULES:
+- An entry set at now_ms with ttl_ms expires at now_ms + ttl_ms.
+- The exact expiry time counts as expired. At time 1200, get returns None.
+- get returns None for a missing or expired key. It removes an expired key.
+- size removes expired entries and counts only fresh ones.
 
-WHERE TO WORK:
-- Edit: solution.py (Target methods: set, get, size)
+NEW IDEA:
+- Old way: loop over the dictionary and delete the expired keys inside the loop.
+- Its problem: Python stops with RuntimeError, because the dictionary changed size during the loop.
+- The idea: loop over a copy of the keys, so the dictionary can change safely.
+- How it works: list(d) makes a copy of the keys first, so each delete is safe.
+    d = {"a": 1, "b": 2}
+    for k in list(d):
+        if d[k] < 2:
+            del d[k]
+    print(d)  # prints: {'b': 2}
 
-HOW TO APPROACH THIS:
-1. Store values with their calculated expiration timestamp.
-2. In get(), check if the current time exceeds or equals the expiration timestamp.
-3. If expired, clean up the key from internal storage and return None.
-4. In size(), purge expired keys and return the count of unexpired items.
+WORDS:
+- TTL = time to live, how many milliseconds an entry stays fresh.
+- fresh = not expired yet at the given time.
+- expiry = the time when an entry stops being valid.
 
-EDGE CASES TO WATCH:
-- Exact boundary: now_ms == expires_at is considered expired.
-- Non-existent key: returns None without error.
-
+HINTS:
+- Hint 1: Find set, get, and size in solution.py. They do nothing or return None or 0 right now.
+- Hint 2: Keep the expiry time with each stored value, so get and size can compare it with now_ms.
+- Hint 3: Work in this order: store the value with its expiry in set, check the expiry in get and remove the entry if needed, then count and clean in size.
 ---FILE: solution.py---
 from typing import Any
 

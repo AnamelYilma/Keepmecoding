@@ -9,105 +9,58 @@ editableLanguage: go
 editableFiles: invoices.go
 
 ---TASK---
-ACTION:
-BUILD
+GOAL:
+- Build TenantFrom in invoices.go, and the four store methods: Create, Get, List and MarkPaid.
+- Every method reads the shop from ctx. No method takes a shop id as an argument.
+- A shop must only see and change its own invoices.
 
-REAL-LIFE STORY:
-- An online accounting service keeps invoices for hundreds of small shops. All invoices sit in one shared store.
-- The login code finds out which shop sent the request. It puts the shop id into the request context.
-- The store must use that id for every read and write.
-- If the store forgets the shop even once, a bakery can see a pharmacy's customers and amounts.
-- One leak like this can end the whole business.
-- tenant = one customer of a shared system. Here, one shop is one tenant.
-- invoice = a bill a shop sends to its customer, with an amount and a paid flag.
-- context.Context = a small object that travels with one request through every function. It can carry values like the tenant id.
+THE PROBLEM:
+- Many small shops share one accounting service and one invoice store.
+- If one query forgets to check the shop, a bakery can see a pharmacy's customers and amounts.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Write TenantFrom and the four InvoiceStore methods: Create, Get, List and MarkPaid.
-- Every method starts with the same question: which shop is asking?
-- No method takes the shop as a normal argument. So a handler cannot pass the wrong shop by mistake.
+EXAMPLE:
+- Input: the pharmacy creates an invoice, which gets id inv-1. Then the bakery calls Get with "inv-1".
+- Expected: ErrNotFound.
+- Why: the bakery cannot see the pharmacy's invoice, so it looks like the id does not exist.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: TenantFrom and the four methods are empty. They return errNotBuilt.
-- Expected: each method reads the tenant from ctx. A request with no tenant gets ErrNoTenant. A shop only ever sees, creates and changes its own invoices.
+RULES:
+- A request with no tenant, or an empty tenant, returns ErrNoTenant. It never returns every shop's invoices.
+- Create refuses an amount of 0 or less with ErrBadAmount. An amount of 1 cent is allowed.
+- A failed Create stores nothing and uses no invoice id.
+- A shop can mark its own invoice as paid. MarkPaid on another shop's invoice returns ErrNotFound, and that invoice stays unpaid.
+- List returns only this shop's invoices, oldest first.
+- A shop with no invoices gets an empty list, not nil.
+- Changing a list from List does not change the stored invoices.
+- Invoice ids are shared by all shops: inv-1, inv-2, and so on. An id is never used twice.
 
-LEARN FIRST:
-- context.WithValue = makes a new context that carries one extra value under a key. ctx.Value(key) reads it back as type any.
-- Use a private key type, like "type userKey struct{}". No other package can make that key, so no other code can overwrite or fake your value.
-- The ", ok" form of a type assertion checks the type without a panic. panic = a Go crash that stops the request.
+NEW IDEA:
+- Old way: read a value with x.(int) and no second result.
+- Its problem: when the value has another type, the program crashes.
+- The idea: ask for the second result, ok, when you read the value.
+- How it works: ok is false when the type is wrong, and the program keeps running.
     package main
 
-    import (
-        "context"
-        "fmt"
-    )
-
-    type langKey struct{}
+    import "fmt"
 
     func main() {
-        ctx := context.Background()
-        v, ok := ctx.Value(langKey{}).(string)
-        fmt.Printf("%q %v\n", v, ok) // prints: "" false
-
-        ctx = context.WithValue(ctx, langKey{}, "am")
-        v, ok = ctx.Value(langKey{}).(string)
-        fmt.Printf("%q %v\n", v, ok) // prints: "am" true
-
-        other := context.WithValue(context.Background(), "langKey", "fr")
-        _, ok = other.Value(langKey{}).(string)
-        fmt.Println(ok) // prints: false
+        var item any = "apple"
+        n, ok := item.(int)
+        fmt.Println(n, ok) // prints: 0 false
+        item = 7
+        n, ok = item.(int)
+        fmt.Println(n, ok) // prints: 7 true
     }
 
-BUSINESS LOGIC:
-- The tenant comes only from ctx. A request with no tenant, or with an empty tenant, gets ErrNoTenant. No tenant must never mean "all shops".
-- Create stores the invoice under the tenant from ctx. The amount must be more than 0 cents, else ErrBadAmount.
-- Why: an invoice for 0 or less is a typing mistake, not a bill. A failed Create stores nothing and uses no id.
-- Get and MarkPaid give ErrNotFound for an invoice of another shop, the same as for an id that does not exist. Any other answer tells a stranger that the id is real.
-- A failed MarkPaid changes nothing. The other shop's invoice stays unpaid.
-- List returns only this shop's invoices, in the order they were created. A shop with no invoices gets an empty list, not nil, so the JSON is [] and not null.
-- List returns a new slice. A caller who edits the result must not change the stored invoices.
-- Invoice ids are shared by all shops: inv-1, inv-2, inv-3 and so on. An id is never used twice.
-- Many requests run at the same time, one goroutine each. Every method locks the mutex, so no invoice is lost.
-
-TARGET BOUNDARY:
-- Edit: invoices.go, the function TenantFrom and the methods Create, Get, List and MarkPaid.
-- Reference: types.go has Invoice, the errors, and the test helpers like ctxFor, badCtxs and customers. Do not change it.
-- WithTenant, tenantKey, InvoiceStore and NewInvoiceStore are already done in invoices.go. Keep them.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- Every invoice has a non-empty TenantID, and it never changes after Create.
-- A store method never returns, counts or changes an invoice of another tenant.
-- Each invoice id is used once, even when many goroutines call Create at the same time.
-- A missing tenant is always an error value, never a panic and never a full list.
-
-HOW TO APPROACH THIS:
-1. Write TenantFrom first, because every method needs it. Ask: what can come back from ctx.Value, and which of those are not a real tenant?
-2. Write Create. Check the tenant and the amount before you take the lock or touch the store.
-3. Write Get and MarkPaid. Both search for an id, so ask: when does a matching id still count as "not found"?
-4. Write List last. Think about what JSON a nil slice becomes, and who else holds the slice you return.
-
-EDGE CASES & CONSTRAINTS:
-- ctx from context.Background() -> every method gives ErrNoTenant.
-- ctxFor("") -> ErrNoTenant. An empty tenant is not a tenant.
-- bakery calls Get on the pharmacy's "inv-2" -> ErrNotFound.
-- bakery calls MarkPaid on "inv-2" -> ErrNotFound, and the pharmacy still sees it unpaid.
-- Create with 1 cent -> works. Create with 0 or -50 cents -> ErrBadAmount.
-- A new shop with no invoices -> List gives [], not null.
-- Failed Create, then bakery, pharmacy, bakery Creates -> ids inv-1, inv-2, inv-3. The failed one used no id.
-
-FINISH CHECKLIST:
-- TenantFrom(ctx) returns the tenant id, or ErrNoTenant when it is missing or empty (test 4).
-- Create(ctx, customer, cents) returns the new Invoice with TenantID from ctx and the next id (tests 1, 5, 7).
-- Get(ctx, id) returns the invoice of this tenant only, else ErrNotFound (test 2).
-- MarkPaid(ctx, id) sets Paid only on this tenant's invoice, else ErrNotFound (test 3).
-- List(ctx) returns a new, non-nil slice of this tenant's invoices (tests 1 and 6).
-- Every method holds s.mu while it reads or changes rows. No test can prove this, so the code review checks it.
+WORDS:
+- context = a small bag that travels with one request. It can hold a value such as the shop id.
+- tenant = one customer of a shared system. Here, one shop is one tenant.
+- invoice = a bill a shop sends to its customer, with an amount and a paid flag.
+- ErrNotFound = the invoice does not exist for this shop.
 
 HINTS:
 - Hint 1: Look at how WithTenant stores the value. TenantFrom must read it back with the same key.
-- Hint 2: A matching id is not enough. Ask what else on the invoice must agree with ctx before you call it found.
-- Hint 3: Every method has the same order. First get the tenant and return early on error. Then check the input. Then lock, defer the unlock, and touch only rows of that tenant.
-
+- Hint 2: A matching invoice id is not enough. Which other field on the invoice must also match the shop in ctx?
+- Hint 3: Every method works in this order: get the shop from ctx and return on error, check the input, then lock and touch only that shop's rows.
 ---FILE: types.go (readonly)---
 package main
 

@@ -9,84 +9,51 @@ editableLanguage: typescript
 editableFiles: src/stateMachine.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A food delivery app tracks each meal from checkout to the customer's door.
-- Today any screen can set any status. A driver accidentally tapped "Delivered" on an unpaid order, and support could not tell who changed it or when.
-- state machine = a fixed list of statuses plus a table of which moves are allowed.
-- transition = one step from the current status to a new status.
-- audit log = a list of past changes that records who acted and at what time.
-
 GOAL:
-- Write statusLabel, canTransition, and transitionOrder in src/stateMachine.ts.
-- The code answers two questions: is this status move allowed, and what is the new order with its updated history?
+- Write statusLabel, canTransition and transitionOrder in src/stateMachine.ts. Together they decide if an order may move to a new status, and record who made the change.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: statusLabel returns an empty string, canTransition always returns false, and transitionOrder leaves the order unchanged.
-- Expected: only allowed status moves succeed, each accepted move adds a history entry with who and when, and invalid moves return a clear reason without changing the order.
+THE PROBLEM:
+- A food delivery app moves each meal from checkout to the customer's door.
+- Today any screen can set any status. A driver tapped "Delivered" on an unpaid order, and support could not tell who did it.
 
-LEARN FIRST:
-- union type = a TypeScript type for a fixed list of choices joined with "|", like "red" | "green".
-- never = a TypeScript type for a case that can never happen. Assigning the switch value to "never" in default makes the compiler fail if you forget a status.
-    type Light = "red" | "green";
-    function lightText(light: Light): string {
-      switch (light) {
-        case "red": return "Stop";
-        case "green": return "Go";
-        default: {
-          const missing: never = light;
-          throw new Error(`Unknown light: ${missing}`);
-        }
-      }
-    }
-    console.log(lightText("red")); // prints: Stop
-- Record<K, V> = an object type where every key in K must be present. TypeScript catches a missing status in your table.
-    type Step = "draft" | "sent";
-    const NEXT: Record<Step, readonly Step[]> = {
-      draft: ["sent"],
-      sent: [],
-    };
-    console.log(NEXT.draft.includes("sent"), NEXT.sent.length); // prints: true 0
+EXAMPLE:
+- Input: canTransition("pending", "paid").
+- Now: false.
+- Expected: true.
+- Why: a pending order can be paid. Moving a pending order straight to shipped is not allowed.
 
-BUSINESS LOGIC:
-- statusLabel turns each status into screen text. Use "Pending payment" for pending and "Out for delivery" for shipped.
-- Use capitalized names for the rest: "Paid", "Packed", "Delivered", "Cancelled", and "Refunded".
-- Only moves listed in ALLOWED_TRANSITIONS are allowed. A pending order can go to paid or cancelled, never straight to shipped, because unpaid food must not leave the kitchen.
-- A paid or packed order can move forward (paid to packed, packed to shipped) or be refunded. A shipped order can only move to delivered, because the driver is already on the road and cannot cancel it.
-- A delivered order can only move to refunded. Cancelled and refunded are final, so no moves leave them.
-- Moving to the same status is rejected. A double tap on a button must not add a fake second entry to the audit log.
-- A rejected move returns { ok: false, reason } and leaves the input order and its history untouched.
-- An accepted move returns { ok: true, order } with the new status and a new history entry holding from, to, by, and at.
+RULES:
+- statusLabel gives these screen texts: "Pending payment" for pending, "Out for delivery" for shipped, and "Paid", "Packed", "Delivered", "Cancelled" and "Refunded" for the others.
+- Only the moves listed in ALLOWED_TRANSITIONS are allowed.
+- A pending order cannot go straight to shipped. Unpaid food must not leave the kitchen.
+- A shipped order can only move to delivered. It cannot be cancelled.
+- Cancelled and refunded are final. No move can leave them.
+- A move to the status the order already has is rejected, with a reason.
+- A rejected move returns ok false with a reason. The order does not change.
+- An accepted move returns ok true with a new order. Its history gets one new entry with from, to, by and at.
+- Never change the input order or its history list.
 
-WHERE TO WORK:
-- Edit: src/stateMachine.ts, functions statusLabel, canTransition, and transitionOrder.
-- Reference: src/types.ts defines OrderStatus, Order, HistoryEntry, TransitionResult, and ALLOWED_TRANSITIONS. Do not change it.
+NEW IDEA:
+- Old way: a plain object with string keys, like { small: 2 }.
+- Its problem: TypeScript does not check that every key is there. A missing size is undefined at run time.
+- The idea: Record with a union of keys. Then every key must be in the object.
+- How it works: the commented line would not compile, because "large" is missing.
+    type Size = "small" | "large";
+    const price: Record<Size, number> = { small: 2, large: 5 };
+    // const bad: Record<Size, number> = { small: 2 }; // error: "large" is missing
+    console.log(price.large); // prints: 5
 
-HOW TO APPROACH THIS:
-1. Start with statusLabel. Use a switch over all seven statuses and add a never check in default.
-2. Write canTransition next using ALLOWED_TRANSITIONS.
-3. In transitionOrder, check same-status moves first, then check canTransition.
-4. On success, return a new order object and a new history array so the old order stays intact.
-
-EDGE CASES TO WATCH:
-- pending -> shipped -> { ok: false, reason } because unpaid orders cannot ship.
-- shipped -> cancelled -> { ok: false, reason } because food on the road cannot be cancelled.
-- delivered -> refunded -> { ok: true, order } with a new history entry.
-- cancelled -> paid or refunded -> delivered -> { ok: false, reason } because final statuses never change.
-- paid -> paid -> { ok: false, reason } because same-status moves are rejected.
-- Input order after a rejected or accepted move -> its status and history array stay unchanged.
-
-FINISH CHECKLIST:
-- statusLabel(status) returns the display text for every OrderStatus with an exhaustive switch (test 1).
-- canTransition(from, to) returns true only for moves in ALLOWED_TRANSITIONS (test 2).
-- transitionOrder(order, nextStatus, actor, at) returns TransitionResult and never mutates the input order (tests 3 to 5).
+WORDS:
+- status = the step an order is in now, like paid.
+- transition = one step from the current status to a new status.
+- audit log = the history list that records who changed the status, and when.
+- final status = a status that no move can leave.
+- union type = a type that is one of a fixed list of choices, like "small" | "large".
 
 HINTS:
-- Hint 1: Look at ALLOWED_TRANSITIONS in src/types.ts. It already holds every allowed move from each status.
-- Hint 2: Check whether the order is already in the target status before checking ALLOWED_TRANSITIONS so you can return a clear reason right away.
-- Hint 3: Build the new order with object spread and array spread: copy order, set status, and append the new HistoryEntry to a copy of order.history.
+- Hint 1: Look at ALLOWED_TRANSITIONS in src/types.ts. It lists the allowed next statuses for each status.
+- Hint 2: A move to the same status and a move that is not allowed give two different reasons. Check the same-status case first.
+- Hint 3: Write statusLabel first, then canTransition, then transitionOrder. In transitionOrder, build the new order from copies. Never edit the input.
 
 ---FILE: src/types.ts (readonly)---
 export type OrderStatus =

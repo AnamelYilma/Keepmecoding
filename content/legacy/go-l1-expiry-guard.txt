@@ -9,65 +9,47 @@ editableLanguage: go
 editableFiles: solution.go
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A city bus app checks a rider's digital pass when they scan onto a bus.
-- If an old or broken pass still scans as valid, riders can ride with expired tickets or fake screenshots.
-- digital pass = a temporary ticket stored on the rider's phone after they pay.
-- timestamp = a number that marks a point in time, stored here as Unix time (whole seconds since January 1, 1970).
-
 GOAL:
-- Write IsTokenExpired. It answers one question: has this bus pass expired or arrived with a broken timestamp?
+- Write IsTokenExpired in solution.go. It answers one question: can this bus pass still be used?
+- Return true when the pass has ended or its expiry is broken. Return false only when the pass is still valid.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: IsTokenExpired always returns false, so expired or broken passes are treated as valid.
-- Expected: it returns true when tokenExpSec is zero or negative, or when the current time has reached or passed tokenExpSec. It returns false only when tokenExpSec is strictly in the future.
+THE PROBLEM:
+- A city bus app checks a rider's digital pass when they scan onto a bus.
+- Right now every pass is accepted. Old or broken passes can still ride.
 
-LEARN FIRST:
-- Guard clause = an early return at the top of a function that rejects bad input before doing other work.
-    func isDiscountValid(percent int64) bool {
-        if percent <= 0 {
-            return false
+EXAMPLE:
+- Input: IsTokenExpired(1700000000, 1700000100). The pass ended at 1700000000 and the current time is 1700000100.
+- Now: false
+- Expected: true
+- Why: the pass ended 100 seconds ago, so it is expired.
+
+RULES:
+- An expiry of 0 or less is broken data. Treat it as expired, so a broken pass never lets someone board.
+- A pass that ends at the exact current second is already expired.
+- Return false only when the expiry is later than the current second.
+
+NEW IDEA:
+- Old way: nested if blocks, one inside another.
+- Its problem: the main answer is buried deep, so it is hard to read.
+- The idea: handle the bad case first and return at once.
+- How it works: the bad case leaves the function early, so the normal case stays flat.
+    func feeFor(hours int) int {
+        if hours < 0 {
+            return -1
         }
-        return percent <= 50
+        return hours * 2
     }
-    fmt.Println(isDiscountValid(0), isDiscountValid(20)) // prints: false true
-- int64 = a 64-bit whole number type in Go, used for Unix timestamps so dates past 2038 still fit.
-    var openAt int64 = 1700000000
-    var now int64 = 1700000100
-    fmt.Println(now >= openAt) // prints: true
+    fmt.Println(feeFor(-3), feeFor(4)) // prints: -1 8
 
-BUSINESS LOGIC:
-- An expiry of 0 or less means the pass data is missing or corrupt. Treat it as expired so a broken pass never lets someone board.
-- A pass that expires at the exact current second is already expired. The scanner should cut off access right on the boundary.
-- Only a pass with an expiry strictly after the current second is valid.
-
-WHERE TO WORK:
-- Edit: solution.go, function IsTokenExpired.
-- Reference: None. Everything is in this single file.
-
-HOW TO APPROACH THIS:
-1. First ask: is tokenExpSec a valid positive number? Handle broken input before comparing times.
-2. Next compare tokenExpSec against currentTimestampSec, keeping the exact-equal boundary in mind.
-3. Return true for expired or invalid passes, and false otherwise.
-
-EDGE CASES TO WATCH:
-- tokenExpSec is 0 or negative -> returns true.
-- tokenExpSec equals currentTimestampSec -> returns true.
-- tokenExpSec is in the past -> returns true.
-- tokenExpSec is strictly greater than currentTimestampSec -> returns false.
-
-FINISH CHECKLIST:
-- IsTokenExpired(tokenExpSec, currentTimestampSec) returns true for past, boundary, and non-positive timestamps (tests 1 and 3).
-- It returns false when tokenExpSec is strictly in the future (test 2).
+WORDS:
+- pass = a temporary ticket stored on the rider's phone after they pay.
+- expiry = the Unix time when a pass stops working.
+- Unix time = a whole number of seconds since January 1, 1970.
 
 HINTS:
-- Hint 1: Start with a guard clause at the top of IsTokenExpired to reject zero or negative timestamps.
-- Hint 2: Think about the boundary when tokenExpSec equals currentTimestampSec. Should that pass be valid or expired?
-- Hint 3: Check non-positive expiry first and return true, then return the comparison between tokenExpSec and currentTimestampSec.
-
+- Hint 1: Open solution.go and find IsTokenExpired. It always returns false right now.
+- Hint 2: Think about the exact same second. A pass that ends right now should count as expired.
+- Hint 3: Check the broken expiry values first. Then compare the expiry with the current time.
 ---FILE: solution.go---
 package main
 

@@ -9,94 +9,60 @@ editableLanguage: go
 editableFiles: event_pipeline.go
 
 ---TASK---
-ACTION:
-FIX BUG
+GOAL:
+- Fix AcquireLease, ReleaseLease and ProcessWebhookEvent in event_pipeline.go. Together they run each webhook event once, even when workers retry at the same time.
 
-REAL-LIFE STORY:
-- A pharmacy portal receives "prescription ready" webhooks from partner labs. When a lab sends an event, a worker texts the patient and records the pickup code.
-- Partner labs retry webhooks on slow networks, and several workers pull from the same queue. Right now, a failed text leaves the event locked, an expired lease cannot be taken at the exact expiry millisecond, and a late release can wipe a completed record.
-- webhook = an automatic HTTP message a partner server sends when an event happens.
-- idempotency = processing the same event twice produces the same result as processing it once.
-- lease = a timed lock (`ExpiresAtMs`) held by one worker while it runs the handler.
-- mutex = a Go lock (`sync.Mutex`) that lets only one goroutine read or write a shared map at a time.
+THE PROBLEM:
+- A pharmacy portal gets "prescription ready" webhooks from partner labs. A worker then texts the patient.
+- Labs retry on slow networks, so the same event can arrive twice. The patient may get two refill texts.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Fix `IdempotencyRegistry` and `ProcessWebhookEvent` in `event_pipeline.go`.
-- The question `ProcessWebhookEvent` answers: should this worker run the handler, replay the saved result, or return `LOCKED`?
+EXAMPLE:
+- Input: evt_2 gets a lease at time 1000 that lasts 5000 ms. Then ProcessWebhookEvent runs for evt_2 at time 6000.
+- Now: status "LOCKED", and the handler does not run.
+- Expected: status "PROCESSED", with the response {"takeover": true}.
+- Why: at 6000 the old lease has ended, so a new worker may take over.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: expired leases stay blocked at `nowMs == ExpiresAtMs`, bad inputs are accepted, `ReleaseLease` can delete `COMPLETED` records, and handler errors leave leases stuck.
-- Expected: `nowMs >= ExpiresAtMs` allows takeover, bad inputs return `false`, `COMPLETED` records stay safe, and failed handlers release their lease.
+RULES:
+- A lease is a timed lock. It ends at ExpiresAtMs, which is the start time plus the lease length.
+- Before ExpiresAtMs, a lease is active, and a second worker gets "LOCKED".
+- At exactly ExpiresAtMs the lease has ended, and a new worker can take over.
+- AcquireLease returns false for a blank event ID, a lease length of 0 or less, or a completed event.
+- A completed event replays as "DUPLICATE" with its saved response. The handler does not run again.
+- If the handler returns an error, release the lease and return that error. The next retry then runs at once.
+- ReleaseLease deletes a record only when it is not completed. A late release keeps the saved result.
+- An event that was never stored is not found.
+- When many workers start at the same time for one event, only one of them may process it.
 
-LEARN FIRST:
-- Guard shared maps with `sync.Mutex` = lock before touching the map and `defer mu.Unlock()` so concurrent goroutines never corrupt it. Never hold the lock while calling an external handler.
+NEW IDEA:
+- Old way: write the cleanup line before each return.
+- Its problem: an early return can skip the cleanup, and the next caller may wait forever.
+- The idea: defer schedules a call that runs when the function ends, on every path.
+- How it works: the deferred line runs after the return value is chosen, but before the caller gets it.
     package main
 
-    import (
-    	"fmt"
-    	"sync"
-    )
+    import "fmt"
 
-    type Counter struct {
-    	mu     sync.Mutex
-    	counts map[string]int
-    }
-
-    func (c *Counter) Inc(k string) int {
-    	c.mu.Lock()
-    	defer c.mu.Unlock()
-    	c.counts[k]++
-    	return c.counts[k]
+    func check(n int) string {
+        defer fmt.Println("checked", n) // prints: checked 7
+        return "ok"
     }
 
     func main() {
-    	c := &Counter{counts: make(map[string]int)}
-    	fmt.Println(c.Inc("sms")) // prints: 1
+        fmt.Println(check(7)) // prints: ok
     }
 
-BUSINESS LOGIC:
-- If an event is already `StatusCompleted`, `ProcessWebhookEvent` returns `DispatchResult{Status: "DUPLICATE", EventID: event.ID, Response: existing.Result}` without running the handler again. Patients must never get two refill SMS alerts.
-- `AcquireLease(eventID, leaseDurationMs, nowMs)` returns `false` when `eventID` is blank or `leaseDurationMs <= 0`. Broken inputs must not create stuck records.
-- `AcquireLease` returns `false` when the event is `StatusCompleted` or when it is `StatusProcessing` and `nowMs < existing.ExpiresAtMs`. At `nowMs == existing.ExpiresAtMs`, the lease has expired and a new worker can take over.
-- `ProcessWebhookEvent` acquires a 5000 ms lease (`DefaultLeaseMs = 5000`) before calling `handler(event)` without holding the mutex.
-- If `handler(event)` returns an error, `ProcessWebhookEvent` must call `registry.ReleaseLease(event.ID)` and return that error. Releasing immediately lets the next retry run without waiting 5000 ms.
-- `ReleaseLease(eventID)` deletes the record only if its status is not `StatusCompleted`. A late release must never erase a completed event's saved response.
-- Every method on `IdempotencyRegistry` locks `r.mu` while reading or modifying `r.records`.
-
-TARGET BOUNDARY:
-- Edit: `event_pipeline.go`, `IdempotencyRegistry` methods and `ProcessWebhookEvent`.
-- Reference: `types.go` has `EventStatus`, `WebhookEvent`, `DispatchResult`, `LeaseRecord`, `EventHandler`, and `DefaultLeaseMs`. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- A `StatusCompleted` event never runs its handler again and is never deleted by `ReleaseLease`.
-- At most one concurrent worker acquires an active lease for the same `eventID`.
-- A failed handler never leaves a dangling `StatusProcessing` lease behind.
-- `nowMs` is always injected; never call `time.Now()`.
-
-HOW TO APPROACH THIS:
-1. Check `AcquireLease`: reject blank `eventID` or `leaseDurationMs <= 0`, and check `nowMs < existing.ExpiresAtMs` for active leases.
-2. Check `ReleaseLease`: refuse to delete `StatusCompleted` records.
-3. Check `ProcessWebhookEvent`: when `handler(event)` returns an error, call `registry.ReleaseLease(event.ID)` before returning.
-4. Keep the `r.mu` lock in every registry method so concurrent goroutines stay safe.
-
-EDGE CASES & CONSTRAINTS:
-- First delivery -> `Status: "PROCESSED"` with handler response.
-- Repeat delivery -> `Status: "DUPLICATE"` with saved response, handler called once total.
-- Active lease at `nowMs = 5999` (expires at 6000) -> `Status: "LOCKED"`.
-- Exact expiry at `nowMs = 6000` -> lease is taken over, `Status: "PROCESSED"`.
-- Handler returns an error -> lease is released, immediate retry succeeds with `Status: "PROCESSED"`.
-- `ReleaseLease` called on a completed event -> record remains `StatusCompleted`.
-- `AcquireLease("", 5000, 1000)` or `AcquireLease("e1", 0, 1000)` -> returns `false`.
-- 8 concurrent goroutines calling `ProcessWebhookEvent` for the same event -> exactly 1 `PROCESSED`, 7 `LOCKED` or `DUPLICATE`.
-
-FINISH CHECKLIST:
-- `IdempotencyRegistry` methods are mutex-safe and enforce boundary, validation, and `StatusCompleted` protection (tests 1 to 8).
-- `ProcessWebhookEvent` replays `DUPLICATE`, blocks with `LOCKED`, and releases on error (tests 1 to 8).
+WORDS:
+- webhook = an automatic message one server sends to another when an event happens.
+- idempotency = running the same event twice gives the same result as running it once.
+- lease = a timed lock that one worker holds while it works on an event.
+- replay = return the saved response, without running the handler again.
+- handler = the function that does the real work for one event.
+- mutex = a lock (sync.Mutex) that lets only one goroutine use the shared map at a time.
 
 HINTS:
-- Hint 1: Check the comparison in `AcquireLease` when `nowMs` equals `ExpiresAtMs`.
-- Hint 2: Check what `ReleaseLease` does when `existing.Status == StatusCompleted`, and what `ProcessWebhookEvent` skips when `err != nil`.
-- Hint 3: Fix `AcquireLease` first for bad inputs and the expiry boundary. Then protect completed records in `ReleaseLease`, and release the lease on error in `ProcessWebhookEvent`.
+- Hint 1: Look at the comparison in AcquireLease. Trace the test where nowMs is exactly ExpiresAtMs.
+- Hint 2: Check what ReleaseLease does when the record is completed. Then check what ProcessWebhookEvent does when the handler returns an error.
+- Hint 3: Fix AcquireLease first, for bad inputs and for the expiry moment. Then protect completed records in ReleaseLease, and release the lease on error in ProcessWebhookEvent.
 
 ---FILE: types.go (readonly)---
 package main

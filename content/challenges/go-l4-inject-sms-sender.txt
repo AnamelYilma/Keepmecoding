@@ -9,89 +9,55 @@ editableLanguage: go
 editableFiles: reminder.go
 
 ---TASK---
-ACTION:
-REFACTOR
-
-REAL-LIFE STORY:
-- A clinic app sends an SMS reminder to each patient before their visit.
-- Today the reminder code calls the real SMS company and the server clock directly. Every time someone runs tests, the code tries to send a real text and fails because the test network is off.
-- The clinic also has a quiet-hours rule so patients are not woken up at night. You cannot test that rule if the code always reads the real clock.
-- refactor = change how the code is wired without changing what it does. Same rules, same results, easier to test.
-- dependency injection = pass outside tools (like an SMS sender or a clock) into your function or struct instead of hard-coding them inside.
-- clock = a function that returns the current time, so tests can pretend it is night or day.
-- fake = a tiny test struct that acts like the real SMS gateway, but just saves messages in a slice instead of sending them.
-
 GOAL:
-- Refactor ReminderService in reminder.go so NewReminderService(sender Sender, now func() time.Time) stores the injected Sender and clock function, and SendReminder uses them instead of realSMSClient and realClock.
+- Refactor ReminderService. NewReminderService must store the sender and clock it gets, and SendReminder must use them.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: NewReminderService ignores the sender and clock passed to it. SendReminder calls realSMSClient and realClock directly, so tests fail with "network disabled in tests".
-- Expected: NewReminderService stores the injected sender and clock (falling back to realSMSClient and realClock if either is nil). SendReminder uses those fields, keeps the exact same rules, and can be tested with a fake.
+THE PROBLEM:
+- A clinic app sends an SMS reminder before each visit, using the real SMS company and the real clock.
+- Tests try to send real texts and fail, and the quiet-hours rule cannot be tested.
 
-LEARN FIRST:
-- interface = a list of method signatures that a type must have, so any real or fake type with those methods can be passed in.
-- Accept interfaces, return structs = a Go rule of thumb. A constructor takes a small interface so callers can pass a real client or a fake, and returns a concrete struct pointer.
-- Small interface = an interface with just 1 or 2 methods, defined in the file that uses it rather than in the external library.
-    package main
+EXAMPLE:
+- Input: the injected clock says 10:00. Sara has an appointment at 14:30, and a fake sender is given.
+- Now: SendReminder returns an error, and the fake sender gets no text.
+- Expected: sent is true, reason is "sent", and the fake gets one text: "Reminder for Sara: appointment at 14:30".
+- Why: at 10:00 it is daytime, and the appointment is later, so the reminder goes to the injected sender.
 
-    import "fmt"
+RULES:
+- Send through the injected sender, and read the time from the injected clock. Never use the real ones inside SendReminder.
+- A nil sender or nil clock falls back to the real defaults.
+- An appointment with no phone returns missing_phone. Nothing is sent.
+- From 22:00 to 06:59 UTC, nothing is sent and the reason is quiet_hours. 07:00 UTC is allowed.
+- An appointment that is not after the current time returns already_started. Nothing is sent.
+- Otherwise the text is "Reminder for <PatientName>: appointment at <HH:MM>" in UTC, and the reason is "sent".
+- If the sender returns an error, return an empty result and that error.
 
-    type Notifier interface {
-    	Notify(msg string)
+NEW IDEA:
+- Old way: call a built-in default straight from inside the code.
+- Its problem: a test cannot swap in a fake, so the real default always runs.
+- The idea: store the dependency in a struct field. The constructor takes it as a parameter, and uses the default only when nil is passed.
+- How it works: a nil check at the start of the constructor picks the default. A real value is kept as it is.
+    type Greeter struct{ say func(name string) string }
+    func NewGreeter(say func(name string) string) *Greeter {
+        if say == nil {
+            say = func(name string) string { return "hi " + name }
+        }
+        return &Greeter{say: say}
     }
-
-    type AlertBox struct {
-    	notifier Notifier
-    }
-
-    func NewAlertBox(n Notifier) *AlertBox {
-    	return &AlertBox{notifier: n}
-    }
-
-    type PrintNotifier struct{}
-
-    func (PrintNotifier) Notify(msg string) {
-    	fmt.Println("sent:", msg)
-    }
-
     func main() {
-    	box := NewAlertBox(PrintNotifier{})
-    	box.notifier.Notify("door open")
+        fmt.Println(NewGreeter(nil).say("Ada"), NewGreeter(func(n string) string { return "yo " + n }).say("Bo")) // prints: hi Ada yo Bo
     }
-    // prints: sent: door open
 
-BUSINESS LOGIC:
-- If the patient has no phone number, do not send an SMS. Return Sent: false with Reason "missing_phone".
-- Never send an SMS during quiet hours, from 22:00 through 06:59 UTC. Patients should not be woken up at night. Return Sent: false with Reason "quiet_hours".
-- If the appointment time is not after the current time, do not send an SMS. Sending a reminder after the visit has started confuses the patient. Return Sent: false with Reason "already_started".
-- Otherwise, send "Reminder for <PatientName>: appointment at <HH:MM>" in UTC, and return Sent: true with Reason "sent".
-- If the sender returns an error, return a zero ReminderResult and that error so the caller knows delivery failed.
-
-WHERE TO WORK:
-- Edit: reminder.go, struct ReminderService, function NewReminderService, and method SendReminder.
-- Reference: types.go has Appointment, ReminderResult, realSMSClient, realClock, and the test helpers. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Check what ReminderService needs to remember between NewReminderService and SendReminder.
-2. Add fields for the SMS sender interface and the clock function to ReminderService.
-3. In NewReminderService, save the passed-in values, and fall back to the real defaults when a caller passes nil.
-4. In SendReminder, swap every direct call to the real client or real clock for the fields on the service, keeping every rule identical.
-
-EDGE CASES TO WATCH:
-- Empty Phone -> Sent false, Reason "missing_phone", 0 messages recorded by the fake.
-- Current time at 22:00 UTC -> quiet hours, Sent false, Reason "quiet_hours", 0 messages recorded.
-- Current time at 07:00 UTC -> daytime, SMS is sent if appointment is later.
-- Appointment StartsAt equal to current time -> not after, Sent false, Reason "already_started".
-- Sender returns an error -> SendReminder returns that error and Sent false.
-
-FINISH CHECKLIST:
-- NewReminderService(sender, now) stores sender and now, with nil fallbacks to realSMSClient and realClock.
-- SendReminder(appt) uses s.sender and s.now and passes all 4 tests (happy path, quiet hours, missing/past guards, and error return).
+WORDS:
+- interface = a list of methods that a type must have, so a real or fake type can be passed in.
+- dependency injection = pass an outside tool in, instead of creating it inside the code.
+- clock = a function that returns the current time.
+- fake = a test type that acts like the real service, but only records what it was asked to do.
+- refactor = change how the code is wired, without changing its results.
 
 HINTS:
-- Hint 1: Look at ReminderService in reminder.go. Right now it is an empty struct, so NewReminderService has nowhere to save sender and now.
-- Hint 2: Give ReminderService two unexported fields to hold the Sender and the clock function. Handle nil inputs in NewReminderService.
-- Hint 3: First add the fields to ReminderService. Next fill them in NewReminderService with nil checks. Finally update the two lines in SendReminder that call realClock and realSMSClient.
+- Hint 1: Look at ReminderService. It is an empty struct, so NewReminderService has nowhere to save the sender and the clock.
+- Hint 2: Give ReminderService one field for the sender and one for the clock. Handle nil values in the constructor.
+- Hint 3: First add the fields. Then fill them in NewReminderService with nil checks. Last, change the calls in SendReminder that use the real sender and the real clock.
 
 ---FILE: types.go (readonly)---
 package main

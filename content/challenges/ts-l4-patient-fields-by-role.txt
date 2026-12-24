@@ -9,79 +9,48 @@ editableLanguage: typescript
 editableFiles: src/patient-view.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A clinic booking page shows one patient record to three kinds of people: the receptionist, the doctor, and the patient.
-- Today the API sends the full record to everyone. A receptionist can open the browser tools and read a diagnosis.
-- The record also holds the password hash. A leak like this can close a clinic.
-- role = the kind of user, like "doctor". It arrives as plain text, so it can be any text at all.
-- field = one named value in the record, like phone or diagnosis.
-- allowlist = a list of the fields a role MAY see. Anything not on the list stays hidden.
-- password hash = a scrambled form of the password. It is still secret, because attackers can try to guess it offline.
-
 GOAL:
-- Write isRole, pickFields and toPatientView.
-- toPatientView answers one question: which parts of this record may this role see?
+- Fix isRole, pickFields and toPatientView in src/patient-view.ts. Together they show each role only the parts of a patient record it may see.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: toPatientView sends back a full copy of the record for every role, even for a role nobody knows.
-- Expected: each role gets only the fields on its list in FIELDS_BY_ROLE. An unknown role gets null, and the API answers "403 Forbidden".
+THE PROBLEM:
+- A clinic booking page shows one patient record to a receptionist, a doctor and the patient.
+- Today every role gets the full record. A receptionist can read a diagnosis, and the password hash is sent too.
 
-LEARN FIRST:
-- K extends keyof T = K must be one of the key names of T. Pick<T, K> = the type T with only the keys K.
-- The compiler then stops you from asking for a key that does not exist.
-    interface Book { title: string; price: number; cost: number }
-    type ShopBook = Pick<Book, "title" | "price">;
-    const shown: ShopBook = { title: "Go", price: 30 };
-    function read<T, K extends keyof T>(obj: T, key: K): T[K] {
-      return obj[key];
-    }
-    console.log(read(shown, "price")); // prints: 30
-    // read(shown, "cost") does not compile: ShopBook has no "cost".
-- Inherited name = a name every object gets for free from JavaScript, like "toString". You never wrote it, but it is there.
-- The "in" operator also finds inherited names. Object.hasOwn only finds the keys you wrote yourself.
-    const prices = { tea: 2, cake: 5 };
-    console.log("cake" in prices, "toString" in prices); // prints: true true
-    console.log(Object.hasOwn(prices, "cake"), Object.hasOwn(prices, "toString")); // prints: true false
+EXAMPLE:
+- Input: toPatientView(samplePatient(), "receptionist").
+- Now: the full record, with diagnosis, doctorNote and passwordHash.
+- Expected: only id, name, phone and insuranceNo.
+- Why: a receptionist books visits and bills insurance. The diagnosis is none of their business.
 
-BUSINESS LOGIC:
-- Each role sees only the fields on its own list. A receptionist books visits and bills insurance, so a diagnosis is none of their business.
-- Use the allowlist, never a "hide these" list. Next month someone adds a new column to the table. With an allowlist it stays hidden until a person decides who needs it.
-- passwordHash and any new column are on no list, so no role ever sees them.
-- An unknown role gets null. This includes "", "Doctor" with a capital D, and "admin". When the server is unsure, it must close the door, not open it.
-- Only the keys you wrote in FIELDS_BY_ROLE are roles. FIELDS_BY_ROLE also has the inherited name "toString". A role "toString" must get null.
-- Why it matters: FIELDS_BY_ROLE["toString"] is a function, not a field list. Code that treats it as a list crashes the request.
-- Never change the record you were given. The same object may sit in a cache and go to the next user.
-- Another part of the server already checks who may open this record at all. Your code only decides which fields they see.
+RULES:
+- Only "receptionist", "doctor" and "patient" are roles. isRole is true for these three names only.
+- Any other text is not a role. This includes "", "Doctor" with a capital D, "admin", and inherited names like "toString".
+- An unknown role gets null from toPatientView. The server closes the door when it is unsure.
+- Each role sees only the fields on its own list in FIELDS_BY_ROLE.
+- A patient does not see doctorNote. A doctor does.
+- A field on no list, like passwordHash or a new database column, is never shown to any role.
+- pickFields returns a new object with only the listed keys. An empty list gives an empty object.
+- Never change the record you get. The same object may sit in a cache for the next user.
 
-WHERE TO WORK:
-- Edit: src/patient-view.ts, functions isRole, pickFields and toPatientView.
-- Reference: src/types.ts has the Patient type, the FIELDS_BY_ROLE lists, and samplePatient for the tests. Do not change it.
+NEW IDEA:
+- Old way: check a key with "in", like "if (name in menu)".
+- Its problem: "in" also finds inherited names. So "toString" looks like a real item on the menu.
+- The idea: Object.hasOwn checks only the keys that you wrote yourself.
+- How it works: both checks run on the same object. Only the second one ignores the inherited name.
+    const menu = { tea: 2, cake: 5 };
+    console.log("toString" in menu, Object.hasOwn(menu, "toString")); // prints: true false
 
-HOW TO APPROACH THIS:
-1. Start with isRole. Ask: which object holds the real role names? How do I check a name and skip inherited ones?
-2. Write pickFields next. It knows nothing about patients. It builds a new object from a list of key names.
-3. In toPatientView, check the role first. Only a known role may reach the field list.
-4. Then let pickFields do the copying with that role's list.
-
-EDGE CASES TO WATCH:
-- toPatientView(samplePatient(), "receptionist") -> only id, name, phone and insuranceNo.
-- toPatientView(samplePatient(), "patient") -> no doctorNote. The note is for other doctors.
-- A record with an extra column like lastLoginIp -> that column is not in any view.
-- Role "", "Doctor", "admin", "toString" or "__proto__" -> null.
-- pickFields(anything, []) -> {} (empty list, empty object).
-
-FINISH CHECKLIST:
-- isRole(value) returns true only for "receptionist", "doctor" and "patient" (test 3).
-- pickFields(obj, keys) returns a new object with only those keys and never changes obj (test 4).
-- toPatientView(p, role) returns the allowed fields, or null for an unknown role (tests 1, 2, 3, 5).
+WORDS:
+- role = the kind of user: receptionist, doctor or patient.
+- field = one named value in the record, like phone or diagnosis.
+- allowlist = a list of the fields a role may see. Anything not on it stays hidden.
+- inherited name = a name every object gets from JavaScript, like "toString". You never wrote it.
+- password hash = a scrambled form of a password. It is still secret.
 
 HINTS:
-- Hint 1: Look at FIELDS_BY_ROLE in src/types.ts. Its keys are the only real roles. Each value is that role's allowlist.
-- Hint 2: Copy fields in, do not delete fields out. Start from an empty object and add only the keys on the list.
-- Hint 3: In toPatientView, work in this order. First check the role and stop early if it is unknown. Then get that role's list. Then let pickFields build the result.
+- Hint 1: Look at FIELDS_BY_ROLE in src/types.ts. Its keys are the real roles, and each value is that role's allowlist.
+- Hint 2: An inherited name like "toString" is not a role. Find a check that only accepts keys you wrote yourself, as in the NEW IDEA.
+- Hint 3: In toPatientView, check the role first and stop early if it is unknown. Then take that role's list and build the view from it.
 
 ---FILE: src/types.ts (readonly)---
 export interface Patient {

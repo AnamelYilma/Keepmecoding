@@ -9,100 +9,56 @@ editableLanguage: go
 editableFiles: appointments.go
 
 ---TASK---
-ACTION:
-BUILD
+GOAL:
+- Build uniqueDoctorIDs, chunk and loadDoctors in appointments.go.
+- Make AttachDoctors use them, so doctor names load in a few queries.
 
-REAL-LIFE STORY:
-- A clinic booking page shows today's appointments. Each row shows the doctor's name next to the time.
-- On busy days the clinic has 300 appointments. The server asks the database once per row, so the page takes 6 seconds. Patients wait in line while the receptionist waits for the screen.
-- query = one question sent to the database. Each one costs a trip over the network, even a small one.
-- N+1 problem = one query for the list, then one more query for each of the N rows. Fine with 3 rows, slow with 300.
-- batch query = one query that asks for many ids at once, like "give me doctors 1, 2 and 7".
+THE PROBLEM:
+- A clinic page lists appointments with doctor names.
+- It asks the database once per appointment, so busy days are slow.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Rewrite AttachDoctors with three helpers: uniqueDoctorIDs, chunk and loadDoctors.
-- The question: how do we get every doctor name for the page with as few queries as possible?
+EXAMPLE:
+- Input: appointments for doctor IDs 1, 2 and 1, with batchSize 50.
+- Now: 3 queries, asking for [1], [2], [1].
+- Expected: 1 query for [1, 2]. Names are Dr. Yonas, Dr. Abebe, Dr. Yonas.
+- Why: one query can fetch many doctors, and each only once.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: AttachDoctors sends one query per appointment. It fetches the same doctor again and again.
-- Current: with no appointments it returns nil, and the phone app receives null.
-- Expected: each doctor id is asked for once. Ids go to the database in groups of at most batchSize.
-- Expected: views come back in the same order as the appointments. No appointments gives an empty list.
+RULES:
+- Send each ID once, in the order first seen.
+- One query holds at most batchSize IDs. 4 IDs with size 3 means 2 queries.
+- Views keep the appointment order. Database rows come back in a different order.
+- An unknown doctor shows "Unknown doctor".
+- No appointments gives an empty list, not nil, and no query.
+- A batchSize below 1 returns ErrBadBatchSize and nil views, with no query.
+- A failed query returns its error and nil views.
 
-LEARN FIRST:
-- Index map = a map from id to row. Build it once. Then each lookup is instant, with no second loop.
-- The "comma ok" form, b, ok := m[key], tells you if the key was there.
+NEW IDEA:
+- Old way: search the whole list each time you need one item.
+- Its problem: every search walks the list again.
+- The idea: build a map from key to item once.
+- How it works: after that, one lookup finds any item.
     package main
 
     import "fmt"
 
-    type Book struct {
-        ID    int
-        Title string
-    }
-
     func main() {
-        shelf := []Book{{7, "Go Basics"}, {3, "SQL Intro"}}
-        byID := make(map[int]Book, len(shelf))
-        for _, b := range shelf {
-            byID[b.ID] = b
+        words := []string{"kiwi", "fig"}
+        byFirst := map[byte]string{}
+        for _, w := range words {
+            byFirst[w[0]] = w
         }
-        for _, want := range []int{3, 9, 7} {
-            b, ok := byID[want]
-            fmt.Println(want, ok, b.Title)
-        }
+        fmt.Println(byFirst['f']) // prints: fig
     }
-    // prints: 3 true SQL Intro
-    // prints: 9 false
-    // prints: 7 true Go Basics
 
-BUSINESS LOGIC:
-- Ask for each doctor id only once. Ten appointments with the same doctor still need only one row.
-- Send at most batchSize ids per query. A database limits how many ids fit in one query. Huge queries also slow down other users.
-- batchSize below 1 is a setup mistake. Return ErrBadBatchSize before any query, so the bug shows up at once.
-- The database sends rows back sorted by name. It skips ids it does not know. So never match rows by position. Match them by id.
-- A doctor that is not found shows "Unknown doctor". A doctor may have left the clinic, and the page must still load.
-- Views keep the appointment order. The list is sorted by time, and the receptionist reads it top to bottom.
-- No appointments means an empty list, not nil. The phone app crashes when it gets null where it expects a list.
-- If any query fails, return the error and no views. A half-filled page would show wrong names.
-- Keep the original error inside when you add context, so errors.Is still finds it.
-
-TARGET BOUNDARY:
-- Edit: appointments.go, functions uniqueDoctorIDs, chunk, loadDoctors and AttachDoctors.
-- Reference: db.go has Doctor, Appointment, AppointmentView and the DoctorSource interface. Do not change it.
-- Reference: db.go also has FakeDB, which counts every query and keeps its ids, and small test helpers.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- The number of queries is the number of unique ids divided by batchSize, rounded up. It never grows with the number of appointments.
-- Every appointment gets exactly one view, in the same position.
-- A shown name is either the right doctor or "Unknown doctor". A wrong name is worse than a slow page.
-- No batch is ever empty. A query with an empty id list is an error on many databases.
-
-HOW TO APPROACH THIS:
-1. Split the job into three questions: which ids do I need, how do I group them, and how do I find a row by id later?
-2. Collect the ids in one pass. Think about repeats right there.
-3. Check your grouping with real numbers. With batchSize 3, how many groups do 3 ids make? And 4 ids?
-4. Build the views last, one per appointment, by looking up each doctor in your index.
-
-EDGE CASES & CONSTRAINTS:
-- Doctors [1, 2, 1], batchSize 50 -> one query with ids [1, 2], names in appointment order.
-- Doctors [99, 1] -> [Unknown doctor, Dr. Yonas], one query with ids [99, 1].
-- 3 unique ids, batchSize 3 -> 1 query. 4 unique ids, batchSize 3 -> 2 queries: [4 3 2] and [1].
-- No appointments -> [] in JSON, 0 queries.
-- batchSize 0 -> ErrBadBatchSize, 0 queries.
-- Database down -> an error that matches ErrDBDown, and nil views.
-- The trap: the database returns rows sorted by name. Row 0 is not the doctor of appointment 0.
-
-FINISH CHECKLIST:
-- uniqueDoctorIDs(appts) returns each doctor id once, in first-seen order (tests 1, 2).
-- chunk(ids, size) returns groups of at most size ids, never an empty group (test 3).
-- loadDoctors(ctx, db, ids, batchSize) returns a map from id to Doctor, using one query per group (tests 1 to 3, 6).
-- AttachDoctors(ctx, db, appts, batchSize) returns views in appointment order, or an error (tests 1 to 6).
+WORDS:
+- query = one question sent to the database.
+- batch = a group handled together.
+- N+1 problem = one extra query for every item in a list.
 
 HINTS:
-- Hint 1: Look at the loop in the current AttachDoctors. The query sits inside the loop. That line is the N+1.
-- Hint 2: Put the rows of every query into one map keyed by doctor id. Then the database order stops mattering. A slice made with make and length 0 turns into [] in JSON, a nil slice turns into null.
-- Hint 3: The shape of AttachDoctors is: check batchSize, collect unique ids, query each group and fill the map, then loop over the appointments once and look up each name.
+- Hint 1: Look at what the FakeDB can do in one call, and how it orders rows.
+- Hint 2: Collect the IDs first. Then look up each name by ID, not by position.
+- Hint 3: Work in this order: check the size, collect IDs, split them, query, index, build the views.
 
 ---FILE: db.go (readonly)---
 package main

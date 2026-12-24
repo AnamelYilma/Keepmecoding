@@ -9,33 +9,37 @@ editableLanguage: go
 editableFiles: scheduler.go
 
 ---TASK---
-ACTION:
-FIX BUG
+GOAL:
+- Fix overlaps and AvailableSlots in scheduler.go.
+- overlaps must catch every case where two scans share time.
+- AvailableSlots must offer only free slots that end before the room closes.
 
-REAL-LIFE STORY:
-- A hospital MRI room runs on a tight schedule. Nurses check open 30-minute scan slots for the day and book patients into them.
-- Two bugs hit the clinic this week. The page offered a 09:00 scan even when the room closed at 09:15, leaving a patient mid-scan at lockup.
-- Worse, a 90-minute scan from 08:30 to 10:00 was booked right over an existing 09:00 to 09:30 scan because the overlap check missed full containment.
-- slot = one fixed scan window inside opening hours, like 08:00 to 08:30.
-- interval = a span of time between a start time and an end time.
-- half-open interval = an interval [start, end) that includes start and stops just before end.
-- overlap = two intervals that share at least one instant of time. Touching at 08:30 is not an overlap.
-- UTC = Coordinated Universal Time, one shared world clock without daylight saving jumps. All time.Time values here use UTC.
-- time.Duration = Go's built-in type for a length of time, such as 30 * time.Minute.
+THE PROBLEM:
+- A hospital MRI room has 30-minute scan slots. Nurses book patients into them.
+- The page offers a 09:00 scan when the room closes at 09:15. A long scan can also overlap an old one.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Fix scheduler.go: overlaps, AvailableSlots, and BookSlot.
-- The two questions the code answers: which scan start times are still open today, and can we safely book this requested scan?
+EXAMPLE:
+- Input: Open is 08:00, Close is 09:15, slotLen is 30 minutes, and there are no bookings.
+- Now: 08:00, 08:30 and 09:00 are offered.
+- Expected: only 08:00 and 08:30 are offered.
+- Why: a 09:00 scan ends at 09:30, after the room closes at 09:15.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: AvailableSlots offers a slot whose end time runs past closing time.
-- Current: overlaps returns false when a new booking starts before an existing one and ends after it.
-- Expected: AvailableSlots only offers slots that finish at or before closing, start at or after now, and do not hit an active booking.
-- Expected: BookSlot rejects any overlap, including when the new scan wraps an existing one, while still allowing back-to-back scans.
+RULES:
+- BookSlot with a scan that ends after Close returns ErrOutsideHours.
+- A scan that covers a whole old booking is taken. For example, 08:30 to 10:00 over 09:00 to 09:30 returns ErrSlotTaken.
+- Scans may touch. A scan can start at the exact minute another one ends.
+- Cancelled bookings do not block a slot.
+- A slot that starts before now is not offered. A slot that starts exactly at now is allowed.
+- A request that starts before now returns ErrInThePast.
+- A request with the same start and end returns ErrInvalidSlot.
+- Bookings can come in any order. Free slots are returned from earliest to latest.
+- BookSlot must not change the bookings list it receives.
 
-LEARN FIRST:
-- time.Time.Before and After = strict "<" and ">" for two moments. Both return false when the two times are equal.
-- To check "at or before" (<=), write !a.After(b). To check "at or after" (>=), write !a.Before(b).
+NEW IDEA:
+- Old way: use < when you mean <=, and forget that equal times must count.
+- Its problem: a moment exactly on the edge gets the wrong answer, and the bug is hard to spot.
+- The idea: Before and After are strict. They return false when two times are equal.
+- How it works: negate After to get "at or before". The equal case is then included.
     package main
 
     import (
@@ -44,59 +48,23 @@ LEARN FIRST:
     )
 
     func main() {
-        cutoff := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
-        exact := cutoff
-        later := cutoff.Add(15 * time.Minute)
-        fmt.Println(exact.Before(cutoff), !exact.After(cutoff))
-        fmt.Println(!later.After(cutoff))
+        paidUntil := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+        atEnd := paidUntil
+        later := paidUntil.Add(time.Minute)
+        fmt.Println(atEnd.After(paidUntil), !atEnd.After(paidUntil)) // prints: false true
+        fmt.Println(!later.After(paidUntil))                         // prints: false
     }
-    // prints: false true
-    // prints: false
 
-BUSINESS LOGIC:
-- Two half-open intervals [aStart, aEnd) and [bStart, bEnd) overlap when aStart < bEnd and bStart < aEnd. Using half-open intervals lets back-to-back scans touch at 08:30 without blocking each other.
-- A slot must finish at or before closing time. A scan that runs past lockup cannot be offered or booked.
-- Slots starting before now are in the past and must not be offered. A slot starting at exactly now is still allowed.
-- Cancelled bookings free their slot. Only active bookings (Cancelled is false) block new scans.
-- Active bookings may arrive unsorted. Sorting a copy by Start with slices.SortFunc keeps conflict checks predictable.
-- Never call time.Now() inside the scheduler. Always use the injected now parameter in UTC so daylight saving jumps or server timezone changes never shift scan times.
-
-TARGET BOUNDARY:
-- Edit: scheduler.go, functions overlaps, AvailableSlots, and BookSlot.
-- Reference: types.go has Hours, Booking, sentinel errors, and test helpers like utc(hour, min). Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- No two active bookings in the MRI room ever overlap, even if one scan is longer than another.
-- Back-to-back scans that touch end-to-start are always allowed.
-- AvailableSlots never offers a slot that ends after Close or starts before now.
-- BookSlot never mutates the caller's bookings slice.
-
-HOW TO APPROACH THIS:
-1. Draw two intervals on paper where A starts before B and ends after B. Run the starter overlaps function on them to see why it returns false.
-2. Replace that partial check with the single condition for half-open interval overlap.
-3. Look at the loop in AvailableSlots and compute each slot's end time before deciding whether to keep stepping.
-4. Check BookSlot and AvailableSlots for any remaining boundary edge cases with Before and After.
-
-EDGE CASES & CONSTRAINTS:
-- Open 08:00 to 09:15, 30m slots -> 08:00 and 08:30 are offered, 09:00 is not because 09:30 is after 09:15.
-- Active booking 09:00 to 09:30, request 08:30 to 10:00 -> ErrSlotTaken (new scan wraps existing scan).
-- Active booking 09:10 to 09:20 (inside 09:00 to 09:30) -> 09:00 slot is not offered.
-- Active booking 08:00 to 08:30, now is 08:30 -> BookSlot for 08:30 to 09:00 succeeds, and AvailableSlots includes 08:30.
-- Request starting at 08:29 when now is 08:30 -> ErrInThePast.
-- Zero-length request 09:00 to 09:00 -> ErrInvalidSlot.
-- Cancelled booking at 08:30 to 09:00 -> 08:30 is offered as free.
-- Unsorted bookings input -> AvailableSlots still returns free slots in ascending order.
-
-FINISH CHECKLIST:
-- overlaps(aStart, aEnd, bStart, bEnd) catches partial, inside, and wrapping overlaps without blocking touching scans (tests 1, 3, 4).
-- AvailableSlots(hours, slotLen, bookings, now) stops before any slot that runs past Close (tests 1, 2, 5, 6, 7).
-- BookSlot(hours, req, bookings, now) rejects invalid or overlapping scans and returns a new slice on success (tests 2, 3, 4, 6, 7).
+WORDS:
+- overlap = two scans share at least one minute. Touching at 08:30 is not an overlap.
+- back-to-back = one scan starts at the exact minute the other one ends.
+- closing time = the last minute the room is open. Scans must finish by then.
+- UTC = the shared world clock. All times in this task use it.
 
 HINTS:
-- Hint 1: Test 2 and test 3 point straight at the two bugs. Test 2 checks closing time; test 3 checks a long scan wrapping a short one.
-- Hint 2: Checking only whether A's endpoints sit inside B misses the case where B's endpoints sit inside A. Compare each interval's start against the other's end instead.
-- Hint 3: In AvailableSlots, find each slot's end time before checking now or conflicts, and break out of the loop once that end time passes closing.
-
+- Hint 1: Start with the 09:00 case in the example. Look at the loop in AvailableSlots. Which end time does it compare with Close?
+- Hint 2: The overlap check looks at only one side of the two scans. A scan can also cover the other one completely.
+- Hint 3: In AvailableSlots, work out each slot's end time first. Then decide if the slot is past closing, in the past, or taken.
 ---FILE: types.go (readonly)---
 package main
 

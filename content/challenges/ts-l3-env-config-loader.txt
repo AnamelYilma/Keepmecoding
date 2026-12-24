@@ -9,76 +9,51 @@ editableLanguage: typescript
 editableFiles: src/config.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A school results portal lets teachers upload term grades and students view report cards.
-- Last term the server started with a blank PORT and crashed right when parents logged in to check grades.
-- When an admin misconfigured the database address, the error message printed the password into a shared support ticket.
-- environment variable = a named setting the server reads at start, like PORT=3000 or DATABASE_URL=..., set outside the code so the same code runs on a laptop and in production.
-- config = all the startup settings collected into one clean object for the app.
-- fail fast = check all settings at start and return every problem at once, instead of crashing later when a student loads a page.
-- secret = a private value like a password or API key that must never appear in logs or errors.
-- default = a safe fallback value used when an optional setting is missing or blank.
-- discriminated union = a TypeScript return type with a shared tag field like ok so callers must check success before reading config.
-
 GOAL:
-- Write loadPortalConfig in src/config.ts.
-- It answers one question: is this environment valid for starting the school portal, and if not, what is every problem without leaking secrets?
+- Write loadPortalConfig in src/config.ts. It checks the environment for the school portal and returns either the config or every problem.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: loadPortalConfig always returns an empty error list and never reads the environment record.
-- Expected: loadPortalConfig trims every value, checks all required settings, applies the default term, and returns either { ok: true, config } or { ok: false, errors } with secret values hidden.
+THE PROBLEM:
+- A school results portal needs its settings when the server starts. A blank PORT crashed the server just as parents logged in.
+- A bad database address printed the password into a support ticket. Errors must never show a secret value.
 
-LEARN FIRST:
-- Discriminated union = return { ok: true, config } on success or { ok: false, errors } on failure. Checking result.ok tells TypeScript which fields exist.
-    type ParseResult = { ok: true; port: number } | { ok: false; error: string };
-    function readPort(raw: string): ParseResult {
-      const n = Number(raw);
-      if (!Number.isInteger(n)) return { ok: false, error: "bad port" };
-      return { ok: true, port: n };
-    }
-    const res = readPort("8080");
-    console.log(res.ok ? res.port : res.error); // prints: 8080
-- Number and Number.isInteger = Number("80abc") gives NaN, and Number.isInteger(80.5) is false. Unlike parseInt, this rejects partial numbers like "80abc".
-    console.log(Number("80abc"), Number.isInteger(Number("80.5")), Number.isInteger(Number("80"))); // prints: NaN false true
+EXAMPLE:
+- Input: loadPortalConfig({ PORT: " 3000 ", DATABASE_URL: " postgres://user:fakepass@localhost/school ", GRADING_API_KEY: " sk_test_fake_123 " }).
+- Now: { ok: false, errors: [] }. No config and no error.
+- Expected: ok true, with port 3000, the trimmed URL and key, and defaultTerm "2026-spring".
+- Why: spaces around each value are removed first. DEFAULT_TERM is missing, so the default is used.
 
-BUSINESS LOGIC:
-- Check every setting and collect all errors in one array. The person deploying should fix every bad setting in one try instead of restarting four times.
-- PORT is required and must be a whole number from 1 to 65535 (after trimming spaces). Port 0 or 70000 cannot bind a real web port.
-- DATABASE_URL is required, cannot be empty after trimming spaces, and must start with "postgres://". A wrong scheme fails later when the database connects.
-- GRADING_API_KEY is required, cannot be empty after trimming spaces, and must start with "sk_". Missing or wrong keys break grade uploads.
-- DEFAULT_TERM is optional. If missing or empty after trimming spaces, use "2026-spring".
-- Never include the value of a secret key in any error message. A key is secret if its exact uppercase name is DATABASE_URL or ends with _KEY, _SECRET, _TOKEN, or _PASSWORD (lowercase names like api_key do not match). Startup errors end up in logs and chat screenshots.
+RULES:
+- Trim every value before you check it.
+- PORT is required. It must be a whole number from 1 to 65535. "80abc", "80.5", "0" and "65536" are errors. "08080" is valid.
+- DATABASE_URL is required. It must start with "postgres://". A "mysql://" address is an error.
+- GRADING_API_KEY is required. It must start with "sk_". A value of only spaces counts as missing.
+- DEFAULT_TERM is optional. If it is missing or only spaces, the term is "2026-spring".
+- Check every setting. Return all the problems together, not only the first one.
+- An error never shows a secret value. Secret keys are DATABASE_URL, and any key whose exact uppercase name ends with _KEY, _SECRET, _TOKEN or _PASSWORD.
+- A lowercase name, like api_key, does not match the secret rule.
+- If every setting is valid, return ok with the config.
 
-WHERE TO WORK:
-- Edit: src/config.ts, function loadPortalConfig.
-- Reference: src/types.ts has PortalConfig and ConfigResult. Do not change it.
+NEW IDEA:
+- Old way: parseInt to read a number from text.
+- Its problem: parseInt reads only the digits at the front. "12kg" becomes 12, so a bad value passes.
+- The idea: Number reads the whole text. If anything is wrong, the result is NaN.
+- How it works: the first line below uses Number, and the second uses parseInt. Both read the same three values.
+    const weights = ["12", "12kg", " 7 "];
+    console.log(weights.map((w) => Number(w)).join(" ")); // prints: 12 NaN 7
+    console.log(weights.map((w) => parseInt(w, 10)).join(" ")); // prints: 12 12 7
 
-HOW TO APPROACH THIS:
-1. Create an errors array to collect every problem before returning.
-2. Read and trim each environment value safely (missing keys are undefined).
-3. Validate PORT, DATABASE_URL, and GRADING_API_KEY in order, pushing a clear message for each problem without ever printing secret values.
-4. Resolve DEFAULT_TERM with its fallback, then return { ok: false, errors } if any error exists, or { ok: true, config }.
-
-EDGE CASES TO WATCH:
-- Valid input with spaces like PORT: " 443 " and DEFAULT_TERM omitted -> { ok: true, config } with port 443 and defaultTerm "2026-spring".
-- PORT: "80abc", "80.5", "0", or "65536" -> error naming PORT. PORT: "1", "08080", or "65535" -> valid.
-- DATABASE_URL: "mysql://user:fakepass@localhost/school" -> error naming DATABASE_URL, and "fakepass" is not in the error string.
-- GRADING_API_KEY: "bad_fake_key_999" -> error naming GRADING_API_KEY, and "bad_fake_key_999" is not in the error string.
-- Whitespace-only GRADING_API_KEY: "   " -> error naming GRADING_API_KEY.
-- Whitespace-only DEFAULT_TERM: "   " -> valid, uses "2026-spring".
-
-FINISH CHECKLIST:
-- loadPortalConfig(env) returns { ok: true, config } with typed port number and trimmed strings (tests 1 and 5).
-- Multiple problems are returned together in errors without leaking any secret value (test 2).
-- Port boundaries and whitespace rules work for required and optional keys (tests 3 to 5).
+WORDS:
+- environment variable = a named setting that the server reads at start, like PORT.
+- config = all the startup settings, in one clean object.
+- secret = a private value, like a password or API key. It must never appear in logs or errors.
+- default = the safe fallback value that an optional setting uses when it is missing.
+- whole number = a number with no decimal part. 80 is whole, 80.5 is not.
+- fail fast = check everything at start, and report every problem now.
 
 HINTS:
-- Hint 1: Start by reading each key safely into a trimmed string, treating missing values as empty text.
-- Hint 2: For PORT, check for empty text first, then convert with Number and check Number.isInteger plus the 1 to 65535 range.
-- Hint 3: Use a small helper to detect secret key names, and pass every failure through one formatting helper so secret values never enter the errors array.
+- Hint 1: Start by reading each key into a trimmed text. Treat a missing key as empty text.
+- Hint 2: For PORT, check for empty text first. Then look at the NEW IDEA: one way to read a number accepts "80abc", and the other does not.
+- Hint 3: Keep a list of problems. Send every problem through one helper that hides secret values, then return the list if it is not empty.
 
 ---FILE: src/types.ts (readonly)---
 export interface PortalConfig {

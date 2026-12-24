@@ -4,42 +4,47 @@ level: 1
 type: Build Feature
 topic: Backend API & Middleware
 title: Input Sanitizer and URL Slugifier
+summary: Turn a blog post title into a clean URL slug in PHP by removing punctuation, lowercasing letters, and joining words with hyphens.
 editableLanguage: php
 editableFiles: src/solution.php
 
 ---TASK---
-ACTION:
-BUILD
-
 GOAL:
-Build a slugifier function that normalizes a string into a clean, URL-safe slug by lowercasing, trimming, removing non-alphanumeric characters, and replacing whitespace with single hyphens.
+- Write slugify in src/solution.php. It turns a blog post title into a clean, lowercase URL slug.
+- Return the words joined by single hyphens, with no punctuation.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: The slugify function returns the raw string unchanged, leaving whitespace, uppercase letters, and special characters.
-- Expected: Returns a lowercase string with spaces and underscores replaced by single hyphens, stripped of punctuation, and trimmed.
+THE PROBLEM:
+- A blog builds the web address of each post from its title.
+- Right now the title is used as it is. Capitals, spaces and punctuation make the address messy.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: URL slug normalization and regex sanitization (Search: "url slugify regex php")
-- Syntax: mb_strtolower, trim, and preg_replace in PHP (Search: "php preg_replace slugify")
+EXAMPLE:
+- Input: slugify("   Clean   Code   ").
+- Now: "   Clean   Code   "
+- Expected: "clean-code"
+- Why: the outer spaces go away, and each run of spaces becomes one hyphen.
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: Multiple consecutive spaces should collapse into a single hyphen, not multiple hyphens.
-- Tip: Remove leading and trailing hyphens from the final slug.
+RULES:
+- Make every letter lowercase.
+- Remove punctuation with no space added. "What's New in 2026!?" becomes "whats-new-in-2026".
+- Turn each run of spaces or underscores into one hyphen.
+- Remove hyphens at the start and the end of the slug.
 
-WHERE TO WORK:
-- Edit: src/solution.php (Target function: slugify)
+NEW IDEA:
+- Old way: a loop that checks each letter and adds it to a new string by hand.
+- Its problem: a lot of code for a simple check, and easy to get wrong.
+- The idea: ctype_alnum answers one question: are all characters letters or digits?
+- How it works: it returns true only when every character is a letter or a digit.
+    echo ctype_alnum("abc1") ? "yes" : "no"; // prints: yes
 
-HOW TO APPROACH THIS:
-1. Trim leading and trailing whitespace from the input and convert to lowercase using mb_strtolower.
-2. Replace any non-alphanumeric characters (except spaces, hyphens, and underscores) with empty strings using preg_replace.
-3. Replace one or more consecutive spaces or underscores with a single hyphen.
-4. Trim any hyphens from the beginning or end of the result.
+WORDS:
+- slug = the clean text at the end of a web link that names the page.
+- punctuation = marks like ! ? ' and commas.
+- run = two or more of the same character in a row.
 
-EDGE CASES TO WATCH:
-- Multiple spaces: "Hello   World" -> "hello-world"
-- Leading/trailing symbols: "---Keep Coding---" -> "keep-coding"
-- Special characters: "What's New in 2026!?" -> "whats-new-in-2026"
-
+HINTS:
+- Hint 1: Open src/solution.php and find slugify. It returns the input unchanged right now.
+- Hint 2: Some characters must be removed, and some must become a hyphen. Keep those two jobs apart.
+- Hint 3: Work in this order: lowercase and trim, remove unsafe characters, turn runs of spaces or underscores into one hyphen, then remove the edge hyphens.
 ---FILE: src/solution.php---
 <?php
 

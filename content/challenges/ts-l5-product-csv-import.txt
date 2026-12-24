@@ -9,86 +9,64 @@ editableLanguage: typescript
 editableFiles: src/importer.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A shop owner uploads a CSV file of products to add to the online store.
-- Product titles and warehouse notes often contain commas or quotes, like "Addis Ababa, Bole" or "12"" Ceramic Plate". Splitting on every comma breaks those rows.
-- Spreadsheets also export columns in different orders, and staff sometimes upload the same SKU twice with different letter case.
-- CSV = a plain text table where each line is a row and commas split the columns.
-- header = the first non-blank line of the CSV, which names each column.
-- field = one cell in a row, split by commas outside quotes.
-- quoted field = a cell wrapped in double quotes so commas inside it do not split the column.
-- escaped quote = two double quotes ("") inside a quoted field, which represent one literal quote (").
-- normalize = trim spaces and make lowercase so two spellings of the same key match.
-- duplicate key = the normalized SKU used to spot a repeated product.
-- SKU = a unique product code (like "COF-001") used to identify each item.
-
 GOAL:
-- Write parseCsvLine and importProducts in src/importer.ts so quoted fields parse cleanly, columns match by header name, bad rows report their line number, and duplicate SKUs are counted and skipped.
+- Write parseCsvLine and importProducts in src/importer.ts.
+- Together they read a shop product CSV and import the good rows.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: parseCsvLine returns null and importProducts always returns { ok: false, code: "empty_file", missing: [] }.
-- Expected: parseCsvLine splits one CSV line into fields, keeping commas inside quotes and turning "" into ", or returns null for an unclosed quote. importProducts matches headers by name, skips blank lines, reports per-row errors with 1-based line numbers, and detects duplicate SKUs.
+THE PROBLEM:
+- A shop owner uploads a CSV file of products. Titles can contain commas, like "Addis Ababa, Bole".
+- Columns can come in any order, and the same SKU can be uploaded twice.
+- Right now every upload fails with "empty_file", and no row is read.
 
-LEARN FIRST:
-- state flag = a boolean variable (like inside) that tracks whether the loop is currently inside markers or quotes.
-- lookahead = checking text[i + 1] lets you spot a doubled character (like ** or "") and step past it with i++.
-    function readMarked(text: string): string | null {
+EXAMPLE:
+- Input: header " Title , notes , priceCents , SKU " and the row "Coffee, Yirgacheffe",top,1500,COF-01.
+- Now: { ok: false, code: "empty_file", missing: [] }.
+- Expected: ok is true, with one product: sku "COF-01", title "Coffee, Yirgacheffe", priceCents 1500.
+- Why: the comma inside quotes stays in the title, and the column order does not matter.
+
+RULES:
+- Line numbers start at 1 and count every line, blank lines too. Blank lines are skipped.
+- Lines can end with "\n" or "\r\n".
+- A file with no text lines returns empty_file with an empty missing list.
+- Header names match when spaces at the ends are removed and letter case is ignored. Extra columns are ignored.
+- If sku, title or priceCents is missing, return missing_columns and list each missing name.
+- A comma inside quotes is part of the field. Two quote marks together inside quotes give one quote mark.
+- A line with an unclosed quote is an invalid row, reason "invalid csv row".
+- A row with the wrong number of fields is an invalid row, reason "invalid csv row".
+- Other bad values use the reason from validateProductRow, with the line number.
+- A bad row counts in failed. Good rows still import, in file order.
+- Two SKUs match when they are equal after spaces at the ends are removed and letter case is ignored.
+- A SKU that matches existingSkus or an earlier row counts in duplicates and is not imported. It is not a failed row.
+
+NEW IDEA:
+- Old way: cut the text apart with split and index numbers.
+- Its problem: the cuts get messy when the parts repeat or sit next to each other.
+- The idea: walk one character at a time and keep a flag that says if you are inside.
+- How it works: the flag turns on at "[" and off at "]". Only characters seen while it is on are kept.
+    function keepInsideBrackets(text: string): string {
       let out = "";
       let inside = false;
-      for (let i = 0; i < text.length; i++) {
-        const ch = text[i];
-        if (inside && ch === "*" && text[i + 1] === "*") {
-          out += "*";
-          i++;
-        } else if (ch === "*") {
-          inside = !inside;
-        } else if (inside) {
-          out += ch;
-        }
+      for (const ch of text) {
+        if (ch === "[") inside = true;
+        else if (ch === "]") inside = false;
+        else if (inside) out += ch;
       }
-      return inside ? null : out;
+      return out;
     }
-    console.log(readMarked("hi *a **b** c* bye")); // prints: a *b* c
-    console.log(readMarked("*oops")); // prints: null
+    console.log(keepInsideBrackets("a[bc]d[e]")); // prints: bce
 
-BUSINESS LOGIC:
-- Split the input by lines (handling both "\r\n" and "\n"). Skip blank lines, while keeping the 1-based line number of each line so the shop owner can find any bad row in their spreadsheet.
-- The first non-blank line is the header. Match sku, title, and priceCents by name (trimmed and lowercased), in any order.
-- If there is no header (empty or blank-only file), return { ok: false, code: "empty_file", missing: [] }. If any required column is missing, return { ok: false, code: "missing_columns", missing } listing the missing names from REQUIRED_COLUMNS.
-- For each data row, call parseCsvLine. If it returns null or the wrong number of columns, add a RowError with line and "invalid csv row", and increment failed.
-- Otherwise validate the fields with validateProductRow from src/helpers.ts. If invalid, add a RowError with line and reason and increment failed. Good rows still import, so one typo does not block the rest of the catalog.
-- Normalize the SKU with trim and toLowerCase. Staff often type extra spaces or different letter case, so normalizing stops the same product from being added twice. If it is already in existingSkus or already imported from this file, increment duplicates and skip it.
-
-WHERE TO WORK:
-- Edit: src/importer.ts, functions parseCsvLine and importProducts.
-- Reference: src/types.ts holds Product, RowError, ImportResult, and REQUIRED_COLUMNS. src/helpers.ts holds validateProductRow. Do not change them.
-
-HOW TO APPROACH THIS:
-1. Build parseCsvLine first. Walk character by character with an inQuotes flag, handling "" inside quotes and "," outside quotes.
-2. In importProducts, split into lines and find the first non-blank line as the header, keeping its index.
-3. Map header names (trimmed and lowercased) to column indexes, and check REQUIRED_COLUMNS before reading data rows.
-4. Loop over the remaining lines: skip blanks, parse each line, validate with validateProductRow, and check the normalized SKU against a Set of seen SKUs.
-
-EDGE CASES TO WATCH:
-- Quoted comma like "Addis Ababa, Bole" -> one field "Addis Ababa, Bole", not two.
-- Escaped quote like "12"" Plate" -> one field 12" Plate.
-- Unclosed quote like "broken -> parseCsvLine returns null, row fails with its line number.
-- Blank line between rows -> skipped, and later rows still report their true 1-based line number.
-- Missing required column (for example "sku,title") -> { ok: false, code: "missing_columns", missing: ["priceCents"] }.
-- Duplicate SKU " cof-001 " when "COF-001" is in existingSkus or earlier in the file -> duplicates increases by 1, not imported.
-
-FINISH CHECKLIST:
-- parseCsvLine(line) parses quoted commas and "" quotes, and returns null for unclosed quotes (tests 1, 4).
-- importProducts(csvText, existingSkus) returns { ok: false, code: "empty_file" | "missing_columns", missing } when the file has no header or misses required columns (test 2).
-- Reordered columns, blank lines, per-row errors with line numbers, and duplicate SKUs all work together (tests 3, 4, 5).
+WORDS:
+- CSV = a plain text table. Each line is a row, and commas split the cells.
+- header = the first line that is not blank. It names each column.
+- quoted field = a cell in double quotes. A comma inside it does not split it.
+- SKU = a unique product code, like "COF-001".
+- normalize = remove spaces at the ends and make the text lowercase.
+- duplicate = a row whose SKU was already seen.
 
 HINTS:
-- Hint 1: In parseCsvLine, check inQuotes first on each character so a comma inside quotes is added to the current cell instead of ending it.
-- Hint 2: Split the text into lines (handling both "\r\n" and "\n") and loop by index so each line's 1-based line number stays exact even when blank lines are skipped.
-- Hint 3: Build a Set of normalized existing SKUs first. For each valid row, check if its normalized SKU is already in the Set before adding it to imported.
+- Hint 1: Start with parseCsvLine. Walk each character and keep one flag that says whether you are inside quotes.
+- Hint 2: Split the text into lines and count every line, even blank ones, so the line numbers stay right.
+- Hint 3: Find the header first and map its names to column positions. Then, for each data row, parse it, validate it, and check its SKU against the ones already seen.
 
 ---FILE: src/types.ts (readonly)---
 export interface Product {

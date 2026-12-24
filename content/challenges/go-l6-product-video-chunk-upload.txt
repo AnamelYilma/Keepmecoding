@@ -9,92 +9,57 @@ editableLanguage: go
 editableFiles: upload.go
 
 ---TASK---
-ACTION:
-FIX BUG
+GOAL:
+- Fix sizeOf, Add and WriteTo in upload.go.
+- Each chunk must have the size its position needs, and be stored once.
+- WriteTo must write the video only when every chunk is stored.
 
-REAL-LIFE STORY:
-- A shop app lets sellers film a product and upload the video from their phone.
-- The phone sends the video in pieces, so a lost signal only costs one piece.
-- Support gets two kinds of angry emails: "my upload is stuck at 99 percent" and "my video stops in the middle for buyers".
-- chunk = one piece of the video. Chunk 0 is the first piece, chunk 1 the next, and so on.
-- retry = the phone sends a chunk again, because the server's "got it" reply was lost on the way.
-- resume = after a break, the phone calls Missing and sends only the chunks the server does not have.
+THE PROBLEM:
+- A shop app uploads product videos from a phone, in small chunks. Phones send the same chunk again after a weak signal.
+- Some uploads never finish. Others publish a video with a hole in it.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Fix the Assembler in upload.go. It collects chunks in any order and writes the finished video to an io.Writer.
-- The question it answers: do I have every chunk exactly once, and what are the exact bytes of the video?
+EXAMPLE:
+- Input: mustNew(8, 4). Add chunk 0 with "abcd", then send chunk 0 again. Chunk 1 is never sent.
+- Now: WriteTo writes "abcd" and returns no error.
+- Expected: WriteTo returns ErrIncomplete and writes nothing. Missing() returns [1].
+- Why: chunk 1 is still missing, so the video is not complete.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: a video whose size is not an exact multiple of the chunk size never finishes. Its last chunk is always refused.
-- Current: after a retry, WriteTo can say "done" while a chunk is still missing. The saved video has a hole.
-- Current: a second, different copy of a chunk quietly replaces the first one.
-- Expected: the last chunk is accepted when it has exactly the bytes that are left.
-- Expected: WriteTo works only when every chunk is really there.
-- Expected: a different second copy returns ErrConflict, and the first copy stays.
+RULES:
+- The last chunk holds only the bytes left. With 10 bytes and size 4, chunk 2 must have 2 bytes.
+- A chunk with the wrong size returns ErrBadSize. An empty chunk also returns ErrBadSize.
+- An index below 0, or at or above the chunk count, returns ErrBadIndex.
+- A repeat of a stored chunk with the same bytes returns nil and changes nothing.
+- A repeat with different bytes returns ErrConflict. The first copy stays.
+- WriteTo writes chunks in index order, even when they arrived out of order.
+- NewAssembler refuses a total or chunk size below 1.
 
-LEARN FIRST:
-- bytes.Equal = checks if two byte slices hold the same bytes. Go does not let you compare two slices with ==. That only works against nil.
+NEW IDEA:
+- Old way: keep a counter that goes up on every successful call.
+- Its problem: a repeat counts twice, so the number can look full while a piece is missing.
+- The idea: a map keyed by an id keeps one entry per id.
+- How it works: writing the same key again does not add an entry. len(map) counts only different ids.
     package main
 
-    import (
-        "bytes"
-        "fmt"
-    )
+    import "fmt"
 
     func main() {
-        a := []byte("tea")
-        b := []byte("tea")
-        fmt.Println(bytes.Equal(a, b))
-        fmt.Println(bytes.Equal(a, []byte("tee")))
-        fmt.Println(bytes.Equal(nil, []byte{}))
+        seen := map[string]bool{}
+        for _, w := range []string{"red", "blue", "red"} {
+            seen[w] = true
+        }
+        fmt.Println(len(seen)) // prints: 2
     }
-    // prints: true
-    // prints: false
-    // prints: true
 
-BUSINESS LOGIC:
-- A video of total bytes is cut into chunks of chunkSize bytes. Example: 10 bytes with chunkSize 4 gives chunks of 4, 4 and 2 bytes.
-- Every chunk except the last must have exactly chunkSize bytes. The last must have exactly what is left. A wrong size means the send broke halfway.
-- Retries are normal on a phone network. The same chunk with the same bytes returns nil and changes nothing.
-- The same index with different bytes returns ErrConflict and keeps the first copy. A late, broken retry must never replace a good piece.
-- "Complete" means every index from 0 to count - 1 is stored. Counting how many times Add succeeded is not the same, because retries are counted twice.
-- WriteTo returns ErrIncomplete and writes nothing while any chunk is missing. A video with a hole must never be published to buyers.
-- Every error works with errors.Is, so the API can tell the phone what to do next.
-
-TARGET BOUNDARY:
-- Edit: upload.go, the methods sizeOf, Add and WriteTo. NewAssembler and Missing are already correct.
-- Reference: types.go has the error values and test helpers. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- Every stored chunk has exactly the size its index needs. So a full set of chunks is exactly the whole video.
-- A stored chunk is never replaced.
-- WriteTo writes bytes only when every index is stored, and always in index order.
-- The mutex is held for each whole method. So a chunk that arrives during WriteTo cannot change the video halfway. mutex = a lock that lets only one goroutine use the struct at a time.
-
-HOW TO APPROACH THIS:
-1. Work out the chunk sizes on paper for 10 bytes with chunkSize 4. Then read sizeOf and ask what it says for the last chunk.
-2. Follow one retry through Add: chunk 0, then chunk 0 again. Which fields change the second time, and should they?
-3. Ask where the truth about "which chunks do I have" really lives. Is it the counter, or something else in the struct?
-4. Check WriteTo last. It must trust only that truth.
-
-EDGE CASES & CONSTRAINTS:
-- 10 bytes, chunkSize 4: chunk 2 with "ij" -> nil. Chunk 2 with "ijkl" -> ErrBadSize.
-- 8 bytes, chunkSize 4: chunk 1 with 4 bytes -> nil. An even split has a full last chunk.
-- Chunk 0, then chunk 0 again, then WriteTo -> ErrIncomplete, Missing gives [1]. This is the main trap.
-- Chunk 0 as "abcd", then chunk 0 as "zzzz" -> ErrConflict, and the video still starts with "abcd".
-- Index -1 or index equal to the chunk count -> ErrBadIndex.
-- An empty chunk -> ErrBadSize.
-
-FINISH CHECKLIST:
-- sizeOf(i) returns chunkSize, or the rest of the bytes for the last chunk (tests 2, 3).
-- Add(i, data) returns nil, ErrBadIndex, ErrBadSize or ErrConflict, and never replaces a stored chunk (tests 2 to 6).
-- WriteTo(w) writes the whole video in index order, or returns ErrIncomplete and writes nothing (tests 1, 3, 4, 5).
+WORDS:
+- chunk = one piece of the video. Chunk 0 is the first piece.
+- retry = the phone sends a chunk again, because the reply was lost.
+- map = a table that stores one value for each key.
+- ErrIncomplete = the upload is missing at least one chunk.
 
 HINTS:
-- Hint 1: The first bug is in sizeOf. The other two start in Add, and one of them breaks WriteTo.
-- Hint 2: A map can tell you two things the counter cannot: is this index already stored, and how many different indexes are stored.
-- Hint 3: The order in Add is: index check, size check, "is this index already stored?", then store. WriteTo should ask the map, not a counter.
-
+- Hint 1: Look at sizeOf first. Then see what Add does with a repeated chunk, and what WriteTo checks.
+- Hint 2: A retry must not change what you have. Only the set of stored chunk numbers tells you what is really there.
+- Hint 3: In Add, check the index, then the size, then whether the chunk is already stored. In WriteTo, check the stored chunks before you write anything.
 ---FILE: types.go (readonly)---
 package main
 

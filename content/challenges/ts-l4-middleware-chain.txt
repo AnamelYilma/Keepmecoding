@@ -9,91 +9,60 @@ editableLanguage: typescript
 editableFiles: src/middleware.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A food delivery app has an API. Every request, like "show my orders", goes through a few small steps first.
-- One step writes a log line. One step checks that the user is logged in. One step catches crashes.
-- Without the login check, anyone could read other people's orders.
-- Without the crash catcher, one database error shows the raw error text, with the database address, to the user.
-- middleware = one small step that runs before (and after) the real handler. It can let the request go on, or stop it.
-- handler = the last step, the code that really answers the request (here, listOrders).
-- next = a function a middleware calls to say "now run the next step". It gives back a Promise that ends when all later steps have finished.
-- token = a secret string the app sends to prove who the user is. It comes in the header as "Bearer <token>".
-- 401 = HTTP status for "you are not logged in". 500 = HTTP status for "the server broke".
-
 GOAL:
-- Write compose, requireAuth and recoverErrors.
-- Together they answer one question: in what order do the steps run, and who is allowed to stop the request?
+- Write compose, requireAuth and recoverErrors in src/middleware.ts.
+- Together they run the steps in order, and decide who may pass the login check.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: compose runs nothing, requireAuth lets every request in, and recoverErrors lets crashes escape.
-- Expected: compose runs the steps like layers of an onion. The first step starts first and finishes last.
-- Expected: requireAuth stops a request without a valid token and answers 401. The handler never runs for it.
-- Expected: recoverErrors catches a crash from any later step, even an async one, and answers a plain 500.
+THE PROBLEM:
+- A food delivery API runs small steps before the real answer: a log, a login check, and a crash catcher.
+- Without the login check, anyone could read other people's orders.
+- Right now the steps never run, every request gets 404, and crashes escape.
 
-LEARN FIRST:
-- await inside try/catch = an error thrown inside an async function only reaches your catch if you await that function. Without await, the error escapes later.
-    async function loadPrice(): Promise<number> {
-      throw new Error("price server down");
+EXAMPLE:
+- Input: compose([step("a"), step("b"), listOrders]) runs for a request with no token.
+- Now: the log is empty and the status is 404.
+- Expected: the log is "a in", "b in", "b out", "a out", and the status is 200.
+- Why: the first step is the outer layer, so it starts first and finishes last.
+
+RULES:
+- The first step in the list starts first and finishes last. Each step can do work after the next one ends.
+- compose finishes only after the last step, even when the handler is async.
+- An empty list does nothing, and the status stays 404.
+- requireAuth accepts only "Bearer <token>" with a token that is in sessions. Any other shape, an empty token or an unknown token is not logged in.
+- A failed login sets status 401 and body { error: "unauthorized" }. It does not call next, so the handler never runs.
+- A good login stores the user name in ctx.user.
+- recoverErrors catches an error from any later step, even one after an await. It sets status 500 and body { error: "internal_error" }.
+- The real error message goes only into ctx.log, as "error: <message>". The user never sees it.
+
+NEW IDEA:
+- Old way: start each async call in a loop, without waiting for it.
+- Its problem: the function returns before the work is done, so the results are still missing.
+- The idea: await each call inside the loop. The next call starts only after the last one has finished.
+- How it works: the await pauses the function until the promise is done, so the list fills in order.
+    async function fetchName(id: number): Promise<string> {
+      await Promise.resolve();
+      return "user" + id;
     }
-    async function safe(): Promise<string> {
-      try {
-        await loadPrice();
-        return "ok";
-      } catch (e) {
-        return "caught";
+    async function names(): Promise<string[]> {
+      const out: string[] = [];
+      for (const id of [1, 2]) {
+        out.push(await fetchName(id));
       }
+      return out;
     }
-    safe().then((r) => console.log(r)); // prints: caught
-- If you write "loadPrice();" without await, the try block ends at once, safe returns "ok", and the error is lost.
-- Recursive dispatch = a function that runs item i and gives it a way to run item i + 1. This is how you build "next".
-    const words = ["a", "b", "c"];
-    function say(i: number): string {
-      if (i >= words.length) return "end";
-      return words[i] + " " + say(i + 1);
-    }
-    console.log(say(0)); // prints: a b c end
+    names().then((list) => console.log(list.join(","))); // prints: user1,user2
 
-BUSINESS LOGIC:
-- The first middleware in the list runs first and finishes last. The crash catcher is put first so it can see crashes from every later step.
-- A middleware must be able to run code after the next step finishes. The logger writes the final status code, so it must wait for the handler.
-- An empty list does nothing and keeps the default status 404. No step means nobody answered the request.
-- requireAuth only accepts the header "Bearer <token>" with a token found in the sessions map. Any other shape, or an unknown token, means "not logged in".
-- On a failed login, requireAuth sets status 401 and body { error: "unauthorized" }, and does not call next. Calling next would let a stranger read the orders.
-- On success, requireAuth stores the user name in ctx.user. The handler uses it to load the right person's orders.
-- recoverErrors answers status 500 with body { error: "internal_error" }. The real error message goes only to ctx.log as "error: <message>". The user must never see internal details like a database address.
-
-WHERE TO WORK:
-- Edit: src/middleware.ts, functions compose, requireAuth, recoverErrors.
-- Reference: src/types.ts has the Ctx and Middleware types, makeCtx for tests, the logRequests middleware, step, and two handlers. Do not change it.
-- Reference: logRequests in src/types.ts is already in production. Read it. It shows the "before next, after next" shape.
-
-HOW TO APPROACH THIS:
-1. Start with compose, because nothing works without it. Ask: what does middleware number i need to receive as its next?
-2. Think about the end of the list. What should next do when there is no step left?
-3. For requireAuth, first decide "is this person logged in?" Only then decide whether to call next.
-4. For recoverErrors, ask: which part of the work can throw, and how do I make sure the error reaches my catch?
-
-EDGE CASES TO WATCH:
-- compose([step("a"), step("b"), listOrders]) -> log is a in, b in, b out, a out.
-- compose([]) -> status stays 404.
-- Header "Bearer tok_ana" with tok_ana in sessions -> 200, ctx.user is "ana".
-- Header "Basic tok_ana" -> 401. Wrong shape, even with a known token.
-- Header "Bearer " (empty token) -> 401.
-- Header "Bearer tok_bob" with tok_bob not in sessions -> 401.
-- Handler throws after an await -> 500, body { error: "internal_error" }, the message is only in the log.
-
-FINISH CHECKLIST:
-- compose(middlewares) returns a function that takes a ctx and returns a Promise that ends after every step has finished (tests 1, 5).
-- requireAuth(sessions) returns a middleware that sets ctx.user or answers 401 without calling next (tests 2, 3).
-- recoverErrors() returns a middleware that turns any later error into a 500 and logs the message (test 4).
+WORDS:
+- middleware = one small step that runs before and after the real handler. It can let the request go on, or stop it.
+- handler = the last step, the code that really answers the request.
+- next = the function a step calls to run the following step.
+- token = a secret string that proves who the user is. It comes in the Authorization header.
+- 401 = the status for "not logged in". 500 = the status for "the server broke".
 
 HINTS:
-- Hint 1: Look at logRequests in src/types.ts. Every middleware you write has the same shape: work before, await next(), work after.
-- Hint 2: In compose, next for step i is "run step i + 1". When i is past the end of the list, next must still return a Promise that is already done.
-- Hint 3: In compose, write a small inner helper that runs the step at one index. The next it hands out calls the helper again with the following index. In recoverErrors, think about where the await sits.
+- Hint 1: Look at logRequests. Every middleware here has the same shape: work before, await next(), then work after.
+- Hint 2: In compose, next for one step means "run the next step". When there is no step left, next must still return a Promise that is already done.
+- Hint 3: In compose, write a small helper that runs the step at one index. The next it gives out calls that helper with the following index. In recoverErrors, the await must be inside the try block.
 
 ---FILE: src/types.ts (readonly)---
 export interface Ctx {

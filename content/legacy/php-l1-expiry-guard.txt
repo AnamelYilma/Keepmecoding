@@ -4,41 +4,50 @@ level: 1
 type: Build Feature
 topic: Auth, JWT & Sessions
 title: Token Expiration Timestamp Guard
+summary: Check if a login token has expired in PHP, reject zero or negative expiry values, and allow a small clock difference.
 editableLanguage: php
 editableFiles: src/solution.php
 
 ---TASK---
-ACTION:
-BUILD
-
 GOAL:
-Implement a defensive token expiration guard in PHP that validates Unix epoch timestamps, rejects non-positive or corrupt values, and respects an optional clock-skew tolerance.
+- Write isTokenExpired in src/solution.php. It answers one question: has this login token expired?
+- Return true when the token has ended or its expiry is broken. Return false only when it is still in the future.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: The function stub always returns false, allowing expired or corrupt tokens to pass authorization checks.
-- Expected: Returns true if tokenExpSec is invalid (<= 0) or has arrived/passed relative to currentTimestampSec minus clockSkewSec. Returns false only when tokenExpSec is strictly in the future.
+THE PROBLEM:
+- A web app checks the login token of each request before it shows private data.
+- Right now the stub returns false, so expired tokens are accepted.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: Unix epoch timestamps, token expiration, and clock-skew tolerance (Search: "jwt epoch timestamp clock skew php")
-- Syntax: PHP strict types, default function parameters, and integer comparisons (Search: "php 8 typed function default arguments")
+EXAMPLE:
+- Input: isTokenExpired(1700000000, 1700000100). The token ended at 1700000000 and the current time is 1700000100.
+- Now: false
+- Expected: true
+- Why: the token ended 100 seconds ago, so it is expired.
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: If tokenExpSec is 0 or negative, treat it as expired (return true).
-- Tip: Default clockSkewSec to 0 when omitted.
+RULES:
+- An expiry of 0 or less is broken data. Treat it as expired.
+- A token that ends at the exact current second is already expired.
+- Return false only when the expiry is later than the current second.
+- clockSkewSec is extra grace time for clocks that do not match. It is 0 when it is not given.
 
-WHERE TO WORK:
-- Edit: src/solution.php (Target function: isTokenExpired)
+NEW IDEA:
+- Old way: the function takes a number, and a text value gets converted without a warning.
+- Its problem: a bad value slips in, and the check gives a wrong answer.
+- The idea: strict types make PHP refuse a value of the wrong type.
+- How it works: the declare line turns the check on for this whole file.
+    <?php
+    declare(strict_types=1);
+    function double(int $n): int { return $n * 2; }
+    echo double(4); // prints: 8
 
-HOW TO APPROACH THIS:
-1. Verify that tokenExpSec is a positive integer greater than zero.
-2. Calculate the effective cutoff timestamp by subtracting clockSkewSec from currentTimestampSec.
-3. Return true if tokenExpSec is at or before the cutoff timestamp, otherwise false.
+WORDS:
+- login token = a short-lived pass the server gives the browser after sign in.
+- expiry = the Unix time when a token stops working.
+- Unix time = a whole number of seconds since January 1, 1970.
 
-EDGE CASES TO WATCH:
-- Exact boundary: tokenExpSec === currentTimestampSec returns true.
-- Clock skew tolerance: a token that expired 10s ago is still accepted if clockSkewSec is 30.
-- Corrupt timestamp: tokenExpSec <= 0 returns true.
-
+HINTS:
+- Hint 1: Open src/solution.php and find isTokenExpired. The stub always returns false.
+- Hint 2: Think about the exact same second. A token that ends right now should count as expired.
+- Hint 3: Check the broken expiry values first. Then compare the expiry with the current time, minus the grace time.
 ---FILE: src/solution.php---
 <?php
 

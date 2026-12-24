@@ -9,77 +9,51 @@ editableLanguage: typescript
 editableFiles: src/otp.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A food delivery app logs people in with a 6-digit code sent by SMS. Each SMS costs the company money.
-- Today a bored user can press "Resend" 50 times in a minute. A thief can also try codes forever until one works and then order food on a stranger's card.
-- OTP (one-time password) = a short code that works for one login only.
-- resend wait (cooldown) = the time the user must wait before asking for another SMS.
-- wrong try = a 6-digit guess that does not match the code.
-
 GOAL:
-- Write secondsToWait, sendCode and checkCode. Together they answer: may we send a code now, and is this guess allowed and correct?
+- Fix secondsToWait, sendCode and checkCode in src/otp.ts. Together they decide if a new login code may be sent, and if a guess is right.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: every "Resend" press sends a new SMS, wrong guesses are never counted, and one code can log in again and again.
-- Expected: a new code is sent only 60 seconds or more after the last one. Otherwise the user sees how many seconds to wait.
-- Expected: each code allows 3 wrong tries. After that it is locked, even for the right code. A correct code works once.
+THE PROBLEM:
+- A food delivery app logs people in with a 6-digit code sent by SMS. Each SMS costs the company money.
+- Today a user can press "Resend" 50 times in a minute. A thief can also guess codes forever.
 
-LEARN FIRST:
-- Union result with data = each "kind" of answer carries only the data that makes sense for it. A "too soon" answer carries days left, a "renewed" answer carries the new due day.
-    type Renew = { kind: "renewed"; dueDay: number } | { kind: "too_soon"; daysLeft: number };
-    function renewBook(dueDay: number, today: number): Renew {
-      if (dueDay - today > 3) return { kind: "too_soon", daysLeft: dueDay - today - 3 };
-      return { kind: "renewed", dueDay: dueDay + 14 };
-    }
-    const r = renewBook(20, 10);
-    if (r.kind === "too_soon") console.log("wait", r.daysLeft); // prints: wait 7
-- Math.ceil = round up to the next whole number. Math.round and Math.floor can round down.
-    const msLeft = 2100;
-    console.log(Math.round(msLeft / 1000), Math.floor(msLeft / 1000), Math.ceil(msLeft / 1000)); // prints: 2 2 3
+EXAMPLE:
+- Input: the last code was sent at time 1000. sendCode runs again at time 31000.
+- Now: the new code is sent at once, with kind "sent".
+- Expected: kind "wait" with seconds 30.
+- Why: a new code needs 60 seconds since the last send. Only 30 seconds have passed.
 
-BUSINESS LOGIC:
-- The first code can always be sent. There is nothing to wait for yet.
-- A new code needs at least 60 seconds since the last send. At exactly 60 seconds it is allowed. This stops SMS spam and protects the company bill.
-- The wait is in whole seconds, rounded up. With 0.5 seconds left, show "wait 1". "Wait 0 seconds" and then a refusal confuses people.
-- A new code starts with 0 wrong tries. The 60 second wait still caps a thief at 3 guesses a minute.
-- That is about 4,300 guesses a day against 1,000,000 possible codes. Real apps also add a daily limit, but that is not part of this task.
-- A guess that is not exactly 6 digits returns "bad_format" and does not use a try. A missing digit is a typo, not an attack.
-- After 3 wrong tries the code is "locked". Even the right code is refused now. If the right code still worked, a thief could keep guessing and the limit would mean nothing.
-- A correct code returns "ok" and the code is used up. A screenshot of an old SMS must not log anyone in again.
-- No state, or a state with no live code, returns "no_code".
-- Never change the state you receive. Return a new state object. The caller decides when to save it.
+RULES:
+- The first code can always be sent. There is no earlier send to wait for.
+- A new code needs 60 seconds since the last send. Exactly 60 seconds is allowed.
+- secondsToWait gives the whole seconds left, rounded up. Even 1 millisecond left shows 1. Time already passed shows 0.
+- A new code starts with 0 wrong tries.
+- A guess that is not exactly 6 digits gives "bad_format". It does not count as a try.
+- A wrong guess counts as one try. triesLeft is how many tries are still allowed.
+- After 3 wrong tries the code is locked. A locked code refuses the right guess too.
+- A correct guess gives "ok" and the code is used up. The same code later gives "no_code".
+- With no state, or with no live code, checkCode gives "no_code".
+- Never change the state you get. Return a new state object.
 
-WHERE TO WORK:
-- Edit: src/otp.ts, functions secondsToWait, sendCode and checkCode.
-- Reference: src/types.ts has OtpState, the two result types, and the limits RESEND_WAIT_MS and MAX_WRONG_TRIES. Do not change it.
+NEW IDEA:
+- Old way: cut the fraction off with Math.floor, so 2.5 becomes 2.
+- Its problem: 25 items at 10 per page need 3 pages. Floor gives 2, and the last 5 items have no page.
+- The idea: Math.ceil rounds up to the next whole number, so a part of a page still counts.
+- How it works: compare the two, floor and ceil, on the same division.
+    const items = 25;
+    const perPage = 10;
+    console.log(Math.floor(items / perPage), Math.ceil(items / perPage)); // prints: 2 3
 
-HOW TO APPROACH THIS:
-1. Start with secondsToWait. Work out the time left in milliseconds first, then turn it into seconds people can read.
-2. In sendCode, ask one question: is there an earlier send at all? Only then can a wait apply.
-3. In checkCode, list every answer it can give. Then decide which check must come first, so that no guess can skip the limit.
-4. Build every new state with spread. Never write to the old one.
-
-EDGE CASES TO WATCH:
-- sendCode(null, "482913", 1000) -> "sent", wrongTries 0.
-- Last send at 1000, now 31000 -> wait 30.
-- Last send at 0, now 59500 -> wait 1. Now exactly 60000 -> "sent".
-- Code "482913" with 2 wrong tries, guess "000000" -> "wrong" with triesLeft 0.
-- Code with 3 wrong tries, guess "482913" (the right code) -> "locked". This is the main trap.
-- Guess "", "48291" or "4829l3" -> "bad_format", wrongTries unchanged.
-- checkCode(null, "482913") -> "no_code".
-
-FINISH CHECKLIST:
-- secondsToWait(sentAt, now) returns whole seconds left, rounded up, or 0 (test 2).
-- sendCode(prev, code, now) returns "sent" with a fresh state or "wait" with seconds (tests 1, 2).
-- checkCode(state, input) returns ok, wrong, locked, bad_format or no_code, and never changes its input (tests 3 to 5).
+WORDS:
+- OTP = one-time password: a short code that works for one login only.
+- SMS = a text message sent to a phone.
+- resend wait = the time the user must wait before a new SMS is allowed.
+- wrong try = a guess that does not match the code.
+- locked = the code is refused now, even when the guess is right.
 
 HINTS:
-- Hint 1: Look at the result types in types.ts. Every kind you see there is one branch you must return somewhere.
-- Hint 2: The lock check must happen before you compare the guess with the code. Otherwise the right code slips through a locked door.
-- Hint 3: In checkCode the order is: is there a code, is the code locked, is the guess well formed, is it correct, and last, count a wrong try.
+- Hint 1: Read the result types in src/types.ts. Each kind is one answer your function may return.
+- Hint 2: A locked code must refuse every guess. Ask which check must run first, before the guess is compared with the code.
+- Hint 3: In checkCode, check in this order: is there a code, is it locked, is the guess well formed, is it right. Only a wrong guess counts a try.
 
 ---FILE: src/types.ts (readonly)---
 export const RESEND_WAIT_MS = 60_000;

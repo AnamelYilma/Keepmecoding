@@ -9,83 +9,56 @@ editableLanguage: typescript
 editableFiles: src/replay.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- Fans watch a live football match feed on their phone. When a fan rides through a subway tunnel, the connection drops for 20 seconds.
-- When the phone reconnects, it sends the last event id it saw. If the server replays only the missed goals and cards, the feed stays smooth.
-- If the server kept every event forever, memory would grow without limit. So the server keeps only the last N events in a fixed-size ring buffer.
-- reconnect = the phone comes back online after losing its network connection.
-- event id = a whole number (1, 2, 3...) that marks the exact order of each score update.
-- head = the array index where the next new event will be written.
-- ring buffer = a fixed-size list that overwrites the oldest item when full.
-- Last-Event-ID = the id of the newest event the phone already received before disconnecting.
-- resync = telling the phone to reload the full match state because replay cannot bridge the gap.
-
 GOAL:
-- Build createScoreBuffer. It stores the newest events up to capacity and answers one question on reconnect: which events did this fan miss, or must the phone resync?
+- Build createScoreBuffer in src/replay.ts. Its push and replayAfter functions must work too.
+- Together they keep the newest events and tell a phone what it missed.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: push returns a dummy event and replayAfter always asks for a resync, so fans never catch up smoothly.
-- Expected: push assigns increasing ids starting at 1 and overwrites the oldest slot when full. replayAfter returns missed events in order, or resync when it cannot bridge the gap.
 
-LEARN FIRST:
-- Discriminated union = one type with a few shapes. A shared "kind" field tells TypeScript which fields exist on each branch.
-    type SyncReply =
-      | { kind: "ok"; items: string[] }
-      | { kind: "reset" };
-    function describe(reply: SyncReply): string {
-      if (reply.kind === "reset") return "reload all";
-      return "got " + reply.items.length;
+THE PROBLEM:
+- A live football app loses goals when a phone drops the network in a tunnel.
+- On reconnect, the phone sends the last event id it saw. The server replays what it missed.
+- Right now nothing is stored, and every reconnect asks for a reload.
+
+EXAMPLE:
+- Input: events 1 "Kickoff", 2 "Goal Home" and 3 "Yellow Card" are stored. The phone sends lastEventId 1.
+- Now: { kind: "resync" }.
+- Expected: { kind: "replay", events: [id 2 "Goal Home", id 3 "Yellow Card"] }.
+- Why: ids 2 and 3 came after id 1, so the fan missed them.
+
+RULES:
+- push gives each event the next whole id, starting at 1, and returns that event.
+- The buffer keeps at most capacity events. When it is full, a new event replaces the oldest one.
+- replayAfter returns the events after lastEventId, oldest first.
+- If lastEventId is the newest id, the events list is empty, not a resync.
+- If the event with lastEventId was already replaced, return resync. Skipping goals would show a wrong score.
+- An empty buffer returns resync.
+- An id that is 0, negative, not a whole number, or larger than the newest id returns resync.
+
+NEW IDEA:
+- Old way: push every song into one array that grows forever.
+- Its problem: memory grows without limit, and old songs must be removed by hand.
+- The idea: keep a fixed-size list and write into it in a circle, so the oldest slot is reused.
+- How it works: the next slot is (next + 1) % size. The % sign wraps back to slot 0 after the last slot.
+    const size = 3;
+    const recent: string[] = [];
+    let next = 0;
+    for (const song of ["Blue", "Red", "Green", "Pink"]) {
+      recent[next] = song;
+      next = (next + 1) % size;
     }
-    console.log(describe({ kind: "ok", items: ["a", "b"] })); // prints: got 2
-    console.log(describe({ kind: "reset" })); // prints: reload all
-- Ring buffer wrap-around = when head reaches the end of a fixed array, modulo ("%") wraps it back to 0. modulo = the remainder after division. To read oldest to newest, start at "(head - count + cap) % cap".
-    const cap = 3;
-    const slots = ["D", "B", "C"];
-    const head = 1;
-    const count = 3;
-    const start = (head - count + cap) % cap;
-    const order: string[] = [];
-    for (let i = 0; i < count; i++) {
-      order.push(slots[(start + i) % cap]);
-    }
-    console.log(order.join(",")); // prints: B,C,D
+    console.log(recent.join(",")); // prints: Pink,Red,Green
 
-BUSINESS LOGIC:
-- Each pushed event gets the next whole number id starting at 1. Increasing ids let the phone and server agree on exact event order.
-- The buffer holds at most capacity events. Once full, each new event overwrites the oldest one so memory stays bounded.
-- If lastEventId is still in the buffer, return every event after it in oldest-to-newest order so the feed catches up. If lastEventId equals the newest id, return an empty events array because nothing was missed.
-- If lastEventId was already overwritten (too old), return { kind: "resync" }. Skipping missed goals would leave the fan with a wrong score.
-- If the buffer is empty, or lastEventId is 0 or less, not a whole number, or larger than the newest id, return { kind: "resync" }. A server restart or bad id means we cannot prove nothing was missed.
-
-WHERE TO WORK:
-- Edit: src/replay.ts, function createScoreBuffer (with push and replayAfter).
-- Reference: src/types.ts has ScoreEvent, ReplayResult, and ScoreBuffer. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Track the fixed array of slots, the write index head, the item count, and the next id.
-2. In push, write to slots[head], move head forward with wrap-around, and grow count up to capacity.
-3. In replayAfter, reject empty buffers and invalid ids before reading any slots.
-4. Walk the stored items from oldest to newest, find lastEventId, and return everything after it or resync.
-
-EDGE CASES TO WATCH:
-- Empty buffer -> { kind: "resync" }.
-- lastEventId equals the newest event id -> { kind: "replay", events: [] }.
-- lastEventId equals the oldest event still in the buffer -> replay all newer events in order.
-- lastEventId was overwritten by newer events -> { kind: "resync" }.
-- lastEventId is 0, -1, 1.5, or larger than the newest id -> { kind: "resync" }.
-
-FINISH CHECKLIST:
-- push(minute, text) assigns ids 1, 2, 3... and overwrites the oldest slot when full (tests 1 to 5).
-- replayAfter(lastEventId) returns { kind: "replay", events } in order for valid ids (tests 1, 2).
-- replayAfter returns { kind: "resync" } for overwritten, future, invalid, or empty-buffer cases (tests 3, 4, 5).
+WORDS:
+- replay = send the missed events again, so the phone catches up.
+- resync = tell the phone to reload the full match state.
+- ring buffer = a fixed-size list that overwrites the oldest item when it is full.
+- event id = a whole number that gives the exact order of each update.
+- reconnect = the phone comes back online after losing its network.
 
 HINTS:
-- Hint 1: Keep four local variables inside createScoreBuffer: the fixed slots array, head, count, and nextId.
-- Hint 2: When the buffer wraps, the oldest item sits count steps behind head. Add capacity before using "%" so the index never goes negative.
-- Hint 3: In replayAfter, reject empty buffers and non-positive or non-integer ids first. Walk count slots from the oldest index to build the ordered list, find lastEventId, and return everything after it.
+- Hint 1: The buffer needs four pieces of state: the slots, the write position, the count, and the next id.
+- Hint 2: After the buffer wraps, the oldest item is not at slot 0. Find where it sits before you read the slots.
+- Hint 3: In replayAfter, handle the empty buffer and the bad ids first. Then read the stored events from oldest to newest and return the ones after lastEventId.
 
 ---FILE: src/types.ts (readonly)---
 export interface ScoreEvent {

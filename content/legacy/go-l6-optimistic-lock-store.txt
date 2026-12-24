@@ -9,82 +9,64 @@ editableLanguage: go
 editableFiles: versioned_store.go
 
 ---TASK---
-ACTION:
-FIX BUG
+GOAL:
+- Fix UpdateWithVersion in versioned_store.go. It must reject a save built on an old version.
+- Fix ExecuteOptimisticMutation in the same file. It calls onConflict only after a conflict.
 
-REAL-LIFE STORY:
-- Two warehouse clerks open the same parcel record. Clerk A marks the weight, and Clerk B changes the destination a moment later.
-- Right now, `UpdateWithVersion` ignores `expectedVersion`, so Clerk B's save silently overwrites Clerk A's weight.
-- Also, `ExecuteOptimisticMutation` never runs the `onConflict` callback, so the caller never learns what the latest record looks like.
-- version = an integer on each record that goes up by 1 on every save.
-- optimistic locking = every record stores a `Version` integer. An update sends the version it read; if the stored version changed meanwhile, the save is rejected instead of overwriting the newer edit.
-- stale write = an update built on an old version of the record.
-- conflict = two updates tried to change the same version of a record.
+THE PROBLEM:
+- Two warehouse clerks open the same parcel. One sets the weight, the other changes the destination a moment later.
+- Right now a stale save is accepted, so the second clerk silently erases the first edit.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Fix `UpdateWithVersion` and `ExecuteOptimisticMutation` in `versioned_store.go`.
-- The question `UpdateWithVersion` answers: does `expectedVersion` match the stored `Version`, and if so, what is the updated record?
+EXAMPLE:
+- Input: doc1 is stored with Version 2. Then UpdateWithVersion("doc1", 1, {"name": "C"}) is called.
+- Now: {"success":true,"doc":{"id":"doc1","version":3,"data":{"name":"C"}}}
+- Expected: {"success": false, "reason": "conflict", "currentVersion": 2}
+- Why: the sent version 1 is old. The stored version is 2, so the save is refused.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: `UpdateWithVersion` applies updates even when `expectedVersion` does not match `existing.Version`, and `ExecuteOptimisticMutation` skips `onConflict`.
-- Expected: a version mismatch returns `Success: false`, `Reason: "conflict"`, `CurrentVersion: existing.Version`, and leaves the stored record unchanged.
-- Expected: `ExecuteOptimisticMutation` calls `onConflict` with the latest record only when `Reason == "conflict"` and `onConflict != nil`.
+RULES:
+- A missing id returns not_found. An update never creates a new record.
+- If expectedVersion is not the stored Version, return conflict with currentVersion. The stored record stays the same.
+- A negative expectedVersion never matches, so it gets a conflict too.
+- On a matching version, the new data is merged over the old data. Fields you do not send keep their values.
+- A nil newData on a matching version still raises Version by 1 and keeps the old data.
+- A successful update raises Version by exactly 1.
+- ExecuteOptimisticMutation calls onConflict only on a conflict, and only when onConflict is not nil. It passes the latest stored record.
+- It never calls onConflict after a success or a not_found, and it never panics when onConflict is nil.
 
-LEARN FIRST:
-- Nil function check = in Go, calling a `nil` function value panics. Always check `fn != nil` before calling an optional callback.
+NEW IDEA:
+- Old way: loop over a map and print its keys. The order changes from run to run.
+- Its problem: the output is not stable, so tests and users see a different order each time.
+- The idea: copy the keys into a slice and sort the slice. A slice has a fixed order.
+- How it works: make a slice with the right length, add each key, then sort it in place.
     package main
 
-    import "fmt"
-
-    func notify(msg string, onDone func(string)) {
-        if onDone != nil {
-            onDone(msg)
-        }
-    }
+    import (
+        "fmt"
+        "sort"
+    )
 
     func main() {
-        notify("skipped", nil)
-        notify("saved", func(s string) { fmt.Println(s) })
+        prices := map[string]int{"tea": 3, "milk": 2, "bread": 4}
+        keys := make([]string, 0, len(prices))
+        for k := range prices {
+            keys = append(keys, k)
+        }
+        sort.Strings(keys)
+        fmt.Println(keys) // prints: [bread milk tea]
     }
-    // prints: saved
 
-BUSINESS LOGIC:
-- Missing records must return `MutationOutcome{Success: false, Reason: "not_found"}`.
-- Reject stale updates before modifying anything. If `existing.Version != expectedVersion`, return `MutationOutcome{Success: false, Reason: "conflict", CurrentVersion: existing.Version}`.
-- A rejected update must leave both `Version` and `Data` in the store unchanged.
-- On a matching version, merge `newData` into a copy of `existing.Data` and increment `Version` by exactly 1.
-- In `ExecuteOptimisticMutation`, invoke `onConflict(*latest)` only when `!outcome.Success && outcome.Reason == "conflict" && onConflict != nil`.
-
-TARGET BOUNDARY:
-- Edit: `versioned_store.go`, method `UpdateWithVersion` and function `ExecuteOptimisticMutation`.
-- Reference: `models.go` defines `VersionedDoc` and `MutationOutcome`. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- Every successful update increments `Version` by exactly 1.
-- A rejected update never mutates the stored document's `Version` or `Data`.
-- Calling `ExecuteOptimisticMutation` with `onConflict == nil` never panics (a Go crash that stops the program).
-- `onConflict` is never called on `"not_found"` or on a successful update.
-
-HOW TO APPROACH THIS:
-1. Read `UpdateWithVersion` and notice where `expectedVersion` is ignored before the merge.
-2. Add the version mismatch check right after the existence check, returning `conflict` and `CurrentVersion`.
-3. Read `ExecuteOptimisticMutation` and add the `onConflict` notification when a conflict occurs.
-
-EDGE CASES & CONSTRAINTS:
-- Missing document ID -> `{"success": false, "reason": "not_found"}`.
-- Stored version 2, `expectedVersion` 1 -> `{"success": false, "reason": "conflict", "currentVersion": 2}`, stored doc unchanged.
-- Matching version 1 -> updated doc has `Version: 2` and keeps untouched keys in `Data`.
-- Negative `expectedVersion` or `newData == nil` -> negative version gives `conflict`; `nil` data on matching version bumps `Version` without crashing.
-- `ExecuteOptimisticMutation` with `onConflict != nil` -> called only on `"conflict"`; with `onConflict == nil` -> no panic.
-
-FINISH CHECKLIST:
-- `VersionedStore.UpdateWithVersion` rejects stale versions, returns `not_found` for missing IDs, increments `Version` by 1, and leaves rejected records unchanged (tests 1 to 5, 7).
-- `ExecuteOptimisticMutation` calls `onConflict` only on `"conflict"` and handles `nil` callbacks safely (test 6).
+WORDS:
+- Version = an integer on each record. It goes up by 1 on every save.
+- optimistic lock = a save must name the version the caller read. If the version changed, the save is refused.
+- stale write = a save built on an old version of the record.
+- conflict = the sent version is not the stored version.
+- nil = Go's empty value. A nil callback means no function was given.
+- callback = a function you pass in, so it runs later when something happens.
 
 HINTS:
-- Hint 1: Compare `existing.Version` with `expectedVersion` right after checking `exists`.
-- Hint 2: On mismatch, return a `"conflict"` outcome with `CurrentVersion` set to `existing.Version` without writing to `s.docs`.
-- Hint 3: In `ExecuteOptimisticMutation`, capture the outcome first, then if it failed with `"conflict"` and `onConflict` is non-nil, fetch the latest record and pass it to `onConflict`.
+- Hint 1: Start with UpdateWithVersion in versioned_store.go. Find the line where expectedVersion is read, and check whether it is used at all.
+- Hint 2: The check must run before the record is changed. A rejected save must leave Version and Data as they were.
+- Hint 3: Work in this order: check the record exists, check the version, then build the new record and save it. In ExecuteOptimisticMutation, notify only after a conflict, and only when a callback was given.
 
 ---FILE: models.go (readonly)---
 package main

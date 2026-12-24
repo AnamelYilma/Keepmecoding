@@ -9,74 +9,52 @@ editableLanguage: go
 editableFiles: audit.go
 
 ---TASK---
-ACTION:
-FIX BUG
-
-REAL-LIFE STORY:
-- A bank compliance admin updates a customer's account, such as raising a daily transfer limit or resetting an API token.
-- Auditors compare logs across servers. Today the same change lists fields in a different order on every run.
-- Worse, a field named "ApiKey" or "SSN" slips past the secret filter and writes the real secret into the log.
-- audit log = a permanent record of who changed what and when, used to investigate problems later.
-- diff = a list of only the differences between the old values and the new values.
-- redact = replace a secret value with "[REDACTED]" so investigators see that it changed without seeing the secret.
-- case-insensitive = matching text whether letters are uppercase or lowercase, so "ApiKey" matches "apikey".
-
 GOAL:
-- Fix BuildAuditEntry so changed fields are always sorted by field name and sensitive fields are redacted regardless of letter case.
+- Fix BuildAuditEntry in audit.go. Sort changed fields by name, and hide secrets in any letter case.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: BuildAuditEntry walks maps in Go's random iteration order, and its secret check only matches exact lowercase names.
-- Expected: BuildAuditEntry sorts changed fields by name, omits unchanged fields, uses "missing" for added or removed fields, and redacts any sensitive field case-insensitively.
 
-LEARN FIRST:
-- Map iteration order = Go randomizes the order when you loop over a map with "for k := range m". Always collect keys and call sort.Strings when order matters.
-    m := map[string]int{"zeta": 1, "alpha": 2, "mid": 3}
-    keys := make([]string, 0, len(m))
-    for k := range m {
-        keys = append(keys, k)
-    }
-    sort.Strings(keys)
-    fmt.Println(keys) // prints: [alpha mid zeta]
-- strings.ToLower = turns a string lowercase so you can compare names without caring about letter case.
-    fmt.Println(strings.ToLower("CouponCode") == "couponcode") // prints: true
+THE PROBLEM:
+- A bank admin changes a customer's limit or token. Auditors compare logs from many servers.
+- Right now the same change lists its fields in a different order on each run.
+- A field named ApiKey or SSN is not hidden, so its real value is written to the log.
 
-BUSINESS LOGIC:
-- Only fields whose value really changed appear in Changes. If tier stayed "silver", do not log it, because unchanged fields hide real changes in noise.
-- Added and removed fields count as changes. Use "missing" for OldValue when a field is added, and for NewValue when a field is removed, so auditors can tell an addition apart from an edit.
-- A key present with value nil is different from a missing key, and 1 is different from "1". Removing a nil field logs OldValue as nil and NewValue as "missing".
-- Sensitive fields (password, token, apikey, ssn, secret, matched case-insensitively by exact name) must show "[REDACTED]" for both OldValue and NewValue when they change. Auditors must know a secret changed without seeing its value.
-- If a sensitive field did not change, do not log it at all.
-- Values are simple primitives (string, number, bool, or nil). Nested maps or slices are out of scope.
-- Sort Changes by Field using sort.Strings so every run produces the exact same output, even across servers.
-- Keep Actor and At as passed in, so every entry records who made the change and when.
+EXAMPLE:
+- Input: SSN changes from "000-00-0001" to "000-00-0002", and ApiKey is added.
+- Now: the SSN values are written in full, and the order changes from run to run.
+- Expected: ApiKey comes first, then SSN. Both show "[REDACTED]" as OldValue and NewValue.
+- Why: names sort in plain byte order, and both names are secret in any letter case.
 
-WHERE TO WORK:
-- Edit: audit.go, function BuildAuditEntry and sensitive check.
-- Reference: types.go has FieldChange, AuditEntry, and at. Do not change it.
+RULES:
+- Only fields whose value changed are listed. An unchanged secret is left out too.
+- A field that is added has "missing" as OldValue. A field that is removed has "missing" as NewValue.
+- nil and a missing key are different. A removed nil field shows nil as OldValue.
+- 1 and "1" are different values, so a change from one to the other is listed.
+- Secret fields are password, token, apikey, ssn and secret, in any letter case.
+- A secret that changes, is added or is removed shows "[REDACTED]" as both OldValue and NewValue.
+- Changes are sorted by Field in plain byte order, so capital letters come before small ones.
+- When nothing changed, Changes is an empty list, not null.
+- Actor and At are copied as they were given.
 
-HOW TO APPROACH THIS:
-1. Check how keys are collected from before and after. Ask: why does looping over a Go map give a different order each time?
-2. Collect unique keys from both maps into a slice and sort that slice before building Changes.
-3. Check how sensitiveFields is looked up. Ask: what happens if the input key is "SSN" or "ApiKey"?
-4. Make sure Changes starts as an empty slice, not nil, so JSON output is [] when nothing changed.
+NEW IDEA:
+- Old way: keep the list in the order it came in.
+- Its problem: the order changes from run to run, so two runs cannot be compared.
+- The idea: sort.Slice sorts any slice with a rule you write. The rule says when item i comes before item j.
+- How it works: the rule gets two index numbers and returns true when the first item should come first.
+    people := []Person{{"Bo", 30}, {"Ada", 25}}
+    sort.Slice(people, func(i, j int) bool { return people[i].Age < people[j].Age })
+    fmt.Println(people[0].Name) // prints: Ada
 
-EDGE CASES TO WATCH:
-- Same value in before and after (even for a sensitive field) -> omitted from Changes.
-- Added field -> OldValue is "missing", NewValue is the new value. If sensitive, both are "[REDACTED]".
-- Removed field -> OldValue is the old value, NewValue is "missing". If sensitive, both are "[REDACTED]".
-- Value changes from 1 to "1", or a key with nil is removed -> counted as a change (not equal, not missing).
-- Sensitive field with uppercase letters like "SSN" or "ApiKey" -> both OldValue and NewValue become "[REDACTED]".
-- Empty before and after maps -> Changes is [].
-
-FINISH CHECKLIST:
-- BuildAuditEntry(actor, at, before, after) returns Changes sorted alphabetically by Field (tests 1 and 2).
-- Sensitive fields are redacted case-insensitively while unchanged secrets are omitted (test 2).
-- Unchanged, type-changed, nil-vs-missing, and empty inputs behave as specified (tests 3 to 5).
+WORDS:
+- audit log = a permanent record of who changed what, and when.
+- diff = a list of only the differences between the old and new values.
+- redact = replace a secret value with "[REDACTED]".
+- missing = a marker that a field is not there before or after the change.
+- case-insensitive = the same match for uppercase and lowercase letters.
 
 HINTS:
-- Hint 1: Look at the two separate loops over before and after. Looping directly over Go maps cannot give a stable order.
-- Hint 2: Also look at sensitiveFields[key]. The map holds lowercase names, but input keys can have capital letters.
-- Hint 3: Collect all unique keys from both maps into a slice, sort the slice, then loop over the sorted keys to compare values and redact any matching secret field.
+- Hint 1: Look at how the two maps are walked. Go gives a different order each time you loop over a map.
+- Hint 2: Look at the secret check. The list holds lowercase names, but the input keys can have capital letters.
+- Hint 3: Collect the keys of both maps once, without duplicates. Sort them, then compare each key and redact a secret one.
 
 ---FILE: types.go (readonly)---
 package main

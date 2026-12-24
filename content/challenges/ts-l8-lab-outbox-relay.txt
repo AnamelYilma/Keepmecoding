@@ -9,94 +9,55 @@ editableLanguage: typescript
 editableFiles: src/relay.ts
 
 ---TASK---
-ACTION:
-BUILD
+GOAL:
+- Build finalizeLabResult, runRelayOnce and createResultConsumer in src/relay.ts.
+- Save each lab result with its notice, send notices in order, and ignore repeats.
 
-REAL-LIFE STORY:
-- A hospital lab finalizes a patient's blood test result and saves it in the lab database. It must also publish a "lab result ready" event so the doctor portal and patient SMS service hear about it.
-- Saving to the database and publishing to a message broker happen in two different systems. If the server crashes in between, either the doctor never gets the notice or an SMS is sent for a test that was never saved.
-- transaction = a group of database writes that either all succeed together or all undo together.
-- outbox = a table in the same database that holds notices waiting to be sent.
-- event = a short message saying something happened, like a lab result is ready.
-- message broker = a separate service that delivers messages from one app to another.
-- transactional outbox = saving the lab result and an outbox row in the same database transaction, so both commit together or both roll back.
-- relay = an async worker that reads pending outbox rows, publishes them one by one, and marks each row sent only after publish succeeds.
-- at-least-once = if the relay crashes after publishing but before marking the row sent, the next run publishes the same event id again.
-- dedupe = spot and ignore a repeat copy of the same event so the consumer acts on it once.
-- idempotent = safe to run more than once without causing extra side effects.
-- dead-letter = a parked state for rows that fail too many times, so one broken notice does not block the whole lab queue.
+THE PROBLEM:
+- A lab saves blood test results and tells doctors they are ready.
+- A crash between saving and sending can lose a notice.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Build src/relay.ts: finalizeLabResult, runRelayOnce and createResultConsumer.
-- The question this code answers: how do we save a lab result and deliver its notice at least once in order, without acting on duplicates?
+EXAMPLE:
+- Input: finalizeLabResult with id "r1" while db.failNextOutboxWrite is true.
+- Now: it returns code "bad_input".
+- Expected: { ok: false, code: "db_error" }, and nothing is saved.
+- Why: the result and its notice are saved together or not at all.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: all three functions are empty stubs. No lab results are saved, no notices are relayed, and duplicates are not filtered.
-- Expected: finalizeLabResult saves the result and outbox row atomically inside withTransaction.
-- Expected: runRelayOnce sorts pending rows oldest first, awaits publish in order up to batchSize, marks sent only after publish resolves, stops on error, and dead-letters rows at maxAttempts.
-- Expected: createResultConsumer tracks seen eventIds and returns true only on the first delivery.
+RULES:
+- A blank id, patientId or testName returns { ok: false, code: "bad_input" } and saves nothing.
+- Success returns { ok: true, result, eventId }. Save both inside db.withTransaction. createdAtMs is nowMs.
+- A row keeps the same eventId on every send.
+- runRelayOnce sends at most batchSize pending rows, lowest seq first. Mark sent only after publish works.
+- It returns { published, deadLettered, stoppedByError }. published counts only rows sent and marked.
+- On a publish error, record the failure with maxAttempts, stop, and set stoppedByError to true.
+- If markSent throws, stop and set stoppedByError to true.
+- A row that reaches maxAttempts counts in deadLettered and is not sent again.
+- handle returns true for a new eventId and false for a repeat. processedIds lists each ID once.
 
-LEARN FIRST:
-- sequential await = using await inside a for...of loop runs one async call at a time and lets you stop on the first error.
-- Promise.all starts every call at once, so a failure on item 1 cannot stop item 2 from running.
-    async function sendInOrder(items: string[], failOn: string): Promise<string[]> {
-      const sent: string[] = [];
-      for (const item of items) {
-        if (item === failOn) break;
+NEW IDEA:
+- Old way: start all the sends at once with Promise.all.
+- Its problem: if one fails, the later ones are already running.
+- The idea: await inside a for...of loop runs one at a time.
+- How it works: you can leave the loop before the next call starts.
+    async function climb(steps: number[]) {
+      for (const step of steps) {
+        if (step > 2) break;
         await Promise.resolve();
-        sent.push(item);
+        console.log("step " + step); // prints: step 1, then step 2
       }
-      return sent;
     }
-    sendInOrder(["a", "b", "c"], "b").then((out) => console.log(out.join(","))); // prints: a
+    climb([1, 2, 3, 4]);
 
-BUSINESS LOGIC:
-- finalizeLabResult must reject empty id, patientId or testName with { ok: false, code: "bad_input" }. Bad rows must never enter the outbox.
-- finalizeLabResult must write both the LabResult and the OutboxRow inside db.withTransaction. Publishing directly cannot roll back if the database fails. If the outbox write throws, neither row is saved and it returns { ok: false, code: "db_error" }.
-- runRelayOnce must sort pending rows by seq ascending (oldest first) and take at most batchSize rows. Earlier lab results must notify doctors before later ones.
-- runRelayOnce must await publisher.publish before calling db.markSent. Marking before publish loses the notice if the broker call rejects.
-- Every publish must send row.eventId without changing it between retries. A stable id lets downstream services dedupe repeats.
-- On a publish error, record the failure against options.maxAttempts and set stoppedByError to true. Stop the batch right away so later rows, like an updated result, do not arrive before earlier ones.
-- If db.markSent throws (a simulated crash after publish), set stoppedByError to true and stop without counting that row as marked.
-- createResultConsumer returns an object with handle(event) and processedIds(). handle returns true the first time it sees an eventId and false on any repeat.
-
-TARGET BOUNDARY:
-- Edit: src/relay.ts, functions finalizeLabResult, runRelayOnce and createResultConsumer.
-- Reference: src/types.ts has LabResult, OutboxRow, LabEvent, Publisher, RelayOptions, RelayReport and PlaceResultOutcome. Do not change it.
-- Reference: src/fakes.ts has FakeLabDatabase and FakePublisher for tests. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- A LabResult never exists in FakeLabDatabase without a matching OutboxRow.
-- No row is marked sent unless publisher.publish resolved for that row.
-- Re-running runRelayOnce after a markSent crash sends the exact same eventId, and createResultConsumer handles it once.
-- A row with deadLetter true is never returned by listPendingOutbox or published again.
-
-HOW TO APPROACH THIS:
-1. Start with finalizeLabResult. Validate the text fields first, then wrap both writes in db.withTransaction inside a try/catch.
-2. In runRelayOnce, ask: in what order does listPendingOutbox return rows, and how do I guarantee oldest-first?
-3. Loop over the batch with for...of. Keep separate try/catch handling for publisher.publish and db.markSent so a publish error records a failure while a markSent crash just stops.
-4. Build createResultConsumer with a Set to remember seen eventIds.
-
-EDGE CASES & CONSTRAINTS:
-- Empty id, patientId or testName -> { ok: false, code: "bad_input" }.
-- Simulated error on outbox insert -> { ok: false, code: "db_error" }, result not saved, outbox count 0.
-- Empty outbox -> { published: 0, deadLettered: 0, stoppedByError: false }.
-- Batch size larger than pending rows -> publishes all pending rows.
-- 4 pending rows, batchSize 2 -> publishes seq 1 and 2, leaves 3 and 4 pending.
-- Publish fails on row 2 of 3 -> published 1, stoppedByError true, row 2 attempts 1, row 3 attempts 0.
-- Crash on markSent after publish -> stoppedByError true, next runRelayOnce re-publishes same eventId, consumer returns true then false.
-- Row fails maxAttempts (e.g. 3) times -> deadLettered 1 on the 3rd failure, next runRelayOnce delivers the next row.
-- Consumer receives the same eventId twice -> returns true on the first delivery and false on the second.
-
-FINISH CHECKLIST:
-- finalizeLabResult(db, input, nowMs) saves result and outbox atomically (tests 1, 2).
-- runRelayOnce(db, publisher, options) processes oldest first up to batchSize, marks sent after publish, stops on error, and dead-letters at maxAttempts (tests 3 to 6).
-- createResultConsumer().handle(event) dedupes by eventId (test 5).
+WORDS:
+- outbox = a table of notices waiting to be sent, kept in the same database.
+- transaction = several writes that all happen or none happen.
+- publish = send a notice to other systems.
+- dead letter = a row parked because it failed too many times.
 
 HINTS:
-- Hint 1: listPendingOutbox intentionally returns rows out of order. Sort a copy by seq ascending before taking batchSize.
-- Hint 2: Publish each row one by one, and keep publish errors separate from mark-sent errors so only publish failures increment attempts.
-- Hint 3: Inside the loop: await publish with row.eventId, record a failure and stop on publish error, then mark sent and stop if marking fails.
+- Hint 1: Read the database and publisher in src/fakes.ts. Note the order rows come back.
+- Hint 2: Publishing can fail, and saving the "sent" mark can fail. These are two different cases.
+- Hint 3: Build the save first, then the relay loop one row at a time, then the consumer's memory of IDs.
 
 ---FILE: src/types.ts (readonly)---
 export interface LabResult {

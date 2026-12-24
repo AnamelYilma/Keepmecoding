@@ -4,44 +4,53 @@ level: 4
 type: Build Feature
 topic: Backend API & Middleware
 title: HTTP Server Form Request Validator
+summary: A sign-up API must refuse a payload with an empty or short username, or an email that is missing or broken, and say which field failed.
 editableLanguage: php
 editableFiles: src/solution.php
 
 ---TASK---
-ACTION:
-BUILD
-
 GOAL:
-Build a server-side request payload validator in PHP that checks required fields, minimum string lengths, email formatting, and returns a structured validation outcome.
+- Write validateUserPayload in src/solution.php. It checks the username and the email, and lists each error by field name.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: The starter stub returns valid without inspecting incoming request fields.
-- Expected: validateUserPayload validates username (required, min 3 chars) and email (required, valid email filter); returns ValidationResult with isValid = false and field error mapping if any rule fails.
+THE PROBLEM:
+- A sign-up API receives a JSON payload from the app. Bad names and emails must be refused with a clear error code.
+- Right now every payload is marked valid, so an empty username or a broken email is saved.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: Server-side request validation and domain invariant protection (Search: "php server side request validation pattern")
-- Syntax: PHP 8.2 readonly classes, filter_var, and associative arrays (Search: "php filter_var FILTER_VALIDATE_EMAIL")
+EXAMPLE:
+- Input: validateUserPayload(["username" => "", "email" => "alice@example.com"])
+- Now: new ValidationResult(true, [])
+- Expected: new ValidationResult(false, ["username" => "username_required"])
+- Why: the username is empty, so it fails the required rule.
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: Always trim string values before checking length.
-- Tip: If username is empty, error code should be "username_required". If under 3 chars, "username_too_short".
-- Tip: If email is invalid, error code should be "email_invalid".
+RULES:
+- Spaces at the start and end of the username and email do not count.
+- An empty username gives the error username_required.
+- A username shorter than 3 characters gives the error username_too_short.
+- An empty email gives the error email_required.
+- An email that is not valid gives the error email_invalid.
+- Each field can have only one error. Both fields can fail at the same time.
+- A payload with no errors is valid, and the error list is empty.
 
-WHERE TO WORK:
-- Edit: src/solution.php (Target function: validateUserPayload)
-- Reference: src/types.php (ValidationResult readonly class)
+NEW IDEA:
+- Old way: search for a word with strpos and compare the result with false.
+- Its problem: strpos returns 0 for a match at the start, so a simple check is easy to get wrong.
+- The idea: str_contains returns true or false, so you never compare positions.
+- How it works: the function looks for the text anywhere in the string.
+    $text = "order-123";
+    echo str_contains($text, "order") ? "yes" : "no"; // prints: yes
+    echo str_contains($text, "ship") ? "yes" : "no"; // prints: no
 
-HOW TO APPROACH THIS:
-1. Initialize an empty associative array for errors.
-2. Check the username field: ensure non-empty and length >= 3.
-3. Check the email field: ensure non-empty and valid via filter_var.
-4. Return a new ValidationResult instance with isValid flag and errors map.
+WORDS:
+- payload = the data the app sends in one request.
+- validation = a check that the data is allowed before it is saved.
+- error code = a short fixed text, such as username_required, that the app can show or translate.
+- filter_var = a PHP function that checks a value, such as an email address.
+- trim = remove spaces from the start and the end of a text.
 
-EDGE CASES TO WATCH:
-- Missing username: returns "username_required".
-- Short username: "al" returns "username_too_short".
-- Invalid email: "not-an-email" returns "email_invalid".
-- Clean submission: returns isValid: true with empty errors map.
+HINTS:
+- Hint 1: Start with validateUserPayload in src/solution.php. Right now it returns valid for every payload.
+- Hint 2: Check each field on its own. An empty value needs its own error, before any format check.
+- Hint 3: Work in this order: clean the username, check empty, then length. Clean the email, check empty, then format. Return valid only when no error was found.
 
 ---FILE: src/types.php (readonly)---
 <?php

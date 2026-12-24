@@ -9,88 +9,58 @@ editableLanguage: typescript
 editableFiles: src/logger.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A food delivery order API handles thousands of checkouts per minute. When a payment fails, support needs to see every log line from that one order request.
-- Today the API logs plain text sentences with no request ID. Worse, customer tokens and card numbers inside nested payment objects leak into the log store.
-- structured log = each log line is a plain object (JSON) with named fields, not a free sentence, so tools can search "all lines for request abc".
-- JSON = a text format that stores data as key-value pairs like {"id":"123"}.
-- header = a small label sent with an API request, such as X-Request-ID.
-- request ID = a short tag on every log line for one API call, read from a header when valid or generated fresh.
-- redact = replace a secret value with "[REDACTED]" before saving the log line.
-- log level = a tag like debug, info, or error that controls which log lines are kept and which are skipped.
-- child logger = a new logger that carries its parent's fields plus extra ones, without changing the parent.
-- sink = the output target (an array or callback function) that collects log objects instead of printing to console.
-
 GOAL:
-- Write resolveRequestId, redactFields, and createLogger in src/logger.ts so every log entry has the right level, request fields, and redacted secrets.
+- Write resolveRequestId, redactFields and createLogger in src/logger.ts.
+- Together they write log entries that each carry a request ID and hide every secret.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: resolveRequestId returns empty strings, redactFields returns the input unchanged, and createLogger drops all logs.
-- Expected: createLogger writes plain log objects to the sink, filters by level, keeps child fields separate from the parent, and redacts secret keys at any depth.
+THE PROBLEM:
+- A food order API logs plain sentences with no request ID, so support cannot find one order's lines.
+- Customer tokens and card numbers inside nested payment objects can reach the log store.
+- Right now nothing is logged, and no secret is hidden.
 
-LEARN FIRST:
-- Recursive plain-object walk = a function that calls itself on nested objects and arrays, returning a new copy without changing the input.
-    function upperStrings(val: unknown): unknown {
-      if (typeof val === "string") return val.toUpperCase();
-      if (Array.isArray(val)) return val.map(upperStrings);
-      if (typeof val === "object" && val !== null) {
-        const out: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(val)) out[k] = upperStrings(v);
-        return out;
-      }
-      return val;
+EXAMPLE:
+- Input: the header "req-77" is sent. An info log "order placed" with orderId "ord-5" is written.
+- Now: the request ID is "" and the sink stays empty.
+- Expected: the sink gets one entry with requestId "req-77" and orderId "ord-5".
+- Why: the header is valid, and info lines are allowed at info level.
+
+RULES:
+- A header ID is kept when it has 1 to 64 characters and no spaces or line breaks. Otherwise a new ID comes from nextId.
+- A missing or empty header also gets a new ID.
+- Levels run debug, then info, then error. A call below the logger's level writes nothing.
+- Each written entry has level, msg and all fields. Fields from the logger come with the call's own fields.
+- Fields named password, token, authorization, cardNumber or secret are redacted, in any letter case.
+- Redaction also reaches inside nested objects and arrays. The redacted value is "[REDACTED]".
+- The input objects are never changed.
+- A child logger adds its own fields to its calls. The parent logger never gets them, even after the child logs.
+- A child of a child keeps all the fields of its parents.
+- The sink is an array (entries are added to it) or a function (it is called with each entry).
+- Do not add a time field to entries.
+
+NEW IDEA:
+- Old way: a loop that looks at the top level of the data only.
+- Its problem: nested data is missed, so a secret deeper down is still shown.
+- The idea: a function that calls itself on each nested part, until it reaches a plain value.
+- How it works: a number is the base case and returns at once. An array calls the same function on each item and adds the results.
+    function sumDeep(val: unknown): number {
+      if (typeof val === "number") return val;
+      if (Array.isArray(val)) return val.reduce((total, item) => total + sumDeep(item), 0);
+      return 0;
     }
-    console.log(JSON.stringify(upperStrings({ city: "oslo", meta: { tag: "vip", floor: 2 } })));
-    // prints: {"city":"OSLO","meta":{"tag":"VIP","floor":2}}
-- Closure with bound fields = a factory function holds fields in its own scope, and child(extra) makes a new logger with merged fields without changing the parent.
-    function makeTagger(tags: Record<string, string>) {
-      return {
-        tag: (note: string) => ({ ...tags, note }),
-        withMore: (more: Record<string, string>) => makeTagger({ ...tags, ...more }),
-      };
-    }
-    const base = makeTagger({ app: "shop" });
-    const sub = base.withMore({ team: "pay" });
-    console.log(JSON.stringify([base.tag("hi"), sub.tag("hi")]));
-    // prints: [{"app":"shop","note":"hi"},{"app":"shop","team":"pay","note":"hi"}]
+    console.log(sumDeep([1, [2, 3], [[4]]])); // prints: 10
 
-BUSINESS LOGIC:
-- resolveRequestId(headerValue, nextId) keeps headerValue when it is 1 to 64 characters with no spaces or newlines, otherwise it calls nextId(). A shared ID ties all lines for one order together, and blocking spaces, newlines, or oversized strings stops fake log injection.
-- Log levels follow the order debug < info < error. At info level, debug calls are hidden, while info and error calls are written, so debug noise does not flood production logs.
-- Fields named password, token, authorization, cardNumber, or secret (case-insensitive) must be replaced with "[REDACTED]", including inside nested plain objects and arrays. Log stores are readable by support and monitoring tools, so raw tokens or card numbers would leak customer data.
-- A card number stored under an unrelated field name like "note" is out of scope for this logger. Only known secret field names are redacted.
-- Never mutate input objects or parent fields. Child loggers add fields for their own calls without changing the parent logger, so one courier's ID never leaks onto unrelated logs.
-- Do not add a time field to log entries, so test output stays deterministic.
-
-WHERE TO WORK:
-- Edit: src/logger.ts, functions resolveRequestId, redactFields, and createLogger.
-- Reference: src/types.ts has LogLevel, LogFields, LogEntry, LogSink, LoggerOptions, and Logger. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Build resolveRequestId first by checking length and whitespace before deciding to call nextId.
-2. Build redactFields to walk plain objects and arrays recursively, returning new objects and masking matching keys.
-3. In createLogger, map each level to a number so you can skip entries below the minimum level.
-4. In each log method, merge bound fields with extra fields, redact the result, and send it to the sink (array or function).
-
-EDGE CASES TO WATCH:
-- headerValue is undefined, "", or "bad id" -> resolveRequestId calls nextId().
-- Nested secret like { payment: { CardNumber: "4111-0000-0000-1234", tip: 200 } } -> CardNumber becomes "[REDACTED]", tip stays 200, and the input object is unchanged.
-- Log level is "error" -> debug and info calls write nothing; error writes one entry.
-- Parent logger calls child({ orderId: "ord-9" }), then parent logs again -> parent log does not have orderId.
-- Sink is a callback function instead of an array -> callback receives each LogEntry.
-
-FINISH CHECKLIST:
-- resolveRequestId(headerValue, nextId) returns a valid header id or falls back to nextId() (tests 1, 2).
-- redactFields(fields) recursively masks secret keys case-insensitively without mutating input (tests 2, 3).
-- createLogger({ level, fields, sink }) filters by level, supports array or function sinks, and isolates child fields (tests 1 to 4).
+WORDS:
+- structured log = a log line stored as named fields, not as one sentence.
+- request ID = a short tag that marks every log line from one API call.
+- redact = replace a secret value with "[REDACTED]" before the line is saved.
+- log level = a tag like debug, info or error. It decides which lines are kept.
+- child logger = a new logger that adds fields to its parent's fields. The parent stays the same.
+- sink = where log entries go. It is an array or a function.
 
 HINTS:
-- Hint 1: Start with a small helper that checks whether a key (converted to lowercase) is in the secret set.
-- Hint 2: When redacting a plain object, check the key first; if it is a secret key, stop and store "[REDACTED]" instead of walking into its value.
-- Hint 3: In createLogger, copy options.fields into a local object, then write one shared emit helper used by debug, info, and error.
+- Hint 1: Start with the request ID. Check the length and the spaces before you decide to use the new one.
+- Hint 2: For redaction, check each key first. If the key is a secret, store "[REDACTED]" and stop there. Otherwise walk into objects and arrays.
+- Hint 3: In createLogger, copy the bound fields into a new object. Then use one shared helper that skips low levels, merges the fields, redacts them and sends them to the sink.
 
 ---FILE: src/types.ts (readonly)---
 export type LogLevel = "debug" | "info" | "error";

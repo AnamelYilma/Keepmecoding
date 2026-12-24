@@ -9,92 +9,57 @@ editableLanguage: go
 editableFiles: lock.go
 
 ---TASK---
-ACTION:
-FIX BUG
+GOAL:
+- Fix Acquire, Renew, Release and Write in lock.go.
+- Only the newest holder of the payroll lock may keep it, free it or write payouts.
 
-REAL-LIFE STORY:
-- An HR company runs a nightly payroll job across three worker servers. Only one server may run the batch and write payouts to the ledger.
-- Each server grabs a distributed lock before starting. Last week, Server A hit a garbage collection pause and froze for 15 seconds.
-- Its lease expired while frozen, so Server B took over and wrote the payroll. Then Server A woke up, paid employees a second time, and released Server B's lock.
-- distributed lock = a shared lock outside any single server, so multiple servers agree who owns the job.
-- lease = a lock that expires at a set time, so a crashed server cannot hold it forever.
-- TTL = time to live, the length of time a lease stays active before it expires.
-- garbage collection pause = a freeze when a server stops all work to clean up memory, so it misses its lease expiry without knowing it.
-- fencing token = a monotonic (always increasing) number that goes up by 1 on every acquire. The ledger keeps the highest token seen and rejects stale (outdated) tokens.
+THE PROBLEM:
+- Three servers can run a company's payroll, but only one at a time.
+- A frozen server wakes up late, writes old payouts and frees another server's lock.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Fix lock.go: Acquire, Renew, Release on LockStore, and Write on PayrollLedger.
-- The question this system answers: can this worker safely hold the lock right now, and is this write from the newest lock holder?
+EXAMPLE:
+- Input: server a takes the lock for 10 seconds. At second 12, b takes it. b writes a batch, then a writes one.
+- Now: both get token 1, and both batches are saved.
+- Expected: b gets token 2. The write from a returns ErrStaleToken.
+- Why: a holds an old token.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: taking over an expired lease reuses the old token, Renew extends already expired leases, Release ignores owner and token, and Write accepts stale tokens.
-- Expected: Acquire gives a strictly higher token every time. Renew works only before expiry for the matching owner and token.
-- Expected: Release frees the lock only for the matching owner and token. Write rejects any token lower than the highest seen.
+RULES:
+- Every successful Acquire gives a higher token than all earlier ones, even for the same owner.
+- While a lease is active, Acquire returns ErrLockHeld to everyone, the owner too.
+- A lease is over at its exact end time, not only after it.
+- Renew keeps the token and ends ttl after now. An over lease gets ErrExpired and stays unchanged.
+- Renew and Release need the current owner and its current token. Otherwise return ErrNotOwner.
+- After Release the lock is free. Renew on it returns ErrNotOwner.
+- Write accepts the highest token again. A lower token returns ErrStaleToken and saves nothing.
+- An empty owner or batch ID, or a ttl or token of 0 or less, returns ErrInvalidInput and changes nothing.
 
-LEARN FIRST:
-- time.Time.Before = checks if one time is strictly earlier than another. For an expiry check where now >= expiresAt means expired, use !now.Before(expiresAt) instead of now.After(expiresAt).
-- now.After(expiresAt) misses the exact boundary when now equals expiresAt.
+NEW IDEA:
+- Old way: check "is it over?" with time.Now().After(end).
+- Its problem: at the exact end moment the answer is still false, and a test cannot choose that moment.
+- The idea: Before and After are both strict. Equal times are neither.
+- How it works: build fixed times and compare them to see each side of the line.
     package main
 
     import (
-    	"fmt"
-    	"time"
+        "fmt"
+        "time"
     )
 
-    func isExpired(now, expiresAt time.Time) bool {
-    	return !now.Before(expiresAt)
-    }
-
     func main() {
-    	exp := time.Date(2026, 1, 1, 9, 0, 10, 0, time.UTC)
-    	fmt.Println(isExpired(exp.Add(-time.Second), exp)) // prints: false
-    	fmt.Println(isExpired(exp, exp))                  // prints: true
-    	fmt.Println(isExpired(exp.Add(time.Second), exp)) // prints: true
+        closing := time.Date(2026, 5, 1, 18, 0, 0, 0, time.UTC)
+        fmt.Println(closing.After(closing), closing.Before(closing)) // prints: false false
     }
 
-BUSINESS LOGIC:
-- Acquire(owner, ttl) succeeds if no lock is held or the current lease has expired (now >= expiresAt). It sets a new expiry and returns a token that is 1 higher than the previous acquire. Without a rising token, a new holder looks identical to an old paused holder.
-- Acquire fails with ErrLockHeld if another (or the same) owner still holds an active lease (now < expiresAt). Allowing re-acquire before expiry would let two jobs overlap.
-- Renew(owner, token, ttl) extends the lease only if the lock is held, owner and token match, and the lease has not expired (now < expiresAt). It keeps the same token because ownership did not change. Extending an expired lease would revive a dead lock after another server may be about to take over.
-- Release(owner, token) frees the lock only if the lock is held and both owner and token match. A paused server calling Release with an old token must never drop the new holder's lock.
-- PayrollLedger.Write(token, batchID, amountCents) rejects any token lower than the highest token seen so far with ErrStaleToken. If the ledger did not check the token itself, a paused server could pay employees twice. Equal tokens are allowed because one holder may write several batches during its lease.
-- Invalid inputs (empty owner, ttl <= 0, token <= 0, empty batchID) return ErrInvalidInput without changing state. Bad inputs must never corrupt the lock or record broken payouts.
-
-TARGET BOUNDARY:
-- Edit: lock.go, methods Acquire, Renew, Release on LockStore and Write on PayrollLedger.
-- Reference: types.go has Lease, LedgerEntry, the sentinel errors, and test helpers at and errIs. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- Fencing tokens strictly increase by 1 on every successful Acquire, even after Release or expiry.
-- At most one owner holds an unexpired lease at any moment.
-- A paused server with an old token can never write to the ledger after a newer token has been written, and can never release a newer lease.
-- All shared state in LockStore and PayrollLedger is guarded by a sync.Mutex.
-
-HOW TO APPROACH THIS:
-1. Check Acquire first: trace what happens to nextToken when taking over an expired lease.
-2. Check Renew next: list every condition required before extending ExpiresAt, including the exact expiry boundary.
-3. Check Release: ask what happens when an old holder wakes up and calls Release with an outdated token.
-4. Check PayrollLedger.Write: trace a write with token 2 followed by a late write with token 1.
-
-EDGE CASES & CONSTRAINTS:
-- now == expiresAt on Acquire -> lease is expired, new Acquire succeeds with next token.
-- now == expiresAt on Renew -> lease is expired, returns ErrExpired without extending.
-- Paused Server A (token 1) wakes after Server B (token 2) wrote -> Write(1, ...) returns ErrStaleToken, Release("a", 1) returns ErrNotOwner, B's lock stays held.
-- Same owner re-acquires after expiry (gets token 2), then old goroutine calls Release("a", 1) -> returns ErrNotOwner, token 2 stays held.
-- Same holder writes twice with token 2 -> both succeed.
-- Empty owner or ttl <= 0 -> returns ErrInvalidInput.
-
-FINISH CHECKLIST:
-- LockStore.Acquire returns strictly increasing tokens and respects now >= expiresAt (tests 1, 2, 7).
-- LockStore.Renew checks held state, owner, token, and non-expiry (tests 1, 4).
-- LockStore.Release checks held state, owner, and token (tests 3, 5, 7).
-- PayrollLedger.Write rejects tokens below highestToken and records highestToken (tests 3, 6).
-- Invalid inputs return ErrInvalidInput without mutating state (test 8).
+WORDS:
+- lease = a lock that ends by itself at a set time.
+- ttl = how long the lease lasts.
+- token = a number given with each lease. A higher number means a newer holder.
+- stale = old and no longer valid.
 
 HINTS:
-- Hint 1: Look at the paused-server test (test 3). Trace the token value and the Release check when Server A wakes up.
-- Hint 2: Both Acquire (when taking over) and Renew depend on the exact rule for when a lease is expired: now >= expiresAt.
-- Hint 3: Fix in order: issue a higher token on every Acquire, and check expiry in Renew. Then require matching owner and token in Release, and reject lower tokens in Write.
+- Hint 1: Play the story in the example through each of the four functions.
+- Hint 2: A lease being over and a lock being released are two different states. A token must never come back.
+- Hint 3: In each function, check the input, then who is asking, then the time or token, and only then change data.
 
 ---FILE: types.go (readonly)---
 package main

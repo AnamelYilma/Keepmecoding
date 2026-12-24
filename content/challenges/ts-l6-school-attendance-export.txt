@@ -9,91 +9,68 @@ editableLanguage: typescript
 editableFiles: src/export.ts
 
 ---TASK---
-ACTION:
-BUILD
+GOAL:
+- Build guardFormula, escapeCsvCell, formatCsvRow and streamAttendanceCsv in src/export.ts.
+- streamAttendanceCsv yields the CSV lines one page at a time.
+- Cells that spreadsheets could run as formulas must be made safe.
 
-REAL-LIFE STORY:
-- A school portal lets office staff download a CSV file of student attendance for the whole year.
-- When the school has thousands of students, loading every record into one giant array crashes the browser tab.
-- Also, a student note like "=cmd|..." can trick Excel into running a formula when the office opens the file.
-- streaming = fetching and sending one small page at a time so memory stays flat even for huge exports.
-- page = one small batch of rows returned by the source at a time.
-- cursor = a bookmark string (or null at the start) that tells the source where the next page begins.
-- async generator = a function marked "async function*" that uses "await" to fetch data and "yield" to emit one result at a time.
-- formula injection = a trick where a cell starting with =, +, -, @, tab, or carriage return runs as a spreadsheet formula when opened.
+THE PROBLEM:
+- A school portal exports a full year of attendance. Loading every row at once crashes the browser tab.
+- A student note like "=cmd" can run as a formula when the office opens the file in Excel.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Build src/export.ts: guardFormula, escapeCsvCell, formatCsvRow and streamAttendanceCsv.
-- The question streamAttendanceCsv answers: how do we emit safe CSV lines page by page, keep memory bounded, and report how many rows were written if the source fails?
+EXAMPLE:
+- Input: a source with three pages of rows. The caller reads the header and the 2 rows of page 1, then stops.
+- Expected: the source has been asked for page 1 only.
+- Why: rows are fetched one page at a time, so page 2 is never requested.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: guardFormula and escapeCsvCell return the input unchanged, formatCsvRow joins without escaping, and streamAttendanceCsv yields nothing.
-- Expected: streamAttendanceCsv validates limit, yields the CSV header, then fetches and yields one page at a time.
-- Expected: dangerous formula prefixes get a leading single quote, special CSV characters are quoted, and a source error yields an error event with rowsWritten.
+RULES:
+- limit must be a whole number of 1 or more. Otherwise yield one error event with rowsWritten 0 and message "bad_limit". Fetch nothing.
+- The first event is the header line: studentId,studentName,date,status,note. The header is not counted.
+- An export with no rows still gives the header, then done with rowsWritten 0.
+- Each page is requested only when the caller asks for the rows after it.
+- A cell that starts with =, +, -, @, tab, or carriage return gets a single quote in front.
+- A cell with a comma, a double quote, a newline or a carriage return is wrapped in double quotes. Each double quote inside is doubled.
+- The quote in front is added first. Then the cell is wrapped if it needs it. So "=cmd, test" becomes "'=cmd, test" in quotes.
+- If the source fails, yield an error event with the rows written so far and the error message. Never throw.
+- When the source has no next cursor, yield done with the number of rows written.
 
-LEARN FIRST:
-- async function* = an async generator lets a caller read items with "for await". It pauses at each "yield" and only fetches the next batch when the caller asks for more.
-    async function* streamNumbers(batches: number[][]): AsyncGenerator<number> {
-      for (const batch of batches) {
-        const items = await Promise.resolve(batch);
-        for (const n of items) {
-          yield n * 2;
+NEW IDEA:
+- Old way: load every page into one array, then loop over the array.
+- Its problem: memory grows with the whole export, and the first row waits for every page.
+- The idea: a generator yields one item at a time, and it asks for the next page only when the loop needs it.
+- How it works: a break in for await stops the generator, so the later pages are never requested.
+    async function* dishes(): AsyncGenerator<string> {
+      for (const page of [["soup", "rice"], ["tea"]]) {
+        console.log("fetch page");
+        for (const dish of page) {
+          yield dish;
         }
       }
     }
-    const out: number[] = [];
-    for await (const x of streamNumbers([[1, 2], [3]])) {
-      out.push(x);
-      if (out.length === 2) break;
+
+    async function main(): Promise<void> {
+      for await (const dish of dishes()) {
+        console.log("got", dish);
+        if (dish === "rice") break;
+      }
     }
-    console.log(out.join(",")); // prints: 2,4
 
-BUSINESS LOGIC:
-- Validate limit before calling source.fetchPage. If limit is not a whole number >= 1, yield { kind: "error", rowsWritten: 0, message: "bad_limit" } and stop.
-- Yield the header line first: { kind: "line", text: "studentId,studentName,date,status,note" }. The header does not count toward rowsWritten.
-- Fetch one page at a time using source.fetchPage(cursor, limit), starting with cursor = null. Yield each row right away before asking for the next page.
-- Never collect all pages in an array first. If the caller stops after page 1, page 2 must never be requested.
-- Guard every cell against formula injection: if a cell starts with =, +, -, @, tab (\t), or carriage return (\r), prepend a single quote ('). This stops spreadsheet apps from running user text as code.
-- Escape CSV cells after guarding: if a cell has a comma, double quote, newline (\n), or carriage return (\r), wrap it in double quotes and double any quote inside. All five attendance fields are text, so every column goes through this check.
-- If source.fetchPage throws an error, stop cleanly and yield { kind: "error", rowsWritten, message } with the count of rows already yielded.
-- When nextCursor is null, yield { kind: "done", rowsWritten } and finish.
+    void main();
+    // prints: fetch page
+    // prints: got soup
+    // prints: got rice
 
-TARGET BOUNDARY:
-- Edit: src/export.ts, functions guardFormula, escapeCsvCell, formatCsvRow and streamAttendanceCsv.
-- Reference: src/types.ts has AttendanceRecord, AttendancePage, AttendanceSource and ExportEvent. Do not change it.
-- Reference: src/fixtures.ts has createFakeSource for building multi-page and failing test sources. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- At most one page of rows is held in memory at once. Reading only the first page never triggers a fetch for page 2.
-- An empty export (0 rows, nextCursor null) still yields the header line and { kind: "done", rowsWritten: 0 }.
-- streamAttendanceCsv never lets a source error escape as an uncaught rejection. It always yields an error event.
-- Formula guarding runs before CSV quoting so a quoted cell like '"=SUM(A1)"' becomes `"'=SUM(A1)"` (starts with `'`, not `"`).
-
-HOW TO APPROACH THIS:
-1. Build the small string helpers first: guardFormula, then escapeCsvCell, then formatCsvRow.
-2. In escapeCsvCell, check the order: guard the formula starter first, then check if the result needs CSV quotes.
-3. In streamAttendanceCsv, check limit first, then yield the header line.
-4. Loop with cursor starting at null: wrap fetchPage in try/catch, yield each formatted row, increment rowsWritten, and stop on null nextCursor.
-
-EDGE CASES & CONSTRAINTS:
-- limit = 0 or 1.5 -> yields only { kind: "error", rowsWritten: 0, message: "bad_limit" }.
-- 3 pages, caller breaks after 2 data rows -> pagesRequested is 1, never 3.
-- Note "=1+1" or "+44" or "-" or "@sum" or "\t=1" or "\r=2" -> prefixed with `'` (`'=1+1`, `'+44`, `'-`, `'@sum`, `'\t=1`, `'\r=2`).
-- Note `Late, "bus"` or multi-line note -> wrapped in double quotes with inner quotes doubled (`"Late, ""bus"""`).
-- Note `=cmd, test` -> guarded first (`'=cmd, test`), then quoted (`"'=cmd, test"`).
-- Source rejects on page 2 after 2 rows -> yields header, 2 rows, then { kind: "error", rowsWritten: 2, message: "db_down" }.
-
-FINISH CHECKLIST:
-- guardFormula(value) prefixes =, +, -, @ with a single quote (test 3).
-- escapeCsvCell(value) and formatCsvRow(cells) quote commas, quotes and newlines properly (tests 3, 4).
-- streamAttendanceCsv(source, limit) streams page by page without loading all pages (tests 1, 2).
-- Error handling yields { kind: "error", rowsWritten, message } for bad limit or source failure (tests 5, 6).
+WORDS:
+- CSV = comma separated values. A plain text table where commas split the cells.
+- streaming = sending one small page at a time, so memory stays low.
+- cursor = a bookmark that says where the next page starts. null means the start.
+- async generator = a function marked async function* that yields one value at a time.
+- formula injection = a cell that starts with = or + runs as a formula in a spreadsheet.
 
 HINTS:
-- Hint 1: Write guardFormula and escapeCsvCell as pure functions and test your mental model on `=cmd, "hi"`. Does the quote or the `'` come first?
-- Hint 2: In streamAttendanceCsv, you only need one `let cursor: string | null = null` variable and a `while (true)` loop that breaks when `page.nextCursor === null`.
-- Hint 3: Inside the loop, fetch one page in try/catch and yield an error event if it fails. Otherwise yield each row, update the count, and stop when nextCursor is null.
-
+- Hint 1: Start with the two small helpers. Test them on the value =cmd, "hi" and ask which change happens first.
+- Hint 2: Keep the cursor in one variable. Start it at null, and move it on after each page.
+- Hint 3: In the loop, wrap the page request in try and catch. On failure, yield an error with the rows written so far. Otherwise yield each row, count it, and stop when there is no next cursor.
 ---FILE: src/types.ts (readonly)---
 export interface AttendanceRecord {
   studentId: string;

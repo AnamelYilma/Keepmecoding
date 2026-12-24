@@ -4,41 +4,53 @@ level: 4
 type: Build Feature
 topic: Distributed Systems & Workers
 title: Token Bucket Rate Limiter with Time Refill
+summary: Build a token bucket rate limiter for a clinic SMS service that allows short bursts up to a cap and refills tokens steadily over elapsed time.
 editableLanguage: python
 editableFiles: solution.py
 
 ---TASK---
-ACTION:
-BUILD
-
 GOAL:
-Implement a Token Bucket algorithm that tracks request capacity and refills tokens over elapsed time based on a fill rate.
+- Write consume in the TokenBucket class in solution.py. It answers: does the clinic have enough tokens right now?
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: Capacity is static or consumes tokens without refilling over time.
-- Expected: Calculates tokens added based on elapsed seconds (elapsed_sec * refill_rate_per_sec), caps at max_capacity, and permits requests only when tokens >= requested.
+THE PROBLEM:
+- A dental clinic sends SMS reminders. The SMS provider allows short bursts, then blocks the clinic if too many messages go out at once.
+- Right now consume allows every request and never takes tokens away, so bursts are never blocked.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: Token Bucket algorithm for API rate limiting (Search: "token bucket algorithm explained python")
-- Syntax: Python classes and math.floor (Search: "python class attributes methods")
+EXAMPLE:
+- Input: b = TokenBucket(10, 2, 0), then b.consume(5, 0).
+- Now: {"allowed": True, "remaining_tokens": 10}
+- Expected: {"allowed": True, "remaining_tokens": 5}
+- Why: the bucket starts full with 10 tokens. Taking 5 leaves 5.
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: Remember to update last_refill_sec whenever refilling.
-- Tip: Clamp current tokens so it never exceeds max_capacity.
+RULES:
+- Tokens come back at refill_rate_per_sec for each second that passed since the last refill.
+- Tokens never go above max_capacity, even after a long idle time.
+- A request is allowed only when the tokens are at least tokens_requested. An allowed request takes its tokens out.
+- A refused request takes no tokens. Its remaining_tokens stays the same.
+- If now_sec is not later than the last refill time, no tokens are added. The time must not go back.
+- Keep part of a token between calls. Half a token earned in one call still counts in the next call.
+- remaining_tokens shows whole tokens only, rounded down.
 
-WHERE TO WORK:
-- Edit: solution.py (Target methods: consume)
-- Reference: types.py (RateLimitResult TypedDict)
+NEW IDEA:
+- Old way: stock["cups"] reads a key directly.
+- Its problem: a missing key raises KeyError and stops the program.
+- The idea: dict.get returns a default value when the key is missing.
+- How it works: the second argument is the value to return when the key is not there.
+    stock = {"pens": 4}
+    print(stock.get("pens", 0))  # prints: 4
+    print(stock.get("cups", 0))  # prints: 0
 
-HOW TO APPROACH THIS:
-1. On each operation, calculate elapsed time since last refill.
-2. Add elapsed * refill_rate_per_sec to tokens, capped at max_capacity.
-3. Check if tokens >= requested. If so, decrement tokens and return {"allowed": True, "remaining_tokens": ...}.
-4. Otherwise, return {"allowed": False, "remaining_tokens": ...}.
+WORDS:
+- token bucket = a counter of send permits. It refills at a steady rate, up to a cap.
+- refill = add tokens back for the time that has passed.
+- burst = many requests that arrive at the same moment.
+- float = a number with a decimal point. It keeps parts of a token.
+- floor = round down to a whole number, such as 2.7 becomes 2.
 
-EDGE CASES TO WATCH:
-- Burst traffic: Cannot consume more than max_capacity in a single burst.
-- Time moving backward: If now_sec < last_refill_sec, do not decrement tokens.
+HINTS:
+- Hint 1: Start with consume in solution.py. Look at what it returns today. It never reads the tokens or the last refill time.
+- Hint 2: A refill counts only the time that moved forward. Think about what must not happen when the time goes back, or when a request is refused.
+- Hint 3: Work in this order: refill, refuse a request of 0 or less, compare tokens with the request, then take tokens out and return the rounded-down count.
 
 ---FILE: types.py (readonly)---
 from typing import TypedDict

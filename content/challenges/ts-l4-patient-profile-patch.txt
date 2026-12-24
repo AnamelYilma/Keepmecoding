@@ -9,71 +9,49 @@ editableLanguage: typescript
 editableFiles: src/profile.ts
 
 ---TASK---
-ACTION:
-EDGE CASES
-
-REAL-LIFE STORY:
-- A clinic booking page has a "My profile" form. Each save sends only the fields the patient changed.
-- A patient removes her phone number and switches off SMS reminders. She presses Save, the page says "Saved", but she still gets texts at night.
-- PATCH = an update request that sends only the changed fields. Fields not in the request must stay as they are.
-- missing = the key is not in the request at all. It means "do not touch this field".
-- null = the key is in the request with the value null. It means "make this field empty".
-
 GOAL:
-- Fix readField and applyProfilePatch. Together they answer: for each field, did the patient leave it alone, empty it, or give a new value?
+- Fix readField and applyProfilePatch in src/profile.ts. For each field they decide: leave it alone, clear it, or set a new value.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: a new name or phone works. But { phone: null } keeps the old phone, and { smsReminders: false } keeps reminders on.
-- Current: { name: null } and { name: "" } quietly do nothing and say "Saved".
-- Expected: a missing field stays the same. null empties the phone. A value replaces the old one, after a type check.
-- Expected: a field that may not be empty gives an error result that names the field.
+THE PROBLEM:
+- A clinic booking page has a profile form. Each save sends only the fields that the patient changed.
+- A patient removes her phone number and turns off SMS reminders. The page says "Saved", but she still gets texts at night.
 
-LEARN FIRST:
-- in operator = asks "is this key in the object?". It says true even when the value is null.
-    const a: Record<string, unknown> = { color: null };
-    const b: Record<string, unknown> = {};
-    console.log("color" in a, "color" in b); // prints: true false
-- falsy = a value that acts like "no" inside an if: false, 0, "" (empty text), null and undefined.
-- So a check like "if (!value)" cannot tell "the user sent false" from "the user sent nothing".
-    const answers: unknown[] = [false, 0, "", null, "yes"];
-    console.log(answers.map((v) => (v ? "kept" : "dropped")).join(" ")); // prints: dropped dropped dropped dropped kept
+EXAMPLE:
+- Input: applyProfilePatch(SARA, { smsReminders: false }). SARA has smsReminders true.
+- Now: smsReminders stays true.
+- Expected: ok, and smsReminders becomes false.
+- Why: false is a real answer from the patient, so the reminders must switch off.
 
-BUSINESS LOGIC:
-- A missing field keeps its old value. The form may only send what changed, and the other fields must survive.
-- phone: null removes the phone. This is how a patient stops the clinic from calling her.
-- smsReminders: false is a real value, not "nothing". It must switch reminders off, or the patient keeps getting texts.
-- name and smsReminders may not be null. A booking needs a name to print on the list, and reminders must be on or off. Send back cannot_clear with the field name.
-- An empty name ("" or only spaces) or an empty phone ("") gives bad_value. To remove the phone, the page must send null. Empty text is not a phone number.
-- A key that is not a profile field, like "role", gives unknown_field. Without this check, a patient could try to make herself an admin.
-- Never change the current profile object. The page still shows it until the save is done.
+RULES:
+- A field that is not in the request keeps its old value.
+- A field sent as null is cleared. For phone, null removes the phone number.
+- smsReminders: false is a real value. It switches the reminders off.
+- name and smsReminders cannot be cleared. A null for them gives cannot_clear and the field name.
+- An empty name, a name with only spaces, or an empty phone gives bad_value and the field name.
+- smsReminders must be true or false. Any other value gives bad_value.
+- A key that is not a profile field, like "role", gives unknown_field. A patient must not make herself an admin.
+- Never change the current profile. Return a new profile object.
 
-WHERE TO WORK:
-- Edit: src/profile.ts, functions readField and applyProfilePatch.
-- Reference: src/types.ts has Profile, PatchResult, EDITABLE_FIELDS and the test patient SARA. Do not change it.
+NEW IDEA:
+- Old way: "if (!value)" to see if a value was sent.
+- Its problem: false, 0 and "" are falsy too. A real 0 or false looks like nothing was sent.
+- The idea: "in" tells you if a key is there, even when its value is falsy.
+- How it works: ask two questions. Is the key there? Then what is its value?
+    const shop: Record<string, unknown> = { discount: 0, note: null };
+    console.log("discount" in shop, "tip" in shop); // prints: true false
+    console.log(shop.discount ? "sale" : "no sale"); // prints: no sale
 
-HOW TO APPROACH THIS:
-1. Start with readField. For each of the three kinds, write one small example body that should give it.
-2. Ask how your check treats false, "" and null. Each one is a real thing the page can send.
-3. In applyProfilePatch, list the three kinds for each field and decide what each one means for that field.
-4. Keep the type checks the starter already has, and return the first error you find.
-
-EDGE CASES TO WATCH:
-- { } -> ok, the profile is the same as before.
-- { phone: null } -> ok, phone becomes null, name and smsReminders stay.
-- { smsReminders: false } -> ok, smsReminders becomes false. This is the main trap.
-- { name: null } -> { ok: false, code: "cannot_clear", field: "name" }.
-- { name: "" } or { phone: "" } -> bad_value for that field.
-- { smsReminders: "yes" } -> bad_value. Only true or false are allowed.
-- { role: "admin" } -> unknown_field "role".
-
-FINISH CHECKLIST:
-- readField(body, key) returns { kind: "missing" }, { kind: "clear" } or { kind: "set", value } (tests 1 to 4).
-- applyProfilePatch(current, body) returns { ok: true, profile } with a new object, or { ok: false, code, field } (tests 1 to 5).
+WORDS:
+- PATCH = an update request that sends only the fields that changed.
+- missing = the key is not in the request. It means "do not touch this field".
+- null = the key is in the request with the value null. It means "make this field empty".
+- falsy = a value that acts like "no" in an if, like false, 0 or "".
+- bad_value = the value has the wrong type or is empty.
 
 HINTS:
-- Hint 1: The bug in readField hides in its first if. Try it in your head with false and with null.
-- Hint 2: Ask two separate questions: is the key there at all, and if it is, is the value null? The in operator answers the first one.
-- Hint 3: For each field, check the kind in this order: missing, then clear, then set. Each field decides alone if clear is allowed.
+- Hint 1: The bug in readField is in its first check. Try it in your head with false, and with null.
+- Hint 2: Ask two separate questions: is the key in the request at all, and if so, is its value null. The in operator answers the first.
+- Hint 3: For each field, look at the kind in this order: missing, then clear, then set. Then check the type for that field.
 
 ---FILE: src/types.ts (readonly)---
 export interface Profile {

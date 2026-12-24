@@ -9,104 +9,53 @@ editableLanguage: go
 editableFiles: middleware.go
 
 ---TASK---
-ACTION:
-FIX BUG
-
-REAL-LIFE STORY:
-- An online shop has a Go server. The page GET /orders shows the orders of the logged-in customer.
-- Last week a tester sent a wrong token. The server said "unauthorized", then printed the order list anyway.
-- The same week, one database timeout crashed a request and nothing caught it.
-- handler = the code that answers one request. In Go it is an http.Handler.
-- middleware = a function that wraps a handler in a new handler that does extra work around it. Its type is func(http.Handler) http.Handler.
-- token = a secret string the app sends to prove who the customer is. It comes in the header "Authorization: Bearer <token>".
-- panic = a Go crash. It climbs up through the callers until something recovers it.
-- 401 = HTTP status "you are not logged in". 500 = HTTP status "the server broke".
-
 GOAL:
 - Fix Chain, RequireAuth and Recover in middleware.go.
-- Each one answers a question. Chain: which layer runs first? RequireAuth: may this person go in? Recover: what if the handler crashes?
+- Chain sets the layer order. RequireAuth stops bad tokens. Recover turns a crash into a 500.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: Chain runs the layers back to front. The last middleware in the list runs first.
-- Current: RequireAuth writes 401 for a bad token, but still runs the handler after it.
-- Current: Recover never catches anything. A panic in the handler escapes.
-- Expected: mws[0] is the outer layer. It starts first and ends last.
-- Expected: RequireAuth only accepts "Authorization: Bearer <token>" with a known token. Otherwise it answers 401 "unauthorized" and stops.
-- Expected: Recover answers 500 "internal error" and logs "panic: <value>". The customer never sees the panic text.
+THE PROBLEM:
+- A shop server shows a customer's orders at GET /orders. A wrong token still got the order list.
+- One database timeout crashed a request, and nothing caught it. The customer saw a broken server.
 
-LEARN FIRST:
-- Wrapping order = if you wrap a gift box in paper A and then in paper B, B is the outside layer. You open B first.
-    package main
+EXAMPLE:
+- Input: Chain(ordersHandler, trace("first"), trace("second")), called without a token.
+- Now: the steps are ["second in", "first in", "first out", "second out"].
+- Expected: ["first in", "second in", "second out", "first out"].
+- Why: mws[0] is the outer layer, so it must start first and end last.
 
-    import "fmt"
+RULES:
+- mws[0] is the outer layer. It starts first and ends last.
+- Only "Authorization: Bearer <token>" with a known token passes. Anything else gets 401 with the body "unauthorized".
+- After a 401, the handler never runs, and the body holds only "unauthorized".
+- A known token passes the user name to the handler through the request context.
+- Recover catches a panic from any layer after it. The customer gets 500 with the body "internal error".
+- Recover logs "panic: <value>". The panic text stays in the log, never in the response.
+- Logging must still log the final status. A request stopped with 401 is logged as 401.
 
-    func wrap(name string, inner func()) func() {
-        return func() {
-            fmt.Print(name, "> ")
-            inner()
-            fmt.Print("<", name, " ")
+NEW IDEA:
+- Old way: write the error text, then keep going with the rest of the function.
+- Its problem: the rest of the function still runs, so it can add more output after the error.
+- The idea: writing an error does not stop a Go function. Only return does.
+- How it works: return right after the error is written, so nothing after it runs.
+    func withdraw(balance, amount int) string {
+        if amount > balance {
+            return "no money"
         }
+        return fmt.Sprintf("left %d", balance-amount)
     }
+    fmt.Println(withdraw(10, 25), "|", withdraw(10, 4)) // prints: no money | left 6
 
-    func main() {
-        f := func() { fmt.Print("gift ") }
-        f = wrap("A", f)
-        f = wrap("B", f)
-        f() // prints: B> A> gift <A <B
-    }
-- defer + recover = recover only stops a panic when it is called inside a deferred function. Called anywhere else, it returns nil and does nothing.
-- A deferred function runs when the outer function ends, even when it ends because of a panic.
-    package main
-
-    import "fmt"
-
-    func safeDivide(a, b int) (result int, ok bool) {
-        defer func() {
-            if r := recover(); r != nil {
-                ok = false
-            }
-        }()
-        return a / b, true
-    }
-
-    func main() {
-        fmt.Println(safeDivide(6, 2)) // prints: 3 true
-        fmt.Println(safeDivide(6, 0)) // prints: 0 false
-    }
-
-BUSINESS LOGIC:
-- mws[0] must be the outer layer. The team lists Recover first on purpose, so it can catch a panic from any layer after it.
-- After RequireAuth writes 401, nothing else may run. Writing an error does not stop a Go function. Only leaving the function does.
-- The header must start with "Bearer ". A known token without that word is still a wrong request. The prefix check in the starter is already right.
-- A known token puts the user name into the request context. ordersHandler reads it with UserFrom to load the right customer.
-- Recover writes only "internal error" to the customer. The panic text can hold a server address or a password, so it goes only to the log.
-
-WHERE TO WORK:
-- Edit: middleware.go, functions Chain, RequireAuth, Recover.
-- Reference: helpers.go has the Middleware type, WithUser and UserFrom, the Logging middleware, the two handlers, and the call, trace and testLogger test helpers. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Start with Chain. Draw two layers on paper and follow your loop. Which layer ends up outside?
-2. In RequireAuth, read each line after the 401 and ask: does this line still run? Should it?
-3. In Recover, ask: at which moment does a panic happen? Is recover called at that moment, or before it?
-
-EDGE CASES TO WATCH:
-- Chain(h, trace("first"), trace("second")) -> first in, second in, second out, first out.
-- Header "Bearer tok_ana" with tok_ana known -> 200 "orders for ana".
-- Header "tok_ana" (no Bearer) -> 401. The handler does not run.
-- Empty header -> 401 "unauthorized" and nothing else in the body.
-- Handler panics -> 500 "internal error". Log line is "panic: db timeout at 10.0.0.5".
-- Full stack with a wrong token -> 401, and Logging still writes "GET /orders 401".
-
-FINISH CHECKLIST:
-- Chain(h, mws...) returns a handler where mws[0] is the outer layer (tests 1, 5).
-- RequireAuth(tokens) returns a middleware that stops with 401 or passes the user on in the context (tests 2, 3, 5).
-- Recover(logger) returns a middleware that turns a panic into a 500 and logs it (test 4).
+WORDS:
+- handler = the code that answers one request.
+- middleware = a function that wraps a handler in a new handler that does extra work around it.
+- token = a secret string that proves who the customer is. It comes in the Authorization header.
+- panic = a Go crash. It climbs up through the callers until something catches it.
+- 401 = the status for "you are not logged in". 500 = the status for "the server broke".
 
 HINTS:
-- Hint 1: Run Chain in your head with two middlewares. After the first loop step, h is "A around handler". After the second, what is around what?
-- Hint 2: http.Error writes a response, but the Go function keeps going. In Recover, recover runs before next.ServeHTTP, when nothing has crashed yet.
-- Hint 3: The item you wrap last becomes the outside layer, so plan your loop order around that. In Recover, set up the safety net first, then call the next handler.
+- Hint 1: Run Chain in your head with two middlewares. Which one is wrapped last, and so ends up outside?
+- Hint 2: http.Error only writes the answer. The Go function keeps running, so the lines after it still run.
+- Hint 3: The layer wrapped last is the outer one, so the loop must wrap the list in the right direction. In Recover, the check must be ready before a panic happens, so set it up before next runs.
 
 ---FILE: helpers.go (readonly)---
 package main

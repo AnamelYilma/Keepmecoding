@@ -9,74 +9,50 @@ editableLanguage: go
 editableFiles: solution.go
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A bus timetable service caches route arrival times in memory to keep responses fast during rush hour.
-- If expired entries stay in the cache, riders see old departure times and miss their bus.
-- TTL (time-to-live) = how many milliseconds an entry is allowed to stay fresh before it expires.
-- lazy eviction = deleting an expired entry when Get or Size inspects it, instead of running a background goroutine.
-
 GOAL:
-- Write Set, Get, and Size on MemoryCache.
-- Together they answer: is this key still fresh at nowMs, and how many fresh entries remain?
+- Write Set, Get, and Size on MemoryCache in solution.go. They keep a short-lived cache of values.
+- Set saves a value with its expiry time. Get returns it while it is fresh. Size counts the fresh entries.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: Set does nothing, Get always returns "", false, and Size always returns 0.
-- Expected: Set saves a value with its expiry time. Get returns (value, true) while fresh, or deletes it and returns ("", false) once expired. Size deletes expired items and counts fresh ones.
+THE PROBLEM:
+- A bus timetable service caches arrival times in memory to answer fast during rush hour.
+- Right now Set does nothing. Every Get misses, so each rider waits for a slow lookup.
 
-LEARN FIRST:
-- Deleting from a Go map = delete(m, key) removes a key, and it is safe to call inside a for range loop over that map.
-    package main
+EXAMPLE:
+- Input: Set("route:42", "3m", 1000, 100), then Get("route:42", 500).
+- Now: "", false
+- Expected: "3m", true
+- Why: the entry lasts until time 1100, and time 500 is still fresh.
 
-    import "fmt"
+RULES:
+- An entry set at nowMs with ttlMs expires at nowMs + ttlMs.
+- The exact expiry time counts as expired. At time 1100, "route:42" is gone.
+- Get returns "", false for a missing or expired key. It removes an expired key.
+- A ttlMs of 0 or less removes the key and stores nothing. An old value must never be served.
+- Setting an existing key replaces its value and its expiry time.
+- An empty string is a real value. It returns "", true while it is fresh.
+- Size removes expired entries and counts only fresh ones.
 
-    func main() {
-        scores := map[string]int{"a": 10, "b": 2}
-        for k, v := range scores {
-            if v < 5 {
-                delete(scores, k)
-            }
-        }
-        fmt.Println(len(scores)) // prints: 1
-    }
-- Comma-ok lookup = "val, ok := m[key]" tells you if the key was present, even when the stored value is an empty string.
+NEW IDEA:
+- Old way: declare a map with var and write to it straight away.
+- Its problem: you can read a nil map, but a write to it makes the program panic.
+- The idea: make creates an empty map that is ready for writes.
+- How it works: a map from var is nil until you call make.
+    var m map[string]int
+    fmt.Println(len(m), m["a"]) // prints: 0 0
+    m = make(map[string]int)
+    m["a"] = 1
+    fmt.Println(len(m)) // prints: 1
 
-BUSINESS LOGIC:
-- An entry set at nowMs with ttlMs expires at nowMs + ttlMs. If ttlMs is 0 or less, delete any existing key and do not store it so stale values are never served.
-- At the exact expiry moment (nowMs >= expiresAt), the entry is expired. Serving at the exact boundary creates off-by-one stale reads.
-- Delete expired keys during Get and Size so dead keys do not waste memory.
-- Overwriting an existing key replaces both its value and its expiry time.
-
-WHERE TO WORK:
-- Edit: solution.go, methods Set, Get, and Size on MemoryCache.
-- Reference: cacheEntry and NewMemoryCache are in the same file. Keep all exported names and signatures unchanged.
-
-HOW TO APPROACH THIS:
-1. In Set, handle non-positive ttlMs by deleting any existing key, otherwise store the value with its expiry timestamp.
-2. In Get, use comma-ok to check if the key exists, then compare nowMs against expiresAt. Delete and return "", false if expired.
-3. In Size, range over c.store, delete expired keys, and count the fresh ones.
-
-EDGE CASES TO WATCH:
-- Key read before expiry (nowMs < expiresAt) -> returns (value, true).
-- Key read at exact boundary (nowMs == expiresAt) -> returns ("", false) and deletes the entry.
-- Non-existent key -> returns ("", false).
-- Overwriting a key -> refreshes both value and expiresAt.
-- ttlMs <= 0 -> deletes any prior entry and Get returns ("", false).
-
-FINISH CHECKLIST:
-- Set and Get return fresh entries and reject expired ones, including at the exact boundary (tests 1 and 2).
-- Missing keys return false and overwrites refresh the TTL (test 3).
-- Size counts only fresh entries and removes expired ones (test 4).
-- Non-positive ttlMs never leaves stale data behind (test 4 and 5).
-- Storing an empty string with a positive TTL still returns true (test 5).
+WORDS:
+- TTL = time to live, how many milliseconds an entry stays fresh.
+- fresh = not expired yet at the given time.
+- expiry = the time when an entry stops being valid.
+- nil map = a map that was declared but not made. Reads are fine, writes panic.
 
 HINTS:
-- Hint 1: Guard against a nil map before reading or writing, and handle non-positive TTLs by removing any old entry.
-- Hint 2: In Get, check whether the key exists first, then compare nowMs to its expiry time and delete it if expired.
-- Hint 3: In Size, range over the map, delete any entry whose expiry time has been reached at nowMs, and count the rest.
-
+- Hint 1: Find Set, Get, and Size in solution.go. They do nothing or return empty results right now.
+- Hint 2: Check the exact expiry time. A key is already gone when nowMs reaches the expiry time.
+- Hint 3: Work in this order: make sure the map exists, handle a ttlMs of 0 or less, store the value with its expiry, then check each entry against nowMs in Get and Size.
 ---FILE: solution.go---
 package main
 

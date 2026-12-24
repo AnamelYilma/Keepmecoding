@@ -9,80 +9,55 @@ editableLanguage: go
 editableFiles: ring.go
 
 ---TASK---
-ACTION:
-FIX BUG
-
-REAL-LIFE STORY:
-- A warehouse app shows a live stock delivery screen. Drivers and dispatchers see updates like "Loaded", "Left dock", and "Arrived".
-- When a tablet loses Wi-Fi in the loading bay and reconnects, it sends the last event id it saw so the server can replay missed updates.
-- To bound memory, the server keeps only the last N events in a fixed-size ring buffer. Once the buffer wraps around, replay breaks and forces a full reload every time.
-- reconnect = the tablet comes back online after losing Wi-Fi.
-- event id = a whole number (1, 2, 3...) that marks the exact order of each delivery update.
-- ring buffer = a fixed-size slice that wraps back to index 0 and overwrites the oldest event when full.
-- head = the index where the next new event will be written.
-- resync = telling the tablet to reload the full delivery list because replay cannot bridge the gap.
-- ErrResync = the sentinel error returned when replay cannot bridge the gap and the client must reload full state.
-
 GOAL:
-- Fix ReplayAfter on EventRing so it finds the true oldest and newest events and returns missed events in chronological order.
+- Fix ReplayAfter on EventRing in ring.go.
+- It must find the true oldest and newest events in the wrapped buffer.
+- It returns the missed events in order, or ErrResync.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: ReplayAfter treats index 0 as the oldest event and count-1 as the newest. Once the buffer wraps around, valid ids return ErrResync and missed events come back wrong.
-- Expected: ReplayAfter returns every event newer than lastID in order when lastID is in the buffer. It returns an empty slice when lastID is the newest, and ErrResync when lastID is too old, unknown, or the buffer is empty.
+THE PROBLEM:
+- A warehouse app shows live stock delivery updates on tablets.
+- A tablet that loses Wi-Fi asks for the missed updates. After the buffer wraps, replay fails and every driver must reload the full list.
 
-LEARN FIRST:
-- Wrap-around index math = in a ring buffer of length size, modulo ("%", the remainder after division) wraps indices back to 0. After wrapping, the oldest item is not at index 0. It sits at "(head - count + size) % size", and the newest item sits at "(head - 1 + size) % size".
+EXAMPLE:
+- Input: a ring of 3 slots. Events 1 to 5 are pushed. Then ReplayAfter(3) runs. Events 3, 4 and 5 are kept.
+- Now: ErrResync.
+- Expected: events 4 and 5, oldest first, and no error.
+- Why: event 3 is still kept, so the tablet can catch up with 4 and 5.
+
+RULES:
+- If lastID is still kept, return every newer event, oldest first.
+- If lastID is the newest id, return an empty list and no error.
+- If lastID is older than the oldest kept event, return ErrResync.
+- An empty buffer, a lastID below 1, or a lastID above the newest id returns ErrResync.
+- When ErrResync is returned, the list is nil.
+
+NEW IDEA:
+- Old way: take the difference of two positions and use % straight away.
+- Its problem: in Go, % of a negative number is still negative. A slot index below 0 breaks the lookup.
+- The idea: add one full lap before the %, so the number stays positive.
+- How it works: a lap of 12 added to a value between -11 and 11 keeps it between 0 and 22, and % then gives 0 to 11.
     package main
 
     import "fmt"
 
     func main() {
-    	slots := []string{"D", "B", "C"}
-    	size := len(slots)
-    	head := 1
-    	count := 3
-    	start := (head - count + size) % size
-    	for i := 0; i < count; i++ {
-    		fmt.Print(slots[(start+i)%size], " ")
-    	}
-    	fmt.Println()
+        hour := 1
+        back := 3
+        wrong := (hour - back) % 12
+        right := (hour - back + 12) % 12
+        fmt.Println(wrong, right) // prints: -2 10
     }
-    // prints: B C D
 
-BUSINESS LOGIC:
-- Push assigns increasing integer ids starting at 1 and overwrites the oldest slot when full. That part already works, keeping memory bounded while giving every update a clear order.
-- If lastID is still in the buffer, return every event with ID greater than lastID in oldest-to-newest order so the screen catches up without gaps.
-- If lastID equals the newest event id in the buffer, nothing was missed. Return an empty slice and nil error.
-- If lastID is older than the oldest kept event, return ErrResync. The missed updates are gone, so the screen must reload.
-- If the buffer is empty, or lastID is less than 1 or greater than the newest id, return ErrResync. After a restart or with a bad id, we cannot prove nothing was missed.
-
-WHERE TO WORK:
-- Edit: ring.go, method ReplayAfter on EventRing.
-- Reference: types.go has DeliveryEvent, EventRing, NewEventRing, Push, and ErrResync. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Trace a capacity-3 buffer on paper after pushing 4 events: write where each id sits and what head and count equal.
-2. Compare what index 0 holds after wrap-around with what ReplayAfter currently assumes index 0 holds.
-3. Compute the true oldest index and newest index using head, count, and the slice length.
-4. Walk count steps from the oldest index with modulo wrap-around to collect missed events in order.
-
-EDGE CASES TO WATCH:
-- Empty buffer -> nil, ErrResync.
-- Before wrap-around (count < capacity) -> oldest is at 0 and newest is at count-1.
-- After wrap-around, lastID equals oldest kept id -> returns all newer events in order.
-- After wrap-around, lastID equals newest id -> empty slice, nil error.
-- Overwritten id or future id or id <= 0 -> nil, ErrResync.
-
-FINISH CHECKLIST:
-- ReplayAfter(lastID) returns missed DeliveryEvent items in chronological order after wrap-around (tests 1, 2).
-- ReplayAfter returns an empty slice and nil error when lastID equals the newest id (test 2).
-- ReplayAfter returns ErrResync for overwritten, future, invalid, or empty-buffer cases (tests 3, 4).
+WORDS:
+- ring buffer = a fixed-size list that wraps back to the start and overwrites the oldest item.
+- head = the slot where the next event will be written.
+- modulo (%) = the remainder after a division. It wraps a number back into a range.
+- ErrResync = the error that means the client must reload the full list.
 
 HINTS:
-- Hint 1: Trace capacity 3 after pushing ids 1, 2, 3, 4. Which id sits at index 0, and what is head?
-- Hint 2: In Go, "%" on a negative number stays negative. Add the slice length before taking "%" so the wrapped index is never below 0.
-- Hint 3: Find the oldest and newest ids using the wrapped indices first. If lastID is in range and not the newest, walk count steps from the oldest slot with wrap-around.
-
+- Hint 1: Trace a capacity of 3 after pushing ids 1 to 5. Which id sits in slot 0, and where is the newest id?
+- Hint 2: In Go, % on a negative number stays negative. The oldest slot is count steps behind head, so the step back can go below 0.
+- Hint 3: Find the oldest and newest ids from their wrapped slots first. If lastID is in range and not the newest, walk count steps from the oldest slot, wrap around, and keep the ids above lastID.
 ---FILE: types.go (readonly)---
 package main
 

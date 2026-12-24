@@ -9,66 +9,48 @@ editableLanguage: typescript
 editableFiles: src/solution.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A clinic patient portal has a booking form with required fields like phone number and email.
-- Showing "Phone number is required" in red the instant the page opens feels broken and annoys patients before they even start typing.
-- touched = whether the user has already focused or left the input box.
-- validator = a function that checks a string and returns an error message or null when valid.
-- immutable update = returning a new state object instead of modifying the old one in place.
-
 GOAL:
-- Write createField, updateField, touchField, and getVisibleError. Together they track a field's value, validation error, and whether the error should be shown on screen.
+- Write createField, updateField, touchField and getVisibleError in src/solution.ts. Together they track a field's value, its error, and whether the error shows on screen.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: createField ignores the validator, updateField and touchField return the old object unchanged, and getVisibleError always returns null.
-- Expected: validation runs when the field is created and updated, state updates never mutate the input object, and getVisibleError returns the error only when touched is true.
+THE PROBLEM:
+- A clinic booking form has a name box. The app must check the value while the user types, but must not show an error before the user has touched the box.
+- Right now the error is never stored, and touch and update do nothing, so the form never shows the right message.
 
-LEARN FIRST:
-- Immutable object update = using the spread operator "..." to copy properties into a new object and override only what changed.
-    const draft = { text: "hi", saved: false };
-    const next = { ...draft, saved: true };
-    console.log(draft.saved, next.saved); // prints: false true
-- Derived visibility = keeping the real error in state at all times, while a reader function decides whether the UI should show it.
-    function visibleNote(note: string | null, open: boolean): string | null {
-      return open ? note : null;
-    }
-    console.log(visibleNote("Check zip", false), visibleNote("Check zip", true)); // prints: null Check zip
+EXAMPLE:
+- Input: const f = createField("", v => v ? null : "Required"), then read f.error.
+- Now: null
+- Expected: "Required"
+- Why: an empty value fails the check, so the error is stored at once. It stays hidden until the field is touched.
 
-BUSINESS LOGIC:
-- createField starts with touched set to false, and still runs validator(initialValue) right away. Form submit logic needs to know if an untouched required field is invalid, even before showing an error.
-- updateField must return a new FieldState with newValue, re-run validator(newValue), and keep the existing touched status. Typing a valid value into a touched field clears the error right away.
-- touchField must return a new FieldState with touched set to true while keeping value and error unchanged.
-- Never mutate the input FieldState object. UI frameworks rely on new object references to know when to re-render.
-- getVisibleError returns field.error only when field.touched is true, otherwise null.
+RULES:
+- createField starts with touched set to false, and still runs the validator on the first value.
+- updateField returns a new field with the new value and a new error from the validator. touched keeps its value.
+- touchField returns a new field with touched set to true. The value and error stay the same.
+- Never change the field you were given. Return a new object instead.
+- getVisibleError returns the error only when touched is true. Otherwise it returns null.
+- When a touched field gets a valid value, the visible error goes away.
 
-WHERE TO WORK:
-- Edit: src/solution.ts, functions createField, updateField, touchField, and getVisibleError.
-- Reference: src/types.ts defines FieldState and ValidatorFn. Do not change it.
+NEW IDEA:
+- Old way: check for null with an if, then pick a fallback value in another line.
+- Its problem: the two steps are easy to mix up, and the code gets longer.
+- The idea: the ?? operator uses the value on the right only when the value on the left is null or undefined.
+- How it works: an empty string is not null, so ?? keeps it. Only a missing value uses the fallback.
+    const error: string | null = null;
+    console.log(error ?? "no error"); // prints: no error
+    const name: string | null = "Mia";
+    console.log(name ?? "guest");     // prints: Mia
 
-HOW TO APPROACH THIS:
-1. Build createField first so every test has a valid starting FieldState.
-2. In updateField and touchField, use object spread to return a fresh FieldState without touching the input.
-3. Keep error calculation inside createField and updateField, and keep visibility logic solely in getVisibleError.
-
-EDGE CASES TO WATCH:
-- Untouched field with invalid initial value -> field.error is set, getVisibleError returns null.
-- Touched field with invalid value -> getVisibleError returns the error string.
-- Touched field updated to valid value -> getVisibleError becomes null right away.
-- Updating or touching a field -> original FieldState object is unchanged.
-
-FINISH CHECKLIST:
-- createField(initialValue, validator) initializes value, touched: false, and error (tests 1 and 2).
-- updateField(field, newValue, validator) returns a new FieldState with updated value and error (tests 3 and 4).
-- touchField(field) returns a new FieldState with touched: true (tests 2 and 4).
-- getVisibleError(field) returns field.error only when touched is true (tests 1 to 4).
+WORDS:
+- validator = a function that returns an error message, or null when the value is valid.
+- touched = the user has left or changed the field. Only then do we show its error.
+- immutable = never changed after it is made. A change creates a new object.
+- visible error = the error message the user can see on the screen.
+- null = a value that means nothing is there.
 
 HINTS:
-- Hint 1: Store the validator result in field.error even when touched is false; hiding it is getVisibleError's job.
-- Hint 2: Copy the existing properties of field into a new object with the spread syntax in updateField and touchField so the original stays unchanged.
-- Hint 3: getVisibleError is a single ternary or if check on field.touched.
+- Hint 1: Look at the four functions in src/solution.ts. Each one returns its input or a fixed value today.
+- Hint 2: The stored error does not wait for a touch. Only the visible error depends on touched.
+- Hint 3: Work in this order: createField runs the validator first. updateField builds a new object with the new value and error. touchField copies the object and sets touched. getVisibleError checks touched last.
 
 ---FILE: src/types.ts (readonly)---
 export interface FieldState {

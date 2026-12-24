@@ -9,89 +9,59 @@ editableLanguage: go
 editableFiles: sessions.go
 
 ---TASK---
-ACTION:
-FIX BUG
-
-REAL-LIFE STORY:
-- A bank app keeps every logged-in device in a session store on the server.
-- Two bug reports came in. First, the server crashes when a brand new customer logs in. Second, a phone left on a cafe table for 2 hours could still open the account.
-- session = the server's note that one device is logged in. The device sends the session id with every request.
-- idle timeout = how long a session may sit unused. In this bank it is 30 minutes.
-- sliding expiry = each request restarts the 30 minute timer, so active customers stay logged in.
-- panic = a Go crash that stops the current work. Here it kills the login request.
-
 GOAL:
-- Fix Create and Touch in sessions.go. ListDevices and LogoutAll already work, but the tests use them too.
-- Touch answers one question: was this session still alive when the request came in?
+- Fix Create and Touch in sessions.go.
+- Create must store a session for a brand new customer, with no panic.
+- Touch must end a session that was idle for 30 minutes, and keep a live session alive.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: Create panics for any user who has no session yet. Touch never ends a session, even after hours.
-- Expected: Create works for new and old users. Touch ends a session that was idle for 30 minutes or more, removes it, and sends back ErrExpired. A live session gets a fresh 30 minutes.
+THE PROBLEM:
+- A bank app keeps one session for each logged-in device.
+- The server crashes when a new customer logs in. A phone left on a table for 2 hours could still open the account.
 
-LEARN FIRST:
-- nil map = a map that was declared but never made. Reading it is fine and gives the zero value. Writing to it panics.
-- A map of maps needs two makes: one for the outer map, and one for each inner map the first time you use it.
+EXAMPLE:
+- Input: a brand new customer "ana" logs in with device "Phone".
+- Now: the code panics with "assignment to entry in nil map".
+- Expected: the login works, and ListDevices("ana") shows the Phone.
+- Why: a new customer has no device list yet, so the code must create one before it stores the device.
+
+RULES:
+- Every customer can log in, including a customer who never logged in before.
+- A session is over when it has been idle for 30 minutes. At exactly 30 minutes it is expired.
+- Each request that arrives while the session is live gives it 30 more minutes.
+- A request that arrives too late gets ErrExpired, even after two hours. It never brings the session back.
+- An expired session is removed everywhere. After that its id returns ErrNotFound.
+- An empty or unknown id returns ErrNotFound.
+- ListDevices returns only the live devices of one customer, newest first.
+- LogoutAll ends the other devices of that customer, and returns how many it ended. A customer with no sessions gets 0.
+
+NEW IDEA:
+- Old way: write into a map that was declared but never made.
+- Its problem: Go panics on the first write, so the program stops.
+- The idea: a map must be made before you write to it. Reading from a missing map is safe, but writing is not.
+- How it works: make creates an empty map that is ready to use.
     package main
 
     import "fmt"
 
     func main() {
-        shelves := map[string]map[string]int{}
-        fmt.Println(shelves["fruit"]["apple"], len(shelves["fruit"])) // prints: 0 0
-        if shelves["fruit"] == nil {
-            shelves["fruit"] = map[string]int{}
-        }
-        shelves["fruit"]["apple"] = 4
-        fmt.Println(shelves["fruit"]["apple"]) // prints: 4
-    }
-- time.Time compare = use Before, After, or Equal, never ==. "!now.Before(t)" means "now is t or later".
-    package main
-
-    import (
-        "fmt"
-        "time"
-    )
-
-    func main() {
-        closing := time.Date(2026, 1, 1, 18, 0, 0, 0, time.UTC)
-        now := closing
-        fmt.Println(now.After(closing), !now.Before(closing)) // prints: false true
+        var tags map[string]bool
+        fmt.Println(tags["red"]) // prints: false
+        tags = make(map[string]bool)
+        tags["red"] = true
+        fmt.Println(tags["red"]) // prints: true
     }
 
-BUSINESS LOGIC:
-- A session is alive only while now is before LastSeen + idle. At exactly 30 minutes it is over. One clear cut stops servers from disagreeing.
-- Touch must decide "alive or dead" with the LastSeen of the previous request. A late request must never bring a dead session back to life.
-- A dead session is removed from both maps. If it stays in byUser, the "Your devices" page shows a phone that cannot be used.
-- Touch with an unknown id sends back ErrNotFound. The id may be fake, old, or already logged out.
-- Create must work for a customer who has never logged in before. Every bank customer has a first login.
-
-WHERE TO WORK:
-- Edit: sessions.go, functions Create and Touch. Use the remove helper that is already there.
-- Reference: types.go has Session, Clock, fakeClock, the error values, and the ids test helper. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Run test 1 in your head with a new user. Which line in Create writes into a map that may not exist yet?
-2. In Touch, look at the order of the lines. Ask: which LastSeen does the expiry check really use?
-3. Check the exact moment a session dies. At exactly 30 minutes, does your code say "dead"?
-4. Make sure the dead path removes the session before it returns.
-
-EDGE CASES TO WATCH:
-- First Create for a new user -> no panic.
-- Touch after 20 minutes, then again 20 minutes later -> both nil. Sliding keeps the session alive at minute 40.
-- Touch after exactly 30 minutes -> ErrExpired. The next Touch -> ErrNotFound.
-- Touch 2 hours later -> ErrExpired, never nil.
-- Touch("") -> ErrNotFound.
-- LogoutAll for a user with no sessions -> 0.
-
-FINISH CHECKLIST:
-- Create(id, userID, device) stores the session and adds it to byUser, also for a brand new user (tests 1, 3, 4).
-- Touch(id) returns nil and slides LastSeen for a live session, ErrExpired for a dead one, ErrNotFound for an unknown id (tests 1, 2, 5).
+WORDS:
+- session = the server's note that one device is logged in.
+- idle timeout = how long a session may sit unused. Here, 30 minutes.
+- sliding expiry = each request restarts the timer, so active devices stay logged in.
+- nil map = a map that was declared but never made. Reading it is safe, writing to it panics.
+- deadline = the time when an idle session ends.
 
 HINTS:
-- Hint 1: Start with Create. A panic message that says "assignment to entry in nil map" points at one line.
-- Hint 2: In Touch, write down the value of s.LastSeen just before the time check. Is it still the time of the previous request?
-- Hint 3: The order in Touch is: find the session, work out its deadline from the old LastSeen, end it if the deadline has come, and only then slide LastSeen.
-
+- Hint 1: Start with Create. Ask which map must exist before a customer's first device can be stored.
+- Hint 2: In Touch, the old LastSeen must decide whether the session is dead. Ask which value LastSeen holds when the check runs.
+- Hint 3: In Touch, find the session first. Work out the deadline from the old LastSeen. Remove the session if the deadline has come. Only then move LastSeen forward.
 ---FILE: types.go (readonly)---
 package main
 

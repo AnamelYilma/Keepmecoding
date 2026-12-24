@@ -9,76 +9,52 @@ editableLanguage: typescript
 editableFiles: src/versioned-store.ts
 
 ---TASK---
-ACTION:
-BUILD
+GOAL:
+- Write updateWithVersion in src/versioned-store.ts. It saves only when the caller has the latest version.
+- Fix executeOptimisticMutation in the same file. It calls onConflict only after a conflict.
 
-REAL-LIFE STORY:
-- Two shop managers open the same product page. Manager A changes the price, and Manager B changes the title a second later.
-- Without a version check, Manager B's save overwrites Manager A's price with the old price Manager B saw earlier.
-- version = a number on each record that goes up by 1 on every save.
-- optimistic locking = each record carries a `version` number. An update must send the version it read; if the stored version changed meanwhile, the server rejects the save instead of overwriting the newer data.
-- conflict = two updates tried to change the same version of a record.
+THE PROBLEM:
+- Two shop managers edit the same product. One changes the price, the other the title.
+- Without a version check, the second save puts back the old price.
+- Right now every save fails with not_found, even for a real product.
+
+EXAMPLE:
+- Input: insert doc1 with version 1 and data { name: "A" }. Then updateWithVersion("doc1", 1, { name: "B" }).
+- Now: { success: false, reason: "not_found" }
+- Expected: { success: true, doc: { id: "doc1", version: 2, data: { name: "B" } } }
+- Why: the sent version 1 matches the stored version 1.
+
+RULES:
+- A missing id returns not_found. An update never creates a new record.
+- If expectedVersion is not the stored version, return conflict with currentVersion. The stored record stays the same.
+- On a matching version, the new data is merged over the old data. Fields you do not send keep their values.
+- A successful save raises version by exactly 1.
+- The returned doc is a separate copy. Changing it must not change the stored record.
+- executeOptimisticMutation calls onConflict only on a conflict, and passes the latest stored doc.
+- It never calls onConflict after a success or a not_found.
+
+NEW IDEA:
+- Old way: sort the list you were given. The sort changes that list for everyone who holds it.
+- Its problem: other code still sees the new order, even when it did not ask for a change.
+- The idea: copy the list first, then change only the copy.
+- How it works: the spread puts every item into a new array, and sort works on that new array.
+    const scores = [30, 10, 20];
+    const sorted = [...scores].sort((a, b) => a - b);
+    console.log(scores.join(",")); // prints: 30,10,20
+    console.log(sorted.join(",")); // prints: 10,20,30
+
+WORDS:
+- version = a number on each record. It goes up by 1 on every save.
+- optimistic lock = a save must name the version the caller read. If the version changed, the save is refused.
+- conflict = the saved version is not the version the caller read.
 - stale update = an edit built on an old version of the record.
-
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Build `updateWithVersion` on `VersionedStore` and `executeOptimisticMutation` in `src/versioned-store.ts`.
-- The question `updateWithVersion` answers: is the caller's version still current, and if so, what is the new saved document?
-
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: `updateWithVersion` always returns `not_found`, and `executeOptimisticMutation` does not notify `onConflict`.
-- Expected: matching `expectedVersion` merges `newData`, bumps `version` by 1, saves, and returns `{ success: true, doc }`.
-- Expected: a version mismatch rejects the update with `conflict` and `currentVersion`, leaving the stored record untouched.
-
-LEARN FIRST:
-- Discriminated union = a result type where a boolean or string field tells TypeScript which other fields exist on the object.
-    type SaveResult =
-      | { ok: true; version: number }
-      | { ok: false; reason: "stale"; current: number };
-
-    function describe(res: SaveResult): string {
-      if (res.ok) return "saved v" + res.version;
-      return "rejected, current v" + res.current;
-    }
-    console.log(describe({ ok: false, reason: "stale", current: 3 })); // prints: rejected, current v3
-
-BUSINESS LOGIC:
-- Missing records must return `{ success: false, reason: "not_found" }`. Never create a new record during an update.
-- Check `existing.version === expectedVersion` before changing anything. If they differ, return `{ success: false, reason: "conflict", currentVersion: existing.version }`.
-- A rejected update must leave the stored record completely unchanged. Both `version` and `data` stay as they were.
-- On a matching version, merge `newData` over `existing.data` so untouched fields are kept, and set `version` to `existing.version + 1`.
-- Return a copy of the saved document (`{ ...updated, data: { ...updated.data } }`) so outside code cannot mutate the store's copy.
-- In `executeOptimisticMutation`, if the update fails with `reason === "conflict"` and `onConflict` was provided, fetch the latest document and pass it to `onConflict`.
-
-TARGET BOUNDARY:
-- Edit: `src/versioned-store.ts`, method `updateWithVersion` and function `executeOptimisticMutation`.
-- Reference: `src/models.ts` defines `VersionedDoc` and `MutationOutcome`. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- Every successful update increments `version` by exactly 1.
-- A rejected update never changes the stored document's `version` or `data`.
-- `onConflict` is called only on `"conflict"`, never on success or `"not_found"`.
-- Mutating the `doc` returned to a caller does not alter what is stored inside `VersionedStore`.
-
-HOW TO APPROACH THIS:
-1. In `updateWithVersion`, check for missing record first, then check `expectedVersion` against `existing.version`.
-2. Build a new `VersionedDoc` with merged `data` and `version: existing.version + 1`, store it, and return a copy.
-3. In `executeOptimisticMutation`, run `store.updateWithVersion` first, then inspect `result.success` and `result.reason` before calling `onConflict`.
-
-EDGE CASES & CONSTRAINTS:
-- Missing document id -> `{ success: false, reason: "not_found" }`.
-- Stored version 2, `expectedVersion` 1 or 0 -> `{ success: false, reason: "conflict", currentVersion: 2 }`, stored doc unchanged.
-- Stored version 1 with `{ name: "A", stock: 5 }`, update with `{ name: "B" }` -> version 2 with `{ name: "B", stock: 5 }`.
-- Mutating the returned `doc.data` -> stored document in `VersionedStore` stays unchanged.
-- Conflict with `onConflict` callback -> `onConflict` receives the latest stored doc; success or `not_found` -> `onConflict` is not called.
-
-FINISH CHECKLIST:
-- `VersionedStore.updateWithVersion` checks missing record, checks version, increments by 1, isolates returned data, and leaves rejected records unchanged (tests 1 to 5, 7).
-- `executeOptimisticMutation` invokes `onConflict` only on `"conflict"` (test 6).
+- merge = put new fields over old fields. Fields you do not send stay.
+- not_found = no record with that id exists.
 
 HINTS:
-- Hint 1: Check for a missing record and a version mismatch as early returns at the top of `updateWithVersion`.
-- Hint 2: Merge `existing.data` before `newData` into a new object so untouched fields are kept.
-- Hint 3: In `executeOptimisticMutation`, run the update first, then fetch the latest doc and call `onConflict` only when the reason is `"conflict"`.
+- Hint 1: Start with updateWithVersion. Look at how the store keeps each record by its id.
+- Hint 2: Compare the version the caller sent with the stored version. Think about what must stay unchanged when they differ.
+- Hint 3: Work in this order: check that the record exists, check the version, then save a new record and return a copy. In executeOptimisticMutation, call onConflict only after a conflict.
 
 ---FILE: src/models.ts (readonly)---
 export interface VersionedDoc {

@@ -9,88 +9,54 @@ editableLanguage: typescript
 editableFiles: src/assembler.ts
 
 ---TASK---
-ACTION:
-BUILD
+GOAL:
+- Build expectedSize, sameBytes, addChunk, missingChunks and assemble in src/assembler.ts.
+- addChunk stores each valid chunk once, in any order.
+- assemble builds the whole file, or lists the missing chunks.
 
-REAL-LIFE STORY:
-- A bank app asks customers to upload a scan of their signed loan contract.
-- The scan is big, and many customers upload it on a train with weak signal.
-- The phone sends the file in small pieces. Pieces arrive late, out of order, or twice. Some never arrive.
-- If the server joins them wrong, the bank keeps a broken contract. The loan is stuck, and the customer must visit a branch.
-- chunk = one small piece of the file. Every chunk has an index: 0 for the first piece, 1 for the next, and so on.
-- resumable upload = after the signal drops, the phone asks "which chunks are you missing?" and sends only those.
-- retry = the phone sends the same chunk again, because it never got the server's "got it" reply.
+THE PROBLEM:
+- A bank app asks customers to upload a signed loan contract scan, over weak mobile signal.
+- Pieces arrive late, out of order or twice. A wrong join leaves a broken contract.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Build expectedSize, sameBytes, addChunk, missingChunks and assemble in src/assembler.ts. startUpload is already written.
-- The question they answer: is this chunk valid, what is still missing, and what is the exact original file?
+EXAMPLE:
+- Input: a 10 byte file with chunkSize 4. Chunk 2 arrives first, then chunk 0, then chunk 1.
+- Expected: assemble returns bytes 1 to 10 in order.
+- Why: each chunk goes to the place its index shows, not the place where it arrived.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: every function is a stub. addChunk refuses every chunk, so no contract upload ever finishes.
-- Expected: addChunk accepts each valid chunk once, in any order, and says clearly why a chunk is refused.
-- Expected: missingChunks lists the gaps, and assemble builds the file byte for byte, or says which chunks are missing.
-
-LEARN FIRST:
-- Uint8Array.set(source, offset) = copy all bytes of source into a bigger Uint8Array, starting at position offset.
-- offset = the position where copying starts. 0 is the first byte. The order of your set calls does not matter, only the offset does.
-    const line = new Uint8Array(6);
-    line.set([7, 8], 4);
-    line.set([1, 2, 3], 0);
-    console.log(line.join(",")); // prints: 1,2,3,0,7,8
-    const copy = new Uint8Array(4);
-    copy.set(new Uint8Array([5, 6]), 1);
-    console.log(copy.join(",")); // prints: 0,5,6,0
-
-BUSINESS LOGIC:
-- The file has totalSize bytes, cut into chunks of chunkSize bytes. Example: 10 bytes with chunkSize 4 gives 3 chunks of 4, 4 and 2 bytes.
-- Only the last chunk may be shorter, and it must be exactly the rest of the file. A shorter middle chunk means the signal dropped mid-send, and keeping it would leave a hole in the contract.
-- A chunk with the wrong size gets "bad_size". An empty chunk is the wrong size too.
-- An index that is not a whole number from 0 to chunkCount - 1 gets "bad_index". A broken or hostile phone must not write outside the file.
-- The same chunk again with the same bytes is fine: { ok: true, duplicate: true }. Retries are normal on a weak network, so they must not be an error.
-- The same index again with different bytes gets "conflict", and the first bytes are kept. Two versions of one page means something is wrong, and we never quietly swap a signed page.
-- To spot a retry, compare the bytes one by one. Two Uint8Arrays with equal bytes are still two different objects, so === says false.
-- missingChunks returns the missing indexes from small to big. The phone resends exactly these, so the list must be complete and in order.
-- assemble puts every chunk at its own place in the file. The index decides the place, never the arrival time.
-- A Map remembers arrival order, not index order. Joining the pieces in Map order would mix up the pages of the contract.
-- assemble with a gap returns "incomplete" and the missing list. A file with a hole must never be stored as "done".
-
-TARGET BOUNDARY:
-- Edit: src/assembler.ts, the functions expectedSize, sameBytes, addChunk, missingChunks and assemble. startUpload is already done.
-- Reference: src/types.ts has UploadState, AddResult, AssembleResult and the bytes test helper. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- Every stored chunk has exactly the size its index needs. So a complete set always fills the file exactly.
-- A stored chunk is never replaced. The first valid copy wins.
-- assemble returns ok only when every index from 0 to chunkCount - 1 is stored.
+RULES:
+- Only the last chunk can be shorter. For 10 bytes with size 4, chunk 2 must have 2 bytes.
+- A chunk with the wrong size returns bad_size. An empty chunk is the wrong size too.
+- An index that is not a whole number from 0 to chunkCount - 1 returns bad_index. Index 3 of 3 chunks is bad.
+- The same chunk again with equal bytes returns { ok: true, duplicate: true }. A retry is not an error.
+- The same index with different bytes returns conflict, and the first bytes stay.
+- Compare bytes by value. Two separate arrays with the same bytes are equal.
+- missingChunks lists the missing indexes from small to big. With only chunk 1 of 3 stored, the list is [0, 2].
+- assemble returns incomplete with the missing list when a chunk is missing. A file with a hole is never ok.
+- An upload of 0 bytes cannot start, so startUpload returns null.
 - No function throws. Every refusal is a result with a code.
 
-HOW TO APPROACH THIS:
-1. Start with expectedSize. Work out the chunk sizes on paper for 10 bytes with chunkSize 4, and for 8 bytes with chunkSize 4.
-2. Let expectedSize also answer "is this index real?". Then addChunk can ask it one question and get both answers.
-3. In addChunk, decide the order of checks: index, size, then "have I seen this index before?". Ask what each order would let through.
-4. For assemble, forget arrival order. Ask only: where in the final file does chunk i start?
+NEW IDEA:
+- Old way: join the pieces in the order they arrived.
+- Its problem: a late piece ends up in the wrong place, and the whole file is mixed up.
+- The idea: give each piece a position. Copy it into that place, whatever the arrival order.
+- How it works: set copies a list of values into a bigger array, starting at the offset you give.
+    const shelf = new Uint8Array(5);
+    shelf.set([4, 5], 3);
+    shelf.set([1, 2, 3], 0);
+    console.log(shelf.join(",")); // prints: 1,2,3,4,5
 
-EDGE CASES & CONSTRAINTS:
-- 10 bytes, chunkSize 4, chunks arrive as 2, 0, 1 -> the file is bytes 1 to 10 in the right order. This is the main trap.
-- 10 bytes, chunkSize 4: chunk 2 with 4 bytes -> "bad_size". Chunk 2 with exactly 2 bytes -> ok.
-- 8 bytes, chunkSize 4: chunk 1 with 4 bytes -> ok. The last chunk is full when the size divides evenly.
-- Index -1, index 3 of 3 chunks, or index 1.5 -> "bad_index".
-- Same chunk twice with equal bytes -> { ok: true, duplicate: true }. Different bytes -> "conflict", first kept.
-- Only chunk 1 of 3 stored -> missingChunks gives [0, 2], and assemble gives incomplete with [0, 2].
-- An empty chunk -> "bad_size".
-
-FINISH CHECKLIST:
-- expectedSize(state, index) returns the byte count for that chunk, or 0 for an index that does not exist (tests 2, 3).
-- sameBytes(a, b) returns true when both have the same length and the same bytes (test 4).
-- addChunk(state, index, data) stores a valid chunk and returns an AddResult (tests 1 to 6).
-- missingChunks(state) returns the missing indexes from small to big (tests 5, 6).
-- assemble(state) returns the whole file, or incomplete with the missing list (tests 1, 4, 5).
+WORDS:
+- chunk = one small piece of the file. Chunk 0 is the first piece.
+- retry = the phone sends the same chunk again, because it got no reply.
+- resumable upload = after a drop, the phone asks which chunks are missing, and sends only those.
+- Uint8Array = a list of byte values from 0 to 255.
+- offset = the position where copying starts. 0 is the first place.
+- hole = a missing piece. A file with a hole is broken.
 
 HINTS:
-- Hint 1: Every chunk except the last has chunkSize bytes. The last one gets what is left after all the full chunks.
-- Hint 2: For duplicates, first look up the index in the Map. Only then compare bytes, and remember that two different arrays are never ===, even with equal bytes.
-- Hint 3: In assemble, check the missing list first and stop if it has gaps. Then make one array of totalSize, and copy each chunk to its own offset, from index 0 upward.
-
+- Hint 1: Every chunk except the last has chunkSize bytes. Work out how many bytes the last chunk must have.
+- Hint 2: For a repeat, first check if the index is already stored. Then compare the bytes one by one, not the objects.
+- Hint 3: In assemble, check the missing list first. Then make one array of the full file size, and place each chunk by its index.
 ---FILE: src/types.ts (readonly)---
 export interface UploadState {
   totalSize: number; // bytes in the whole file

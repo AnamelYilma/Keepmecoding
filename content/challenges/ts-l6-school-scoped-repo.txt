@@ -9,85 +9,58 @@ editableLanguage: typescript
 editableFiles: src/student-repo.ts
 
 ---TASK---
-ACTION:
-FIX BUG
+GOAL:
+- Fix findRow, add and update inside scopedRepo in src/student-repo.ts.
+- A repo for one school must only see and change that school's students.
+- Nothing in a request body can move a student to another school.
 
-REAL-LIFE STORY:
-- A school portal is used by many schools. All their students live in one shared database table.
-- A teacher at Hill School changed the student id in the web address. She saw a River School student.
-- Another request moved a student into a different school. Parents and the data protection office now ask questions.
-- tenant = one customer of a shared system. Here, one school is one tenant.
-- repository = the one piece of code that reads and writes a table. Handlers never touch the table directly.
+THE PROBLEM:
+- Many schools share one portal and one database table.
+- A teacher at Hill School changed the id in the web address and saw a River student.
+- A request body could also move a student into another school.
+
+EXAMPLE:
+- Input: a Hill repo calls get("s3"). Student s3 belongs to River.
+- Now: the call returns the River student Yonas, with ok true.
+- Expected: { ok: false, code: "not_found" }.
+- Why: for Hill, s3 must look like an id that does not exist.
+
+RULES:
+- get, update and remove treat another school's student as not_found. The row must not change.
+- remove of another school's student returns not_found, and the row stays in the table.
+- A new student always gets the repo's school, even when the body names another school.
+- update changes only name and className. An id or schoolId in the patch is ignored.
+- A blank school such as "" or "   " returns no_school. Old rows with no school are never listed.
+- A blank name returns bad_input.
+- list returns copies. Changing a returned object does not change the stored row.
+- A school with no students gets an empty list.
+
+NEW IDEA:
+- Old way: copy the whole request body into the new row with spread.
+- Its problem: the body can carry keys that the type does not list, like price. They go into the row too.
+- The idea: name only the fields you expect, and let the server set the rest.
+- How it works: an object literal keeps only the keys you write, so extra keys from the body are left out.
+    interface Cake {
+      flavor: string;
+    }
+
+    const body: unknown = JSON.parse('{"flavor":"lemon","price":0}');
+    const cake = body as Cake;
+    console.log(Object.keys({ ...cake }).join(",")); // prints: flavor,price
+    const picked = { flavor: cake.flavor };
+    console.log(Object.keys(picked).join(",")); // prints: flavor
+
+WORDS:
+- tenant = one customer of a shared system. Here, one school.
+- repository = the one piece of code that reads and writes a table.
 - scoped repository = a repository for one school only. The school is fixed when it is made.
-
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Fix scopedRepo in src/student-repo.ts. Each request calls it once with the school from the login. Then it uses only that repo.
-- Every method answers one question first: does this row belong to my school? If not, the row does not exist for it.
-
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: get, update and remove work on any student id, from any school.
-- Current: a schoolId inside the request body can put a new student into another school.
-- Current: a patch can change a student's id or school.
-- Expected: a repo for one school can only see and change that school's students. Nothing in a request body can change which school a row belongs to.
-
-LEARN FIRST:
-- Types are not checked at runtime. A value typed as { name: string } can still hold any extra keys that came from JSON.
-- So a spread "...x" copies every key x really has, not only the keys in its type. When two parts have the same key, the later one wins.
-    interface Pet { name: string }
-    const body: unknown = JSON.parse('{"name":"Rex","owner":"mallory"}');
-    const pet = body as Pet;
-    console.log(Object.keys(pet)); // prints: [ 'name', 'owner' ]
-    const saved = { owner: "alice", ...pet };
-    console.log(saved.owner); // prints: mallory
-    const safe = { owner: "alice", name: pet.name };
-    console.log(safe.owner); // prints: alice
-
-BUSINESS LOGIC:
-- A repo made for one school only finds rows with that schoolId. One shared table is only safe if every read and every write checks the school.
-- A student id from another school gives "not_found", the same answer as an id that does not exist. The answer "forbidden" would tell an attacker that the id is real.
-- The schoolId of a new student always comes from the repo, never from the request body. The browser can send any JSON it likes.
-- A patch may change only name and className. An id or schoolId inside a patch is ignored, so a student can never be moved to another school.
-- list, get, add and update send back copies. If a handler changes a returned object, the stored row must stay the same.
-- Already done, keep it: a blank school like "" or "   " gives "no_school". Old imported rows have schoolId "", and a blank repo would show them.
-- Already done, keep it: a name that is empty after trimming gives "bad_input".
-
-TARGET BOUNDARY:
-- Edit: src/student-repo.ts, inside scopedRepo: the helper findRow and the methods add and update.
-- Reference: src/types.ts has the Student, Result and StudentRepo types, the Db shape, and seedDb and rowIds for the tests. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- A row's schoolId never changes after it is created.
-- A repo never returns, changes or deletes a row of another school.
-- A failed check changes nothing. A "not_found" on remove means the row is still there.
-- Every repo has a real, non-blank school. There is no "all schools" repo.
-
-HOW TO APPROACH THIS:
-1. Find the one place that looks rows up by id. get, update and remove all use it. Ask: what does it check, and what does it forget?
-2. Look at add and update. For each spread, ask: which keys can this object really hold at runtime?
-3. Then ask: which fields must the server decide, and which may the user decide?
-4. Run the tests in order. Each failing test points at one of these spots.
-
-EDGE CASES & CONSTRAINTS:
-- Hill repo, list -> only s1 and s2, the Hill students.
-- Hill repo, get("s3") where s3 is a River student -> { ok: false, code: "not_found" }.
-- Hill repo, remove("s3") -> "not_found", and River still has s3.
-- Hill repo, add({ name: "Lina", className: "5A", schoolId: "river" }) -> Lina is stored in hill. River's list does not change.
-- Hill repo, update("s1", { className: "7B", schoolId: "river", id: "s9" }) -> s1 is still in hill with id s1, className 7B.
-- scopedRepo(db, "") or scopedRepo(db, "   ") -> { ok: false, code: "no_school" }.
-- A school with no students -> list() is [].
-
-FINISH CHECKLIST:
-- scopedRepo(db, schoolId) still returns "no_school" for a blank school (test 6 checks it stays that way).
-- findRow(id) finds a row only when it belongs to this school (tests 2 and 3).
-- add(input) stores the new student in this school, whatever the body says (test 4).
-- update(id, patch) changes only name and className (test 5).
-- list() returns copies of this school's rows only (tests 1 and 7).
+- spread = the three dots that copy every key of an object.
+- patch = the fields a request wants to change. Here, only name and className.
 
 HINTS:
-- Hint 1: Test 2 is the clearest clue. Follow get("s3") into findRow and see which school s3 really has.
-- Hint 2: The JSON body can hold keys its type does not list. A spread copies those too. Make sure the user never gets the last word on id or schoolId.
-- Hint 3: Work in this order. First findRow, which fixes get, update and remove together. Then add, then update: for each field, decide if it comes from the body or from the repo.
-
+- Hint 1: Test 2 is the clearest clue. Follow get("s3") into findRow. Which school must a row have to be found?
+- Hint 2: A JSON body can hold keys its type does not list, and a spread copies them too. Ask which fields the server must set itself.
+- Hint 3: Work in this order. Fix findRow first, because get, update and remove all use it. Then fix add, then update. For each field, decide where its value comes from.
 ---FILE: src/types.ts (readonly)---
 export interface Student {
   id: string;

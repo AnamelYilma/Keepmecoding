@@ -9,65 +9,52 @@ editableLanguage: typescript
 editableFiles: src/quote.ts
 
 ---TASK---
-ACTION:
-REFACTOR
-
-REAL-LIFE STORY:
-- A remittance app lets a sender in the US see how many Ethiopian Birr (ETB) their family will receive for a USD amount.
-- Today createQuote calls the live exchange rate API and the system clock directly. Running tests offline fails, and checking quote expiry against a fixed clock is impossible.
-- refactor = change how the code is wired without changing what it does. Same rounding, same errors, easier to test.
-- dependency injection = pass outside tools (like an API fetcher or clock) as parameters instead of calling globals inside the function.
-- clock = a function that returns the current time in milliseconds, so tests can freeze time.
-- fake = a tiny test function that returns a fixed rate and records what currencies were asked for.
-
 GOAL:
-- Refactor createQuote in src/quote.ts to accept an optional QuoteDeps parameter with fetchRate and now functions, and use them instead of realRateApi and realNow.
+- Refactor createQuote in src/quote.ts. It takes an optional deps argument with fetchRate and now, and uses them.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: createQuote takes only amountUsd and calls realRateApi.fetchRate and realNow directly, which throws "network disabled in tests".
-- Expected: createQuote takes (amountUsd, deps?) with a default of the real client and real clock. Existing 1-argument callers keep working, and tests can pass a fake fetchRate and fixed now.
+THE PROBLEM:
+- A remittance app shows how many Birr a family gets for a USD amount.
+- createQuote calls the live rate API and the system clock directly, so tests fail offline.
+- Right now a test that passes fake deps still gets rate_unavailable, because the fake is ignored.
 
-LEARN FIRST:
-- Function type = a TypeScript type that describes a function's inputs and return value, like (from: string, to: string) => Promise<number>.
-- Default parameter = a fallback value used when the caller omits an argument. Putting the real dependencies in the default keeps old callers working.
-    type ClockDeps = { now: () => number };
-    const defaultDeps: ClockDeps = { now: () => 1000 };
-    function expiresAt(ttlMs: number, deps: ClockDeps = defaultDeps): number {
-      return deps.now() + ttlMs;
+EXAMPLE:
+- Input: createQuote(100.1) with a fake fetchRate that returns 126.456, and a fake now of 1000000.
+- Now: { ok: false, code: "rate_unavailable" }, and the fake is never called.
+- Expected: ok is true, receivedEtb is 12658.25, and expiresAt is 1300000.
+- Why: the fake rate is used, and expiresAt is now plus 5 minutes.
+
+RULES:
+- The deps argument is optional. Without it, the real rate API and real clock are used, so old one-argument calls still work.
+- When deps are given, the real rate API and real clock are never called.
+- QuoteDeps is exported, with fetchRate and now.
+- An amount that is not a finite positive number returns bad_amount, and fetchRate is not called.
+- A rate call that throws or rejects returns rate_unavailable.
+- A rate that is not a finite positive number returns bad_rate.
+- receivedEtb is the amount times the rate, rounded to 2 decimal places.
+- expiresAt is now plus 5 minutes.
+
+NEW IDEA:
+- Old way: read each option from the object, with an if check for each one.
+- Its problem: many lines just to fill in missing options, and a typo in a name goes unnoticed.
+- The idea: destructuring with defaults takes the options and fills in the missing ones in one place.
+- How it works: a default is used only when the key is missing or undefined.
+    function greet({ name = "guest", loud = false }: { name?: string; loud?: boolean } = {}): string {
+      const text = `hi ${name}`;
+      return loud ? text.toUpperCase() : text;
     }
-    console.log(expiresAt(500), expiresAt(500, { now: () => 2000 })); // prints: 1500 2500
+    console.log(greet({ name: "Ada" }), greet({ loud: true })); // prints: hi Ada HI GUEST
 
-BUSINESS LOGIC:
-- If amountUsd is not a finite positive number (0, negative, or NaN), return { ok: false, code: "bad_amount" } without calling fetchRate.
-- Fetch the rate for ("USD", "ETB"). If fetchRate throws or rejects, return { ok: false, code: "rate_unavailable" }.
-- If the returned rate is not a finite positive number, return { ok: false, code: "bad_rate" }.
-- Multiply amountUsd by rate and round to 2 decimal places (Math.round(amountUsd * rate * 100) / 100) so the quote shows Birr to two decimal places.
-- Set expiresAt to now() + 300_000 (5 minutes in milliseconds) so stale rates are not held forever.
-
-WHERE TO WORK:
-- Edit: src/quote.ts, type QuoteDeps and function createQuote.
-- Reference: src/types.ts has Quote and QuoteResult. src/clients.ts has realRateApi and realNow. Do not change either file.
-
-HOW TO APPROACH THIS:
-1. Define a QuoteDeps type (or interface) with fetchRate and now function types.
-2. Build a default deps object that points to realRateApi.fetchRate and realNow.
-3. Add deps as an optional second parameter to createQuote with that default.
-4. Replace the direct calls to realRateApi.fetchRate and realNow inside createQuote with deps.fetchRate and deps.now.
-
-EDGE CASES TO WATCH:
-- amountUsd is 0 or -10 -> { ok: false, code: "bad_amount" }, fetchRate is called 0 times.
-- fetchRate returns 126.456 for 100.1 USD -> receivedEtb is 12658.25, expiresAt is now() + 300000.
-- fetchRate rejects -> { ok: false, code: "rate_unavailable" }, fetchRate was called 1 time.
-- fetchRate returns 0 or -1 -> { ok: false, code: "bad_rate" }, fetchRate was called 1 time.
-
-FINISH CHECKLIST:
-- QuoteDeps is exported with fetchRate and now function types.
-- createQuote(amountUsd, deps?) uses deps.fetchRate and deps.now, defaults to the real ones, and passes all 4 tests.
+WORDS:
+- refactor = change how the code is wired, without changing its results.
+- dependency injection = pass outside tools in as parameters, instead of calling them inside.
+- clock = a function that returns the current time in milliseconds.
+- fake = a test function that returns a fixed value and records its calls.
+- default parameter = a value used when the caller leaves an argument out.
 
 HINTS:
-- Hint 1: Look at how realRateApi.fetchRate and realNow are imported at the top of src/quote.ts. Those belong in a defaultDeps object, not inside createQuote.
-- Hint 2: Give createQuote an optional second parameter for the dependencies, defaulting to your default object. Keep all existing validation and rounding lines unchanged.
-- Hint 3: Define QuoteDeps first, then defaultDeps, then add the parameter to createQuote, and finally replace realRateApi.fetchRate and realNow inside the body.
+- Hint 1: Look at the imports at the top of src/quote.ts. The real rate API and clock belong in a default object that the function can receive.
+- Hint 2: Give createQuote an optional second argument whose default is the real pair. Keep the validation and rounding lines as they are.
+- Hint 3: Write the type first, then the default object, then add the argument. Last, replace the calls inside the function body.
 
 ---FILE: src/types.ts (readonly)---
 export interface Quote {

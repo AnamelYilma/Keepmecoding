@@ -9,79 +9,51 @@ editableLanguage: typescript
 editableFiles: src/event-pipeline.ts
 
 ---TASK---
-ACTION:
-BUILD
+GOAL:
+- Write acquireLease, markCompleted and releaseLease in IdempotencyRegistry, and processWebhookEvent in src/event-pipeline.ts. Together they run each webhook event once, even when it arrives twice.
 
-REAL-LIFE STORY:
-- An online clothing shop receives delivery webhooks from a shipping carrier. When a parcel arrives, the shop emails the receipt and adds loyalty points.
-- The carrier often sends the same webhook twice, or two worker servers pick up retries at the same time. Without a shared guard, the shopper gets two emails and double points.
-- If a worker crashes mid-job, its lock must expire so another worker can finish the delivery later.
-- webhook = an automatic HTTP message one server sends to another when an event happens.
-- idempotency = running the same event more than once produces the same outcome as running it once.
-- lease = a timed lock (`expiresAtMs`) that one worker holds while processing an event.
-- replay = sending back the saved response from the first run instead of running the handler again.
+THE PROBLEM:
+- A clothing shop gets delivery webhooks from a shipping carrier. Each one sends a receipt email and adds loyalty points.
+- The carrier can send the same webhook twice. Then the shopper gets two emails and double points.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Build `IdempotencyRegistry` and `processWebhookEvent` in `src/event-pipeline.ts`.
-- The question `processWebhookEvent` answers: should this worker run the handler now, return a saved response, or back off because another worker holds an active lease?
+EXAMPLE:
+- Input: the first delivery of evt_1 arrives at time 1000. Its handler returns { emailed: true, points: 50 }.
+- Now: status "LOCKED", and the handler never runs.
+- Expected: status "PROCESSED", with eventId "evt_1" and the response.
+- Why: no worker holds this event yet, so the first worker must run the handler once.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: `IdempotencyRegistry` methods are stubs and `processWebhookEvent` always returns `LOCKED` without running the handler.
-- Expected: the first delivery acquires a lease, runs the handler once, marks the event `COMPLETED`, and returns `PROCESSED` with the response.
-- Expected: a repeat delivery after completion returns `DUPLICATE` with the saved response without running the handler again.
-- Expected: a concurrent delivery while an active lease is held returns `LOCKED`. Once `nowMs >= expiresAtMs`, a new worker can take over the expired lease.
+RULES:
+- A lease is a timed lock. It ends at expiresAtMs, which is nowMs plus the lease length.
+- processWebhookEvent uses a lease of DEFAULT_LEASE_MS, which is 5000 ms.
+- A completed event returns DUPLICATE with the saved response. The handler does not run again.
+- While a lease is active, a second worker gets LOCKED. Active means nowMs is before expiresAtMs.
+- At exactly expiresAtMs the old lease has expired. A new worker can take it over.
+- acquireLease returns false for a blank eventId, a lease length of 0 or less, or a value that is not a finite number. It also returns false for a completed event.
+- markCompleted saves the status COMPLETED and the result. Falsy results like 0, false and null must replay unchanged.
+- If the handler throws or rejects, release the lease and throw the same error again. The next retry can then run at once.
+- releaseLease removes a lease only when the event is not completed. A late release never erases a saved result.
+- Use the nowMs you are given. Never read the clock inside the code.
 
-LEARN FIRST:
-- Lease expiry with injected time = store `expiresAtMs` (`nowMs + leaseDurationMs`) instead of a permanent boolean flag, so a crashed worker does not block an event forever.
-    function canTakeLease(expiresAtMs: number | null, nowMs: number): boolean {
-      if (expiresAtMs === null) return true;
-      return nowMs >= expiresAtMs;
-    }
-    console.log(canTakeLease(5000, 4999), canTakeLease(5000, 5000)); // prints: false true
+NEW IDEA:
+- Old way: a boolean flag like isMember = true, which stays on forever.
+- Its problem: you cannot later say when the membership ends, without a new field.
+- The idea: store an end time. Infinity means the end never comes.
+- How it works: every number is less than Infinity, so the same check works for both kinds.
+    const memberUntil = [10, Infinity];
+    const today = 12;
+    console.log(memberUntil.map((end) => today < end).join(" ")); // prints: false true
 
-BUSINESS LOGIC:
-- If an event is already `COMPLETED`, return `{ status: "DUPLICATE", eventId: event.id, response: existing.result }` right away. Replaying the saved response prevents double emails and double points.
-- `acquireLease(eventId, leaseDurationMs, nowMs)` returns `false` if `eventId` is blank or `leaseDurationMs <= 0` or not finite. Broken inputs must never create stuck locks.
-- `acquireLease` returns `false` if the event is already `COMPLETED`, or if it is `PROCESSING` and `nowMs < expiresAtMs`. An active worker must finish without a rival running beside it.
-- When no record exists, or the record is `PROCESSING` with `nowMs >= expiresAtMs`, `acquireLease` stores `{ status: "PROCESSING", expiresAtMs: nowMs + leaseDurationMs }` and returns `true`. At the exact expiry millisecond, the old worker is treated as timed out.
-- `processWebhookEvent` uses a 5000 ms lease (`DEFAULT_LEASE_MS = 5000`) when calling `acquireLease`.
-- `markCompleted(eventId, result)` saves `{ status: "COMPLETED", expiresAtMs: Infinity, result }`. Any result value (including `0`, `false`, or `null`) must be preserved on replay.
-- If `handler(event)` throws or rejects, `processWebhookEvent` must call `releaseLease(event.id)` and rethrow the error. Releasing on failure lets the next retry run immediately instead of waiting 5000 ms.
-- `releaseLease(eventId)` removes the record only if its status is not `COMPLETED`. A late release must never erase a finished result.
-
-TARGET BOUNDARY:
-- Edit: `src/event-pipeline.ts`, class `IdempotencyRegistry` and function `processWebhookEvent`.
-- Reference: `src/types.ts` has `EventStatus`, `WebhookEvent`, `DispatchResult`, `LeaseRecord`, and `DEFAULT_LEASE_MS`. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- A `COMPLETED` event never runs its handler a second time, even if `acquireLease` or `releaseLease` is called later.
-- At most one worker holds an active lease (`nowMs < expiresAtMs`) for a given `eventId`.
-- A failed handler never leaves a permanent lock behind.
-- `nowMs` is always passed in; never call `Date.now()`.
-
-HOW TO APPROACH THIS:
-1. Build `IdempotencyRegistry` first: validate `eventId` and `leaseDurationMs`, then handle the three states (missing, `COMPLETED`, `PROCESSING` active vs expired).
-2. Protect `COMPLETED` records in both `acquireLease` and `releaseLease`.
-3. In `processWebhookEvent`, check for an existing `COMPLETED` record before trying to acquire a lease.
-4. Wrap `await handler(event)` in `try/catch` so errors release the lease before rethrowing.
-
-EDGE CASES & CONSTRAINTS:
-- First delivery of `evt_1` -> `{ status: "PROCESSED", eventId: "evt_1", response }`.
-- Repeat delivery of `evt_1` -> `{ status: "DUPLICATE", eventId: "evt_1", response }` and handler is not called again.
-- Delivery while lease is active (`nowMs < expiresAtMs`) -> `{ status: "LOCKED", eventId }`.
-- Delivery at exact expiry (`nowMs === expiresAtMs`) -> lease is expired, new worker acquires and returns `PROCESSED`.
-- Handler throws on first attempt -> lease is released, second attempt acquires and returns `PROCESSED`.
-- `releaseLease` called on a `COMPLETED` event -> record stays `COMPLETED`.
-- `acquireLease("", 5000, 1000)` or `acquireLease("e1", 0, 1000)` -> returns `false`.
-
-FINISH CHECKLIST:
-- `IdempotencyRegistry.acquireLease`, `markCompleted`, `releaseLease`, and `getRecord` manage lease state and expiry (tests 1 to 8).
-- `processWebhookEvent` returns `PROCESSED`, `DUPLICATE`, or `LOCKED` and releases the lease on handler failure (tests 1 to 6).
+WORDS:
+- webhook = an automatic message one server sends to another when an event happens.
+- idempotency = running the same event twice gives the same result as running it once.
+- lease = a timed lock that one worker holds while it works on an event.
+- replay = return the saved response, without running the handler again.
+- handler = the function that does the real work for one event.
 
 HINTS:
-- Hint 1: Trace test 4 at the exact expiry millisecond. Ask whether a worker arriving at that moment is still blocked or can take over.
-- Hint 2: In `releaseLease`, check the stored record's status before deleting it so a finished event keeps its saved response.
-- Hint 3: In `processWebhookEvent`, check `getRecord` for `COMPLETED`, then call `acquireLease`, then run `handler` inside `try/catch` to either `markCompleted` or `releaseLease`.
+- Hint 1: Trace the test where nowMs is exactly the expiry time. Ask whether a new worker is still blocked at that moment.
+- Hint 2: Each record has a status. Before you delete a record, check its status. A completed event must keep its saved response.
+- Hint 3: In processWebhookEvent, check for a completed record first. Then take the lease. Then run the handler inside try and catch, so an error releases the lease.
 
 ---FILE: src/types.ts (readonly)---
 export type EventStatus = 'PENDING' | 'PROCESSING' | 'COMPLETED' | 'FAILED';

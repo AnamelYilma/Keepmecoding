@@ -9,69 +9,49 @@ editableLanguage: typescript
 editableFiles: src/solution.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A dental clinic app sends SMS appointment reminders to patients. The SMS provider allows short bursts of messages, then blocks the clinic if too many go out at once.
-- Without a rate limiter, a morning batch of 500 reminders hits the provider in one second and fails for every patient.
-- token bucket = a counter of available send permits that refills at a steady rate up to a maximum cap.
-- burst = many requests arriving at the same moment.
-- refill rate = how many new tokens are added each second.
-
 GOAL:
-- Write TokenBucket.consume. It answers one question: does the clinic have enough tokens right now to send this batch of messages?
+- Write consume in the TokenBucket class in src/solution.ts. It answers: does the clinic have enough tokens right now?
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: consume always returns allowed: true and never refills or deducts tokens, so bursts are never blocked.
-- Expected: consume adds tokens for the elapsed seconds up to maxCapacity, deducts tokensRequested when enough tokens exist, and returns whether the request is allowed plus the floored remaining tokens.
+THE PROBLEM:
+- A dental clinic sends SMS reminders. The SMS provider allows short bursts, then blocks the clinic if too many messages go out at once.
+- Right now consume allows every request and never takes tokens away, so bursts are never blocked.
 
-LEARN FIRST:
-- Clamping with Math.min = keeping a growing number at or below a ceiling so a counter never overflows.
-    const cap = 10;
-    const current = 7;
-    const added = 6;
-    const next = Math.min(cap, current + added);
-    console.log(next); // prints: 10
-- Fractional state vs floored display = keep exact decimals internally when refilling, and only round down with Math.floor when reporting whole tokens.
-    let stamps = 1.5;
-    stamps += 0.5;
-    console.log(Math.floor(1.5), Math.floor(stamps)); // prints: 1 2
+EXAMPLE:
+- Input: b = new TokenBucket(10, 2, 0). Then b.consume(5, 0).
+- Now: {"allowed": true, "remainingTokens": 10}
+- Expected: {"allowed": true, "remainingTokens": 5}
+- Why: the bucket starts full with 10 tokens. Taking 5 leaves 5.
 
-BUSINESS LOGIC:
-- Start with the bucket full at maxCapacity so a quiet clinic can send an immediate morning burst.
-- On each consume call, check how many seconds passed since lastRefillSec and add tokens at refillRatePerSec per second.
-- Never let tokens exceed maxCapacity. Idle time overnight must not build up an unlimited burst.
-- Keep fractional tokens internally, and round down to whole tokens in remainingTokens. Slow refill rates like 0.5 tokens per second would otherwise lose progress between calls.
-- If nowSec is less than or equal to lastRefillSec, do not refill and do not move lastRefillSec backward. Clock skew (two servers disagreeing on the time) must not subtract tokens.
-- If tokensRequested is 0 or negative, reject it and return allowed: false without changing tokens.
-- Only deduct tokens when tokens >= tokensRequested. Rejected requests must not drain the bucket.
+RULES:
+- Tokens come back at refillRatePerSec for each second that passed since the last refill.
+- Tokens never go above maxCapacity, even after a long idle time.
+- A request is allowed only when the tokens are at least tokensRequested. An allowed request takes its tokens out.
+- A refused request takes no tokens. Its remainingTokens stays the same.
+- A request of 0 or less is refused.
+- If nowSec is not later than the last refill time, no tokens are added. The time must not go back.
+- Keep part of a token between calls. Half a token earned in one call still counts in the next call.
+- remainingTokens shows whole tokens only, rounded down.
 
-WHERE TO WORK:
-- Edit: src/solution.ts, method consume on class TokenBucket (and any private helper you add).
-- Reference: src/types.ts defines RateLimitResult. Do not change it.
+NEW IDEA:
+- Old way: a for loop that adds numbers to a total variable, one by one.
+- Its problem: the total variable and the loop are separate steps you must keep in sync.
+- The idea: reduce folds a whole list into one value in one call.
+- How it works: the function gets the running total and the next item. It returns the new total.
+    const sizes = [3, 5, 2];
+    const total = sizes.reduce((sum, n) => sum + n, 0);
+    console.log(total); // prints: 10
 
-HOW TO APPROACH THIS:
-1. First handle time: only refill when nowSec moves forward past lastRefillSec.
-2. Add the earned tokens and clamp the total to maxCapacity, then update lastRefillSec.
-3. Guard against non-positive tokensRequested before checking capacity.
-4. Check if enough tokens are available; deduct only when allowed, and floor remainingTokens in the result.
-
-EDGE CASES TO WATCH:
-- Burst within capacity -> allowed: true, remainingTokens decreases.
-- Request larger than remaining tokens -> allowed: false, remainingTokens unchanged.
-- Elapsed time refills tokens -> 0 left, 2 seconds at 2/sec -> 4 tokens available.
-- Long idle time -> tokens cap at maxCapacity, never higher.
-- Time moving backward (nowSec < lastRefillSec) -> no refill, no negative tokens.
-
-FINISH CHECKLIST:
-- TokenBucket.consume(tokensRequested, nowSec) refills, caps, and deducts tokens accurately (tests 1 to 5).
-- Clock skew and non-positive requests are handled safely (test 5).
+WORDS:
+- token bucket = a counter of send permits. It refills at a steady rate, up to a cap.
+- refill = add tokens back for the time that has passed.
+- burst = many requests that arrive at the same moment.
+- clock skew = two servers disagree on the time. An older time must not change the bucket.
+- floor = round down to a whole number, such as 2.7 becomes 2.
 
 HINTS:
-- Hint 1: Keep a private refill helper so consume stays short and easy to read.
-- Hint 2: Check whether time actually moved forward before adding tokens or updating lastRefillSec, so an out-of-order timestamp cannot rewind the clock.
-- Hint 3: The order in consume is: refill for nowSec, reject non-positive requests, then compare tokens against the request and return the floored count.
+- Hint 1: Start with consume in src/solution.ts. Look at what it returns today. It never reads the tokens or the last refill time.
+- Hint 2: A refill counts only the time that moved forward. Think about what must not happen when the time goes back, or when a request is refused.
+- Hint 3: Work in this order: refill, refuse a request of 0 or less, compare tokens with the request, then take tokens out and return the rounded-down count.
 
 ---FILE: src/types.ts (readonly)---
 export interface RateLimitResult {

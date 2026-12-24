@@ -9,81 +9,51 @@ editableLanguage: typescript
 editableFiles: src/wallet.ts
 
 ---TASK---
-ACTION:
-FIX BUG
+GOAL:
+- Fix withdraw in src/wallet.ts.
+- Two withdrawals at the same time must never lose money or overdraw a wallet.
 
-REAL-LIFE STORY:
-- A mobile wallet app lets users withdraw cash after a quick fraud check.
-- When a user taps "Withdraw" twice in a row, both requests start at the same time. Both read the old balance before waiting on the fraud check, so one withdrawal overwrites the other or takes more money than the user has.
-- race condition = two tasks touch the same data at the same time, and the result depends on which one finishes last.
-- lost update = task A saves a new balance, then task B overwrites it using the old balance it read earlier.
-- await = a pause inside an async function where JavaScript switches to run other waiting code.
-- interleaving = the order in which steps from two async calls mix together while one is paused at `await`.
+THE PROBLEM:
+- A phone wallet runs a fraud check before paying out.
+- Two quick withdrawals both use the old balance.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Fix `src/wallet.ts` so `createWalletStore` prevents lost updates and overdrafts across `await`.
-- The question `withdraw` answers: after the fraud check says yes, is there still enough money in the wallet right now?
+EXAMPLE:
+- Input: balance 1000. Withdraw 300 and 400 at the same time.
+- Now: both succeed, and the balance is 600.
+- Expected: both succeed, and the balance is 300.
+- Why: both amounts must come off.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: `withdraw` reads the balance before `await checkFraud(...)` and writes `balance - amountCents` after `await`, so concurrent withdrawals overwrite each other or drive the balance negative.
-- Expected: concurrent withdrawals re-read the live balance after `await`, so no update is lost and the balance never goes below 0.
+RULES:
+- If the money is no longer there after the fraud check, return code "insufficient_funds".
+- With two withdrawals of 600, only the one whose check ends first succeeds. The balance stays 400.
+- balanceCents and the history's balanceAfter show the real balance after that withdrawal.
+- A failed or blocked withdrawal changes no balance and adds no history.
+- Keep the current rules for bad amounts, unknown accounts and history copies.
+- Taking the exact balance leaves 0.
 
-LEARN FIRST:
-- `await` pause = JavaScript runs one function at a time, never two in parallel. Yet every `await` pauses that function and lets other code run on the same shared data.
-    let tickets = 1;
-    const pause = () => Promise.resolve();
-
-    async function buyBad(name: string) {
-      const seen = tickets; // read before await
-      await pause();        // other code runs here
-      tickets = seen - 1;   // writes using old value
-      return name + " saw " + seen;
+NEW IDEA:
+- Old way: read a value, await something, then write using the old reading.
+- Its problem: other code runs during the await and changes the value.
+- The idea: after an await, treat earlier readings as old.
+- How it works: read again when you are ready to use the value.
+    let seats = 5;
+    async function peek() {
+      const before = seats;
+      await Promise.resolve();
+      console.log(before, seats); // prints: 5 2
     }
+    peek();
+    seats = 2;
 
-    Promise.all([buyBad("A"), buyBad("B")]).then((res) => {
-      console.log(res.join(", "), "left:", tickets);
-    });
-    // prints: A saw 1, B saw 1 left: 0
-
-BUSINESS LOGIC:
-- Amounts must be whole positive numbers of cents (`Number.isInteger` and `> 0`). A negative withdrawal would secretly add free money.
-- Check that the account exists and has enough money before calling `checkFraud`, so invalid requests fail fast without calling the fraud service.
-- After `await checkFraud(...)` resolves, re-read the live balance and re-check that it is still at least `amountCents` before subtracting. Another withdrawal may have finished while `checkFraud` was waiting.
-- Keep the re-read, re-check, and map update together with no `await` between them, so no other code can interrupt.
-- If `checkFraud` returns `false`, return `{ ok: false, code: "blocked" }` without changing the balance or history.
-- Return a fresh copy of the event list from `getHistory`, so callers cannot alter past ledger records.
-
-TARGET BOUNDARY:
-- Edit: `src/wallet.ts`, method `withdraw` inside `createWalletStore`. `deposit`, `getBalance`, `getHistory`, and `isPositiveInt` are already complete.
-- Reference: `src/types.ts` defines `FraudCheck`, `WithdrawResult`, `DepositResult`, `WalletEvent`, and `WalletStore`. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- A wallet balance never goes below 0, even when two withdrawals run together via `Promise.all`.
-- Every successful withdrawal reduces the live balance by `amountCents`, with zero lost updates.
-- Invalid amounts or unknown accounts return `{ ok: false, code }` and never throw.
-- Mutating the array returned by `getHistory` never changes the store's history.
-
-HOW TO APPROACH THIS:
-1. Trace `withdraw` when two calls start with `Promise.all` on a 1000-cent wallet. Mark the exact line where the function pauses.
-2. Ask what the `balance` variable holds when the function wakes up after `await checkFraud`.
-3. Re-read and re-check the live balance after `await`, right before computing `next` and updating the map and history.
-
-EDGE CASES & CONSTRAINTS:
-- Balance 1000, `Promise.all` of 300 and 400 -> both succeed, final balance is 300. This is the main trap.
-- Balance 1000, `Promise.all` of 600 and 600 where the first check resolves after the second -> one succeeds (400 left), the other gets `insufficient_funds`.
-- Exact balance withdrawal (1000 from 1000) -> `{ ok: true, balanceCents: 0 }`.
-- `amountCents` of 0, -50, or 12.5 -> `{ ok: false, code: "bad_amount" }`.
-- Unknown `accountId` -> `{ ok: false, code: "not_found" }`, `getBalance` returns `null`.
-- Fraud check returns `false` -> `{ ok: false, code: "blocked" }`, balance unchanged.
-
-FINISH CHECKLIST:
-- `withdraw(accountId, amountCents)` checks input and balance before `checkFraud`, then re-reads and re-checks balance after `await` (tests 1 to 6).
-- `deposit`, `getBalance`, and `getHistory` continue to work with valid state and history copies (tests 1, 4 to 6).
+WORDS:
+- race = two actions overlap, and the result depends on who is faster.
+- overdraw = take out more money than there is.
+- fraud check = a test that the payment is not suspicious.
 
 HINTS:
-- Hint 1: Look at `withdraw` after `await checkFraud(accountId, amountCents)`. Which variable is used to compute `next`?
-- Hint 2: JavaScript can run another `withdraw` while yours is paused at `await`. Any balance read before `await` may be stale when you resume.
-- Hint 3: Keep the fast checks before `await`. After `await`, read the live balance again and check it before saving.
+- Hint 1: Find the await in withdraw. Which values were read before it?
+- Hint 2: While one call waits, another call can finish.
+- Hint 3: Check the input and account, wait for the fraud check, then decide using what is true now.
 
 ---FILE: src/types.ts (readonly)---
 export type FraudCheck = (accountId: string, amountCents: number) => Promise<boolean>;

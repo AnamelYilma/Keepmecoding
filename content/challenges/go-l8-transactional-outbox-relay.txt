@@ -9,106 +9,61 @@ editableLanguage: go
 editableFiles: relay.go
 
 ---TASK---
-ACTION:
-FIX BUG
+GOAL:
+- Fix PlaceOrder and RunOnce in relay.go.
+- Save each order with its event, and send events oldest first without losing any.
 
-REAL-LIFE STORY:
-- An online shop saves each new order in its database. It must also send an "order placed" event so the warehouse packs the box and email sends a receipt.
-- A database and a message broker are two separate systems. If the app crashes between saving the order and sending the event, the warehouse never hears about the order.
-- transaction = a group of database writes that either all succeed together or all undo together.
-- outbox = a table in the same database that holds messages waiting to be sent.
-- event = a short message saying something happened, like an order was placed.
-- message broker = a separate service that delivers messages from one app to another.
-- transactional outbox = saving the order and an outbox row in the same database transaction, so both save or neither saves.
-- relay = a background worker that reads unsent outbox rows, publishes them to the message broker, and marks them sent.
-- at-least-once = if the relay crashes after publishing but before marking the row sent, it sends the same event again on the next run.
-- dedupe = spot and ignore a repeat copy of the same event so the consumer acts on it once.
-- idempotent = safe to run more than once without causing extra side effects.
-- dead-letter = a parked state for rows that failed too many times, so one broken event does not block later rows forever.
+THE PROBLEM:
+- A shop tells other systems when an order is placed.
+- A crash leaves orders without events, and events go out in the wrong order.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Fix relay.go: PlaceOrder and Relay.RunOnce.
-- The question this code answers: how do we guarantee every saved order is published at least once in order, without duplicate side effects?
+EXAMPLE:
+- Input: db.failNextOutboxWrite is true. Call PlaceOrder for order o1.
+- Now: it returns ErrStorageFailed, but o1 stays saved.
+- Expected: it returns ErrStorageFailed. No order and no event are saved.
+- Why: both belong to one change.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: PlaceOrder saves the order even if inserting the outbox row fails, leaving a silent order with no event.
-- Current: RunOnce processes rows in random map order, marks rows sent before publishing, and keeps going after a failed publish instead of stopping.
-- Expected: PlaceOrder saves both or neither inside one transaction. RunOnce sorts unsent rows oldest first, marks sent only after publish succeeds, and stops on failure.
+RULES:
+- RunOnce sends at most batchSize rows, lowest Seq first, and returns how many it sent and marked.
+- Mark a row sent only after its publish works.
+- If publish fails, record the failure with maxAttempts, stop the batch and return that error.
+- If marking fails, stop and return the error. The next run sends the same EventID again.
+- A row that reaches maxAttempts is parked, so later rows can go.
+- An empty order ID or customer ID returns ErrEmptyOrder and saves nothing.
+- Consumer already skips repeats. Keep it that way.
 
-LEARN FIRST:
-- map iteration order = in Go, looping over a map visits keys in a random order each run.
-- To process rows oldest first, copy them into a slice and sort with slices.SortFunc and cmp.Compare.
+NEW IDEA:
+- Old way: walk a map and expect the order you added things.
+- Its problem: Go gives map entries in no fixed order.
+- The idea: collect the values, then sort them yourself.
+- How it works: slices.Sort puts a list in order in place.
     package main
 
     import (
-        "cmp"
         "fmt"
         "slices"
     )
 
-    type job struct {
-        Seq  int
-        Name string
-    }
-
     func main() {
-        m := map[int]job{2: {2, "second"}, 1: {1, "first"}}
-        list := make([]job, 0, len(m))
-        for _, j := range m {
-            list = append(list, j)
+        ages := map[string]int{"mia": 9, "bo": 4, "li": 7}
+        var list []int
+        for _, age := range ages {
+            list = append(list, age)
         }
-        slices.SortFunc(list, func(a, b job) int {
-            return cmp.Compare(a.Seq, b.Seq)
-        })
-        fmt.Println(list[0].Name, list[1].Name)
+        slices.Sort(list)
+        fmt.Println(list) // prints: [4 7 9]
     }
-    // prints: first second
 
-BUSINESS LOGIC:
-- PlaceOrder must save the order and the outbox row inside db.WithTx. If either write fails, neither row is saved, so the warehouse never misses a paid order.
-- RunOnce must sort unsent rows by Seq ascending (oldest first) and process at most batchSize rows. Old orders must ship before newer updates.
-- RunOnce must mark a row sent only after pub.Publish returns nil. Marking before publish loses the event if the broker call fails.
-- Every publish must use row.EventID, never a new id per attempt. A stable id lets the consumer spot and ignore duplicate deliveries.
-- On a publish error, increment Attempts and stop the batch right away. Stopping keeps later events in order instead of jumping ahead.
-- When Attempts reaches maxAttempts, mark the row DeadLetter so future runs skip it and move on.
-- Consumer.Process tracks seen EventIDs and returns true only on the first delivery.
-
-TARGET BOUNDARY:
-- Edit: relay.go, functions PlaceOrder and Relay.RunOnce.
-- Reference: store.go has ShopDB, ShopTx, Order, OutboxRow, BrokerEvent, Publisher, FakePublisher and sentinel errors. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- An order never exists in ShopDB without its matching outbox row.
-- No outbox row is marked Sent unless pub.Publish succeeded for it.
-- Re-running RunOnce after a crash between publish and mark sends the exact same EventID, and Consumer.Process handles it once.
-- A row with DeadLetter set to true is never published again.
-
-HOW TO APPROACH THIS:
-1. Check PlaceOrder first. Ask: what happens if InsertOutbox fails right after SaveOrder?
-2. Read RunOnce from top to bottom. Check the order of rows before taking batchSize.
-3. Trace the publish loop for a crash right after pub.Publish, and for a publish error.
-4. Check what EventID goes into BrokerEvent and how Consumer.Process remembers seen ids.
-
-EDGE CASES & CONSTRAINTS:
-- Empty order ID or customer ID -> ErrEmptyOrder, nothing saved.
-- Outbox insert fails -> ErrStorageFailed, and order is NOT in ShopDB.
-- Empty outbox -> returns 0 published and nil error.
-- Batch size larger than unsent rows -> publishes all unsent rows.
-- 10 unsent rows, batchSize 5 -> publishes Seq 1 to 5 in order, leaves 6 to 10 unsent.
-- Publish fails on row 2 of 3 -> row 1 is sent, row 2 stays unsent with Attempts 1, row 3 is not tried.
-- Crash between publish and MarkSent -> row stays unsent, next RunOnce re-publishes the same EventID, Consumer.Process returns true then false.
-- Row fails maxAttempts (e.g. 3) times -> DeadLetter becomes true, next RunOnce skips it and publishes the next row.
-- Consumer receives the same EventID twice -> returns true on the first delivery and false on the second.
-
-FINISH CHECKLIST:
-- PlaceOrder(db, order) writes order and outbox atomically inside WithTx (tests 1, 2).
-- Relay.RunOnce(ctx) publishes oldest first up to batchSize, marks sent after publish, stops on error, and dead-letters at maxAttempts (tests 2 to 6).
-- Consumer.Process(evt) dedupes by EventID (test 5).
+WORDS:
+- outbox = a table of events waiting to be sent, kept in the same database.
+- transaction = several writes that all happen or none happen.
+- publish = send an event to other systems.
+- batch = the group of rows handled in one run.
 
 HINTS:
-- Hint 1: In PlaceOrder, look at db.WithTx in store.go. Both writes belong inside one transaction callback.
-- Hint 2: In RunOnce, UnsentRows returns a slice built from a Go map, so sort it by Seq before slicing to batchSize.
-- Hint 3: Inside the loop, call pub.Publish first. If it fails, record the failure and return right away. Only mark sent after Publish returns nil.
+- Hint 1: Compare the database helpers in store.go with the ones PlaceOrder uses.
+- Hint 2: A row is only done when the outside world has it. Row order is not given to you.
+- Hint 3: In RunOnce: get rows, order them, cut to the batch, then for each one send, then mark. Stop at the first error.
 
 ---FILE: store.go (readonly)---
 package main

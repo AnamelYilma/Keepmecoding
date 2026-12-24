@@ -9,100 +9,65 @@ editableLanguage: typescript
 editableFiles: src/guard.ts
 
 ---TASK---
-ACTION:
-BUILD
+GOAL:
+- Build accountKey, secondsLeft and createLoginGuard in src/guard.ts.
+- The guard answers one question: may this email, from this IP, try a password now?
+- Too many wrong passwords lock the account or the IP for 15 minutes.
 
-REAL-LIFE STORY:
-- An online shop has a normal login form: email and password. Customers keep saved cards in their accounts.
-- Attackers run scripts that try thousands of passwords. One script attacks one customer. Another tries "123456" on thousands of customers.
-- Without a lockout, a script will one day guess a weak password. Then someone else shops with a stolen card.
-- brute force = guessing passwords again and again until one works.
-- lockout = for a short time, the login form refuses to even check the password.
-- IP address = the network address a request comes from, like "203.0.113.7". One attacker usually sends from the same few addresses.
+THE PROBLEM:
+- Attack scripts can try thousands of passwords on a shop's login form.
+- Without a lock, a script will one day guess a weak password. Then someone can use a saved card.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Build the login guard in src/guard.ts. It answers one question: may this email, from this IP, try a password right now?
-- The login handler calls check before it looks at the password. Then it calls recordFailure or recordSuccess with the result.
-- The clock is passed in as a function, so tests can move time by hand.
+EXAMPLE:
+- Input: 5 wrong passwords for "ana@shop.com" from 1.1.1.1. Then check("ana@shop.com", "9.9.9.9").
+- Now: { allowed: true }.
+- Expected: { allowed: false, reason: "account", retryAfterSec: 900 }.
+- Why: 5 failures lock the account for 15 minutes, and the lock applies from every IP.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: check always says yes and nothing is counted. A script can guess forever.
-- Expected: wrong passwords are counted per account and per IP. Too many in a short time locks that account or that IP for 15 minutes.
-- Expected: a locked login gets a clear answer with the number of seconds to wait.
+RULES:
+- Wrong passwords are counted per account, and per IP over all emails.
+- 5 failures lock an account. 20 failures lock an IP.
+- A window of 15 minutes starts at the first failure. When the window is over, the count starts again at zero.
+- A lock lasts 15 minutes from the failure that caused it. At exactly 15 minutes the lock is over.
+- retryAfterSec is rounded up. Half a second left shows as 1.
+- Emails that differ only by capital letters or outer spaces are one account.
+- An account lock applies from every IP. An IP lock applies to every email.
+- When an IP and an account are both locked, report the IP lock.
+- A correct password clears the account counter only. The IP counter stays.
+- Failures for emails that do not exist are counted too.
+- An empty email, or an IP with only spaces, returns bad_input. Broken requests are not counted.
+- check never changes any counter.
 
-LEARN FIRST:
-- Closure with private state = a function that creates a Map, then returns other functions that use it. Only those functions can reach the Map.
-- Each call of the outer function makes a new, separate Map. Two guards never share counters.
-    function createVoteBox() {
-      const votes = new Map<string, number>();
-      return {
-        vote(name: string): void {
-          votes.set(name, (votes.get(name) ?? 0) + 1);
-        },
-        count(name: string): number {
-          return votes.get(name) ?? 0;
-        },
+NEW IDEA:
+- Old way: keep one shared Map at the top of the file, used by everything.
+- Its problem: every caller shares the same counts, so two shops would share one counter.
+- The idea: a function creates its own private variable, and returns other functions that use it.
+- How it works: each call to the outer function makes a new, separate variable.
+    function makeCounter() {
+      let total = 0;
+      return () => {
+        total += 1;
+        return total;
       };
     }
-    const lunch = createVoteBox();
-    const music = createVoteBox();
-    lunch.vote("pizza");
-    lunch.vote("pizza");
-    music.vote("jazz");
-    console.log(lunch.count("pizza"), music.count("pizza"), music.count("jazz"));
-    // prints: 2 0 1
 
-BUSINESS LOGIC:
-- Count wrong passwords per account. 5 failures locks that account. This stops a script that attacks one customer.
-- Count wrong passwords per IP too, over all emails. 20 failures locks that IP. This stops a script that tries one common password on many customers.
-- Failures count inside a window of 15 minutes from the first failure. When the window is over, the count starts again at zero. A customer who mistypes once a week must never get locked.
-- A lock lasts 15 minutes from the failure that caused it. At exactly 15 minutes the lock is over.
-- retryAfterSec is the wait in whole seconds, rounded up. 0.5 seconds left is shown as 1, so the form never says "wait 0 seconds" while still locked.
-- "Ana@Shop.com", "ana@shop.com" and " ana@shop.com " are the same account. Otherwise an attacker gets 5 new guesses each time he changes one letter to a capital.
-- A correct password clears the counter of that account only. The IP counter stays.
-- Why the IP counter stays: an attacker can own one real account. If his own good login cleared his IP, he could log in after every 19 guesses and never get locked.
-- Count failures for emails that do not exist too. If the guard acted differently, an attacker would learn which emails have accounts.
-- An empty email or empty IP (after removing spaces) gets reason "bad_input". A request without them is broken or fake.
-- When the IP and the account are both locked, report the IP lock. It is the bigger attack signal.
+    const cats = makeCounter();
+    const dogs = makeCounter();
+    cats();
+    cats();
+    console.log(cats(), dogs()); // prints: 3 1
 
-TARGET BOUNDARY:
-- Edit: src/guard.ts, the functions accountKey, secondsLeft and createLoginGuard with its check, recordFailure and recordSuccess.
-- You may add one small helper inside createLoginGuard, for example one that adds a failure to a counter.
-- Reference: src/types.ts has the limits, the Counter and GateResult types, a fake clock, and the failTimes and spray test helpers. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- While a lock is active, check never returns allowed: true for that account or that IP.
-- A good login never resets the count of any other account, and never resets an IP count.
-- Two guards made by two createLoginGuard calls share nothing.
-- check never changes any counter. Only recordFailure and recordSuccess do.
-
-HOW TO APPROACH THIS:
-1. Start with the two small helpers. Ask: what makes two emails "the same customer", and what does "0 seconds left" mean?
-2. Decide what one counter must remember to answer two questions: is the window over, and is it locked?
-3. Write recordFailure next. A failure is added to two counters, and both follow the same rules with a different limit.
-4. Write check last. Think about the order: bad input first, then which lock to report.
-5. For recordSuccess, ask what an attacker could do with it, and keep only the reset that is safe.
-
-EDGE CASES & CONSTRAINTS:
-- 4 failures for one email -> still allowed. The 5th failure -> { allowed: false, reason: "account", retryAfterSec: 900 }.
-- 899.5 seconds after the lock -> retryAfterSec 1. Exactly 900 seconds after -> allowed.
-- Failures as "Ana@Shop.com" and "ana@shop.com " -> one counter.
-- 19 failures on many emails from one IP, a good login on the attacker's own account, 1 more failure -> the IP is locked.
-- 4 failures, then 15 minutes later 1 failure -> allowed. The old 4 are gone.
-- check("", "1.2.3.4") or check("a@b.c", "  ") -> { allowed: false, reason: "bad_input" }.
-
-FINISH CHECKLIST:
-- accountKey(email) returns the email without outer spaces, in lower case (test 3).
-- secondsLeft(counter, now) returns the whole seconds of lock left, or 0 if open (tests 1, 2).
-- check(email, ip) returns a GateResult and changes nothing (tests 1 to 7).
-- recordFailure(email, ip) adds one failure to the account counter and the IP counter (tests 1 to 6).
-- recordSuccess(email, ip) clears only the account counter (test 4).
+WORDS:
+- lockout = for a short time, the form refuses to even check the password.
+- brute force = guessing passwords again and again until one works.
+- IP address = the network address a request comes from.
+- window = the 15 minute span in which failures are counted.
+- counter = the failure count kept for one account or one IP.
 
 HINTS:
-- Hint 1: The account Map and the IP Map follow the same rules. Only the key and the limit differ, so one helper can serve both.
-- Hint 2: A counter needs three numbers: how many failures, when this window started, and until when it is locked. "Locked" means comparing times, not counts.
-- Hint 3: For each failure: get the counter, or start a fresh one if it is missing or its window is over. Add one. Set the lock time when the count reaches the limit.
-
+- Hint 1: The account rules and the IP rules are the same. Only the key and the limit differ.
+- Hint 2: A counter needs three facts: failures so far, when its window started, and when the lock ends. Being locked depends on the time, not only on the count.
+- Hint 3: For each failure, get the counter. Start a fresh one if it is missing or its window is over. Then add one, and set the lock when the limit is reached.
 ---FILE: src/types.ts (readonly)---
 export const ACCOUNT_LIMIT = 5;
 export const IP_LIMIT = 20;

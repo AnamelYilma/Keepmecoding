@@ -9,63 +9,48 @@ editableLanguage: typescript
 editableFiles: src/solution.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A shop app caches product prices in memory so it does not hit the database on every page load.
-- When a flash sale ends, old prices must expire on time. Serving a stale price loses money or angers shoppers at checkout.
-- TTL (time-to-live) = how many milliseconds an entry is allowed to stay valid before it expires.
-- lazy eviction = deleting an expired entry only when someone tries to read it or count the cache, instead of running a background timer.
-
 GOAL:
-- Write set, get, and size on MemoryCache.
-- Together they answer: what value is still fresh at nowMs, and how many fresh entries are in the cache?
+- Write set, get, and size on MemoryCache in src/solution.ts. They keep a short-lived cache of values.
+- set saves a value with its expiry time. get returns it while it is fresh. size counts the fresh entries.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: set stores nothing, get always returns null, and size always returns 0.
-- Expected: set saves a value with its expiry time. get returns the value while fresh, or deletes it and returns null once expired. size cleans expired items and returns the active count.
+THE PROBLEM:
+- A shop app caches product prices in memory so it does not ask the database on every page load.
+- Right now set stores nothing. Every get returns null, so the app asks the database again and again.
 
-LEARN FIRST:
-- Map = a built-in key-value collection with set, get, delete, and entries() for looping.
-    const ages = new Map<string, number>();
-    ages.set("amy", 12);
-    console.log(ages.get("amy"), ages.has("bob")); // prints: 12 false
-- Injected clock = passing nowMs as a parameter instead of calling Date.now() inside the class. Tests can jump time forward without waiting.
+EXAMPLE:
+- Input: c.set("item:1", "$9", 1000, 100), then c.get("item:1", 500).
+- Now: null
+- Expected: "$9"
+- Why: the price lasts until time 1100, and time 500 is still fresh.
 
-BUSINESS LOGIC:
-- An entry set at nowMs with ttlMs expires at nowMs + ttlMs. If ttlMs is 0 or less, the entry is already expired and must not be served (delete any old value for that key).
-- At the exact expiry moment (nowMs >= expiresAt), the entry is expired. Serving at the exact boundary creates off-by-one stale reads.
-- When get or size sees an expired entry, delete it from the Map. Leaving dead keys around leaks memory over time.
-- Setting an existing key replaces both its value and its expiry time. Renewing a cached item must give it a fresh TTL.
+RULES:
+- An entry set at nowMs with ttlMs expires at nowMs + ttlMs.
+- The exact expiry time counts as expired. At time 1100, "item:1" is no longer returned.
+- get returns null for a missing or expired key. It removes an expired key.
+- A ttlMs of 0 or less removes the key and stores nothing. Old prices must never be served.
+- Setting an existing key replaces its value and its expiry time.
+- size removes expired entries and counts only fresh ones.
 
-WHERE TO WORK:
-- Edit: src/solution.ts, methods set, get, and size on MemoryCache.
-- Reference: CacheEntry<T> is in the same file. Keep all method names and signatures unchanged.
+NEW IDEA:
+- Old way: a plain object as the cache, with keys as property names.
+- Its problem: every plain object inherits built-in names, so a key like "toString" finds a function.
+- The idea: a Map holds only the keys you set.
+- How it works: a missing key in a Map gives undefined, with no built-in names mixed in.
+    const plain: Record<string, string> = {};
+    console.log(typeof plain["toString"]); // prints: function
+    const safe = new Map<string, string>();
+    console.log(safe.get("toString")); // prints: undefined
 
-HOW TO APPROACH THIS:
-1. In set, decide what happens for non-positive ttlMs first, then store value and expiresAt in the Map.
-2. In get, look up the key. If missing, return null. If expired at nowMs, delete it and return null.
-3. In size, loop over the Map entries, delete any that have expired at nowMs, and count the rest.
-
-EDGE CASES TO WATCH:
-- Key read before expiry (nowMs < expiresAt) -> returns stored value.
-- Key read at exact boundary (nowMs === expiresAt) -> returns null and is removed.
-- Non-existent key -> returns null without error.
-- Overwriting a key -> updates both value and expiresAt.
-- ttlMs <= 0 -> removes any prior key and get returns null.
-
-FINISH CHECKLIST:
-- set and get return fresh values and drop expired ones, including at the exact boundary (tests 1 and 2).
-- Missing keys return null and overwrites refresh the TTL (test 3).
-- size returns the count of unexpired entries and cleans up expired ones (test 4).
-- Non-positive ttlMs never serves stale data (test 5).
+WORDS:
+- TTL = time to live, how many milliseconds an entry stays fresh.
+- fresh = not expired yet at the given time.
+- expiry = the time when an entry stops being valid.
+- Map = a built-in collection of keys and values.
 
 HINTS:
-- Hint 1: In set, compute the expiry timestamp from nowMs and ttlMs, and store both the value and that timestamp in the Map.
-- Hint 2: In get, compare nowMs against the stored expiry time. If expired, remove the key from the Map before returning null.
-- Hint 3: In size, loop over all Map entries, remove any that are expired at nowMs, and count only the ones still fresh.
-
+- Hint 1: Find set, get, and size in src/solution.ts. They do nothing or return null or 0 right now.
+- Hint 2: Compare the time you were given with the stored expiry. Check the exact boundary.
+- Hint 3: Work in this order: handle a ttlMs of 0 or less in set, store the value and its expiry, then check each entry against nowMs in get and size.
 ---FILE: src/solution.ts---
 interface CacheEntry<T> {
   value: T;

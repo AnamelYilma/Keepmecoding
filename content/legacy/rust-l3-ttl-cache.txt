@@ -4,41 +4,49 @@ level: 3
 type: Build Feature
 topic: Backend API & Middleware
 title: In-Memory TTL Cache with Expiration
+summary: Build a small in-memory cache in Rust where each value expires after a set number of milliseconds, and expired values are never returned.
 editableLanguage: rust
 editableFiles: src/solution.rs
 
 ---TASK---
-ACTION:
-BUILD
-
 GOAL:
-Implement a lightweight in-memory cache supporting set, get, and size operations with millisecond time-to-live (TTL) expiration in Rust.
+- Write set, get, and size on MemoryCache in src/solution.rs. They keep a short-lived cache of values.
+- set saves a value with its expiry time. get returns it while it is fresh. size counts the fresh entries.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: get returns None and size returns 0 without storing entries or checking expiration.
-- Expected: get(key, now_ms) returns Some(value) if unexpired, or None if expired. Expired entries are evicted when accessed. size(now_ms) returns count of valid entries.
+THE PROBLEM:
+- A web app keeps user names in memory, so it does not ask the database on every request.
+- Right now set stores nothing and get returns None. Every request must ask the database.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: TTL caching and lazy eviction strategy (Search: "in memory ttl cache eviction pattern")
-- Syntax: Rust HashMap, generics with Clone trait, and Option return types (Search: "rust hashmap entry ttl cache")
+EXAMPLE:
+- Input: c.set("user:1", "Alice".to_string(), 1000, 100), then c.get("user:1", 500).
+- Now: None
+- Expected: Some("Alice".to_string())
+- Why: the entry lasts until time 1100, and time 500 is still fresh.
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: Calculate expires_at as now_ms + ttl_ms.
-- Tip: In get(key, now_ms), if now_ms >= entry.expires_at, remove the entry from the map and return None.
-- Tip: In size(now_ms), evict all expired entries or count only active ones.
+RULES:
+- An entry set at now_ms with ttl_ms expires at now_ms + ttl_ms.
+- The exact expiry time counts as expired. At time 1200, get returns None.
+- get returns None for a missing or expired key. It removes an expired key.
+- size removes expired entries and counts only fresh ones.
 
-WHERE TO WORK:
-- Edit: src/solution.rs (Target struct: MemoryCache<T>)
+NEW IDEA:
+- Old way: collect the expired keys in a list first, then remove them one by one.
+- Its problem: more code, and an easy place to make a mistake.
+- The idea: retain keeps only the items where your test returns true.
+- How it works: the test runs on every item, and the items that fail are removed.
+    let mut nums = vec![1, 5, 2, 8];
+    nums.retain(|n| *n > 3);
+    println!("{:?}", nums); // prints: [5, 8]
 
-HOW TO APPROACH THIS:
-1. Store values alongside their calculated expiration timestamp (now_ms + ttl_ms) in a HashMap.
-2. In get(), verify if now_ms >= expires_at. If expired, remove the entry and return None.
-3. In size(), prune expired entries and return the count of remaining active keys.
+WORDS:
+- TTL = time to live, how many milliseconds an entry stays fresh.
+- fresh = not expired yet at the given time.
+- expiry = the time when an entry stops being valid.
 
-EDGE CASES TO WATCH:
-- Exact boundary: now_ms == expires_at is considered expired.
-- Non-existent key: returns None without error.
-
+HINTS:
+- Hint 1: Find set, get, and size in src/solution.rs. They do nothing or return None or 0 right now.
+- Hint 2: Keep the expiry time with each stored value, so get and size can compare it with now_ms.
+- Hint 3: Work in this order: store the value with its expiry in set, check the expiry in get and remove the entry if needed, then prune and count in size.
 ---FILE: src/solution.rs---
 use std::collections::HashMap;
 

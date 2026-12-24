@@ -9,101 +9,62 @@ editableLanguage: go
 editableFiles: export.go
 
 ---TASK---
-ACTION:
-FIX BUG
+GOAL:
+- Fix ExportStatements in export.go.
+- Write the statement to the download page by page, so nothing stays stuck in memory.
 
-REAL-LIFE STORY:
-- A bank app lets customers download their monthly or yearly account statements as a CSV file.
-- Small downloads arrive completely empty, and big yearly downloads crash the server when it tries to hold every row in memory at once.
-- streaming = handling one small page of data at a time and writing it out right away, so memory stays small even for a million rows.
-- page = one small batch of rows returned by the data source at a time.
-- cursor = a bookmark string that tells the data source where the next page starts.
-- io.Writer = a standard Go interface for anything that accepts bytes, such as a file, HTTP response, or memory buffer.
-- CSV = comma-separated values, a plain text table where each line is one row and commas split the columns.
-- formula injection = a trick where a cell starting with =, +, -, @, tab, or carriage return makes Excel or Sheets run a hidden formula when opened.
-- Flush = pushing any bytes waiting in a temporary memory buffer out to the real output writer.
+THE PROBLEM:
+- A bank customer downloads a year of transactions as CSV.
+- The file arrives empty, and big exports run out of memory.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Fix export.go: ExportStatements (sanitizeCell and rowToCells are already written).
-- The question ExportStatements answers: how do we stream every statement page to w, keep memory small, and report any error plus the row count?
+EXAMPLE:
+- Input: one page with one row, "Coffee", and pageSize 2.
+- Now: it returns 1, but the output is empty.
+- Expected: the output has the header line and the Coffee line.
+- Why: written data must leave the CSV writer's buffer.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: ExportStatements collects every page into one giant slice before writing anything, and never flushes csv.Writer or checks its error.
-- Expected: ExportStatements writes and flushes each page as soon as it is fetched, so memory holds only one page at a time.
-- Expected: small exports arrive with all rows present, and formula cells get a leading single quote.
-- Expected: any source or writer error stops the export and returns how many rows were written.
+RULES:
+- Send the header out before asking for the first page.
+- Send each page out before asking for the next one.
+- Return how many data rows were written.
+- If the source fails, keep the rows already sent. Return their count and that error.
+- If writing to w fails, return that error. Count only rows that were sent.
+- No rows still gives the header line.
+- A pageSize of 0 or less returns ErrBadPageSize.
+- Keep the current cell protection and CSV quoting.
 
-LEARN FIRST:
-- csv.Writer buffering = csv.NewWriter(w) holds bytes in a 4 KB memory buffer until the buffer fills up or you call Flush(). Write errors are stored on the writer, so you must call Flush() and then check Error().
+NEW IDEA:
+- Old way: write into a buffered writer and assume the data arrived.
+- Its problem: the data waits in the buffer, and errors stay hidden.
+- The idea: call Flush, then ask Error.
+- How it works: Flush pushes the buffer out. Error reports whether that failed.
     package main
 
     import (
-    	"bytes"
-    	"encoding/csv"
-    	"fmt"
+        "bufio"
+        "fmt"
+        "strings"
     )
 
     func main() {
-    	var buf bytes.Buffer
-    	cw := csv.NewWriter(&buf)
-    	_ = cw.Write([]string{"item", "qty"})
-    	_ = cw.Write([]string{"apple, red", "3"})
-    	fmt.Println("before flush:", buf.Len())
-    	cw.Flush()
-    	fmt.Println("err:", cw.Error())
-    	fmt.Print(buf.String())
+        var out strings.Builder
+        w := bufio.NewWriter(&out)
+        w.WriteString("note")
+        fmt.Println(out.Len()) // prints: 0
+        w.Flush()
+        fmt.Println(out.Len()) // prints: 4
     }
-    // prints: before flush: 0
-    // prints: err: <nil>
-    // prints: item,qty
-    // prints: "apple, red",3
 
-BUSINESS LOGIC:
-- Validate pageSize first. It must be 1 or larger, or return 0 and ErrBadPageSize. A zero or negative page size would loop forever or fail inside the database.
-- Write the CSV header row ("date,description,amount_cents,balance_cents") once before fetching data pages.
-- Fetch one page at a time from src.FetchPage(cursor, pageSize), write each row right away, and flush cw after each page. Waiting until the end holds every row in memory and breaks streaming.
-- Always call cw.Flush() and check cw.Error() after writing, even if the export has zero data rows. Without Flush(), small exports stay stuck in the buffer and write errors go unseen.
-- Guard every text cell against formula injection: if a cell starts with =, +, -, @, tab (\t), or carriage return (\r), prepend a single quote ('). Otherwise a customer note like "=HYPERLINK(...)" could run in a spreadsheet app.
-- Do not guard numeric columns (amount_cents and balance_cents). A real negative amount like -450 must stay a number, not text like '-450.
-- Let csv.Writer handle commas, quotes, and newlines inside cells. Never build CSV lines with fmt.Sprintf or strings.Join.
-- If src.FetchPage returns an error on page 2, stop at once and return the count of data rows already written plus that error.
-
-TARGET BOUNDARY:
-- Edit: export.go, function ExportStatements (sanitizeCell and rowToCells are already provided).
-- Reference: statement.go has StatementRow, StatementSource, sentinel errors, and test helpers (fakeSource, failWriter). Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- At most one page of StatementRow values is in memory at any moment. When page 2 is requested, page 1 is already written and flushed to w.
-- An empty export (0 rows) still writes the header row and returns 0, nil.
-- A writer error during header, row, or flush is never ignored. ExportStatements returns rowsWritten and the error.
-- The header row is not counted in rowsWritten.
-
-HOW TO APPROACH THIS:
-1. Read ExportStatements from top to bottom and trace where rows live in memory before they reach w.
-2. Ask what happens to small exports (< 4 KB) if cw.Flush() is never called, and where write errors hide.
-3. Restructure the loop so fetching one page, writing its rows, and flushing happen together before asking for the next page.
-4. Check every place an error can happen: pageSize check, header write/flush, FetchPage, row write, and page flush.
-
-EDGE CASES & CONSTRAINTS:
-- pageSize <= 0 -> returns 0, ErrBadPageSize without calling FetchPage.
-- Empty source (0 pages) -> header is written and flushed, returns 0, nil.
-- 5 rows with pageSize 2 -> header + 5 rows written, rowsWritten = 5, err = nil. When page 2 is fetched, page 1 is already in w.
-- Cell description = `=SUM(A1:A2)` or `+123` or `-` or `@cmd` or `\t=1` or `\r=2` -> written with a leading `'` (e.g. `'=SUM(A1:A2)`).
-- Negative AmountCents like -450 -> written as -450, never '-450.
-- Cell description with comma, quote, or newline -> properly quoted by csv.Writer.
-- Source fails on page 2 after 2 rows were written from page 1 -> returns rowsWritten = 2, err != nil, and w has header + 2 rows.
-- Writer fails on write -> returns rowsWritten and the writer error, never nil.
-
-FINISH CHECKLIST:
-- ExportStatements streams page by page without collecting all rows in a slice (tests 1, 2).
-- ExportStatements flushes csv.Writer and checks cw.Error() (tests 1, 5, 6).
-- Formula injection and CSV escaping work for special characters (tests 3, 4).
-- Source error stops cleanly and returns the count of rows written so far (test 5).
+WORDS:
+- CSV = a text table with commas between columns.
+- streaming = sending data in small parts while you read it.
+- buffer = a waiting area for data before it is sent.
+- cursor = a marker that says where the next page starts.
 
 HINTS:
-- Hint 1: Look at the slice named allRows in ExportStatements. As long as that slice collects every page before writing, memory grows with the whole export.
-- Hint 2: csv.Writer buffers writes in memory until Flush() is called, and Write() does not return flush errors right away. Check cw.Error() after cw.Flush().
-- Hint 3: Write and flush the header first. Then loop: fetch a page, write each row, flush and check Error(), and stop on empty nextCursor.
+- Hint 1: Look at when rows reach the writer, and what csv.Writer does with them.
+- Hint 2: You do not need a list of all rows.
+- Hint 3: Work in this order: header, send, then for each page fetch, write, send, check errors, count.
 
 ---FILE: statement.go (readonly)---
 package main

@@ -9,91 +9,57 @@ editableLanguage: typescript
 editableFiles: src/pagination.ts
 
 ---TASK---
-ACTION:
-BUILD
+GOAL:
+- Build encodeCursor, decodeCursor, compareNewestFirst and listOrders in src/pagination.ts.
+- listOrders returns one page of orders after the bookmark, newest first.
+- Walking all pages must show each order exactly once.
 
-REAL-LIFE STORY:
-- A food delivery app shows "Your orders", newest first. The phone loads 20 orders, then 20 more when the user taps "Load more".
-- Today the server uses page numbers. When a new order arrives, every old order moves down by one. The user sees one order twice, or never sees one.
-- A busy app also saves many orders in the same second. Sorting by time alone puts them in a random order, so pages overlap.
+THE PROBLEM:
+- A food delivery app shows "Your orders" with a "Load more" button.
+- Page numbers repeat or skip orders when a new order arrives. Orders saved in the same second can also swap places.
+
+EXAMPLE:
+- Input: orders o2, o3 and o4 all have createdAt 200. Page 1 with limit 2 shows o5 and o4, and gives a cursor.
+- Expected: page 2 starts with o3, and shows o3 and o2.
+- Why: the cursor marks o4. In the same second, the bigger id sorts first, so o3 comes next.
+
+RULES:
+- Sort by createdAt, newest first. Time 300 comes before time 200.
+- Orders with the same createdAt sort by id, bigger id first. "o4" comes before "o3".
+- A cursor is the base64 text of a JSON object with createdAt and id.
+- The next page starts at the first order after the cursor. Do not look up the cursor order by its id.
+- nextCursor is null when no orders are left after this page. A page that ends on the last order has nextCursor null.
+- No cursor means the first page.
+- A cursor that is not base64, not JSON, or has the wrong types returns bad_cursor. For example, a createdAt written as text is bad.
+- A bad cursor must never restart the list at the top.
+- limit must be a whole number from 1 to 50. Any other limit returns bad_limit. 50 is allowed.
+- A new order that arrives between pages never makes an old order show up again.
+- listOrders never changes the orders array it gets.
+
+NEW IDEA:
+- Old way: sort by one field only.
+- Its problem: orders with the same value keep no fixed order, so pages can overlap.
+- The idea: when the first field is equal, compare a second field.
+- How it works: the sort function returns 0 only when both fields match. The || keeps the first answer that is not 0.
+    const students = [
+      { name: "Bea", score: 90 },
+      { name: "Ali", score: 90 },
+      { name: "Cy", score: 75 },
+    ];
+    students.sort((a, b) => b.score - a.score || (a.name < b.name ? -1 : 1));
+    console.log(students.map((s) => s.name).join(",")); // prints: Ali,Bea,Cy
+
+WORDS:
 - page = one small piece of a long list that the server sends at a time.
-- cursor = a bookmark. It says "continue after this order". The server gives it out with each page.
-- opaque = the phone must not read or build the cursor. It only sends it back, exactly as it got it.
-- tie-breaker = a second field you compare when the first field is equal. Here it is the order id.
-
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Build the list step of the orders API: encodeCursor, decodeCursor, compareNewestFirst and listOrders.
-- The question listOrders answers: which orders come next after this bookmark, and is there a page after this one?
-
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: all four functions are empty. The app still uses page numbers, so new orders cause repeats.
-- Expected: listOrders returns up to limit orders after the cursor, newest first, plus a cursor for the next page.
-- Expected: walking every page from the start shows each order exactly once, even when many orders share one second.
-- Expected: a broken cursor or a bad limit gives a clear error result, never a crash.
-
-LEARN FIRST:
-- base64 = a way to write any text with only safe letters, digits and a few signs. btoa turns text into base64. atob turns it back.
-- atob throws an error when the text is not real base64. JSON.parse throws when the text is not JSON.
-- Text from a user can be anything. So wrap both calls in try/catch, and check the fields you got.
-    const ticket = btoa(JSON.stringify({ seat: 12 }));
-    console.log(ticket); // prints: eyJzZWF0IjoxMn0=
-    console.log(JSON.parse(atob(ticket)).seat); // prints: 12
-    function readTicket(text: string): number | null {
-      try {
-        const data = JSON.parse(atob(text));
-        return typeof data.seat === "number" ? data.seat : null;
-      } catch {
-        return null;
-      }
-    }
-    console.log(readTicket("no way!"), readTicket(btoa("hello"))); // prints: null null
-
-BUSINESS LOGIC:
-- Sort by createdAt, newest first. Example: time 300 comes before time 200.
-- When two orders have the same createdAt, the bigger id comes first. So "o4" comes before "o3". Without this tie-breaker, same-second orders can swap places between requests.
-- The cursor holds the createdAt and the id of the last order on the page. The time alone cannot say which of three same-second orders you stopped at.
-- The next page starts with the first order that sorts after the cursor. Do not search for the cursor order by its id. That order may be deleted before the next tap.
-- nextCursor is null when no orders are left after this page. A non-null cursor makes the phone show "Load more". An empty page behind that button looks broken.
-- No cursor means the first page. A cursor that is sent must hold a number createdAt and a non-empty text id. Anything else gives bad_cursor.
-- A broken cursor must never quietly restart the list at the top. The user would see old orders again and think the app is broken.
-- limit must be a whole number from 1 to MAX_LIMIT (50). A huge limit would let one request read the whole table.
-
-TARGET BOUNDARY:
-- Edit: src/pagination.ts, the functions encodeCursor, decodeCursor, compareNewestFirst and listOrders.
-- Reference: src/types.ts has Order, Cursor, PageResult and MAX_LIMIT. Do not change it.
-- Reference: src/fixtures.ts has the test orders and walkAll, which follows nextCursor until the end. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- Walking all pages gives every order exactly once, in the same order as one big sorted list.
-- An order that arrives while the user scrolls never pushes an old order onto the next page a second time.
-- listOrders never changes the array it gets. Other requests read the same data at the same time.
-- A bad cursor or a bad limit always gives { ok: false, code }. It never throws.
-
-HOW TO APPROACH THIS:
-1. Start with compareNewestFirst. Write the sorted order of the test orders on paper, including the three orders at time 200.
-2. Then ask: given a bookmark, how do I find "everything after it" using only that comparison?
-3. Build the cursor pair next. Decide what decodeCursor must check before it trusts the data.
-4. In listOrders, check the inputs before you touch any data. Then ask: how do I know more orders are left, without an extra request?
-
-EDGE CASES & CONSTRAINTS:
-- 5 orders, limit 2, no cursor -> o5, o4, and a nextCursor.
-- Three orders at time 200, limit 2 -> walking all pages gives o5, o4, o3, o2, o1. This is the main trap.
-- 5 orders, limit 5 -> all orders, nextCursor null. Exactly the last order on the page means no next page.
-- A new order o6 arrives after page 1 -> page 2 is still o3, o2. No order is shown twice.
-- after = "not a cursor!" or "" or base64 of {"x":1} -> { ok: false, code: "bad_cursor" }.
-- limit 0, 51 or 2.5 -> { ok: false, code: "bad_limit" }. limit 50 is fine.
-
-FINISH CHECKLIST:
-- compareNewestFirst(a, b) returns a negative number when a comes first in the list (tests 2, 3, 7).
-- encodeCursor(order) returns a base64 string with createdAt and id (tests 1, 6).
-- decodeCursor(text) returns a Cursor, or null for anything broken (tests 4, 6).
-- listOrders(orders, limit, after?) returns a PageResult with items and nextCursor (tests 1 to 7).
+- cursor = a bookmark. It says where to continue. The server gives it out with each page.
+- opaque = the phone does not read or build the cursor. It only sends it back.
+- base64 = a way to write any text with only letters, digits and a few signs.
+- tie-breaker = a second field you compare when the first field is equal.
 
 HINTS:
-- Hint 1: Test 2 is the one that teaches the most. Write the five orders in sorted order, cut them into pages of 2, and note each bookmark.
-- Hint 2: Your compare function can also answer "is this order after the bookmark?" A bookmark has the same two fields as an order.
-- Hint 3: The order in listOrders is: check limit, then decode the cursor if one was sent. Sort a copy and keep only orders after the bookmark. Take limit of them. Set nextCursor only if some orders were left over.
-
+- Hint 1: The second test teaches the most. Sort the five test orders by hand, cut them into pages of 2, and note the bookmark at the end of each page.
+- Hint 2: The compare function can also answer "is this order after the bookmark?" A bookmark has the same two fields as an order.
+- Hint 3: In listOrders, check the limit first, then the cursor if one was sent. Sort a copy, keep only the orders after the bookmark, take the limit, and set nextCursor only when orders are left over.
 ---FILE: src/types.ts (readonly)---
 export interface Order {
   id: string;

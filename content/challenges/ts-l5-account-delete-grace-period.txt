@@ -9,84 +9,61 @@ editableLanguage: typescript
 editableFiles: src/account-deletion.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A food delivery app has a "Delete my account" button. Many users press it when they are angry about one late order.
-- So the app waits 30 days before it erases anything. During that time the user can log in and press "Restore my account".
-- If the rules are wrong, two bad things happen. A user who changed their mind loses years of saved addresses. Or a user who asked to be erased still gets marketing emails, and the company breaks privacy law.
-- grace period = the 30 days between "please delete me" and the real delete.
-- purge = the real delete. The personal data (here the email) is gone and cannot come back.
-- purge job = a small program that runs every night and purges every account whose grace period is over.
-
 GOAL:
 - Write requestDeletion, restoreAccount and purgeDue in src/account-deletion.ts.
-- Together they answer one question: right now, what may the user still do with this account?
+- Together they decide what a user may still do with an account right now.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: the three functions are empty. Deletion does nothing, restore always says "no", and the nightly job never erases anyone.
-- Expected: a delete request starts a 30 day timer. Before the timer ends, restore brings the account back. When the timer ends, restore says "too late" and the nightly job erases the email.
+THE PROBLEM:
+- A food delivery app lets users delete their account. Many press it after one bad order.
+- The app waits 30 days before the real delete, so a user can change their mind.
+- Right now the delete does nothing, restore always fails, and the nightly job erases nobody.
 
-LEARN FIRST:
-- Exhaustive switch = a switch over every shape of a union type. The "never" line in default makes TypeScript complain if you add a new shape later and forget to handle it.
-    type Light = { color: "red" } | { color: "green" } | { color: "yellow"; secondsLeft: number };
-    function action(l: Light): string {
-      switch (l.color) {
-        case "red": return "stop";
-        case "green": return "go";
-        case "yellow": return `slow down, ${l.secondsLeft}s`;
+EXAMPLE:
+- Input: account u1 is active. requestDeletion runs with now set to 1000.
+- Now: the status stays "active" and no purge date is set.
+- Expected: status is "pending_deletion" and purgeAt is 2592001000.
+- Why: the grace period is 30 days, so purgeAt is now plus 30 days.
+
+RULES:
+- A second delete request on a waiting account changes nothing. The promised date must not move.
+- Restore works only before purgeAt. At exactly purgeAt it is too late and returns "grace_over".
+- Restore decides by the clock, not by whether the nightly job has run yet.
+- A restored account is a plain active account. It has no purgeAt.
+- Restore on an active account returns "not_pending". Restore or delete on a purged account returns "purged".
+- The nightly job purges every waiting account whose purgeAt is now or earlier.
+- A purged account keeps its id, loses its email, and its id goes into purgedIds.
+- Active and still-waiting accounts stay as they are in the list.
+- Never change the input objects or the input list. Return new ones.
+- An empty list gives an empty accounts list and an empty purgedIds list.
+
+NEW IDEA:
+- Old way: a switch with a default branch that quietly returns something.
+- Its problem: a new status is added later, and no error tells you it is not handled.
+- The idea: a switch over every shape of a union, with a "never" line in default. TypeScript then complains about the missing case.
+- How it works: if all cases are covered, the value in default has type never. Any missing case makes it fail to compile.
+    type Pet = { kind: "cat"; lives: number } | { kind: "fish" };
+    function sound(p: Pet): string {
+      switch (p.kind) {
+        case "cat": return `meow x${p.lives}`;
+        case "fish": return "blub";
         default: {
-          const unreachable: never = l;
-          return unreachable;
+          const missing: never = p;
+          return missing;
         }
       }
     }
-    console.log(action({ color: "yellow", secondsLeft: 3 })); // prints: slow down, 3s
-- Injected time = the function gets "now" as a parameter. It never reads the real clock. So a test can pick any moment, even the exact last millisecond.
-    function minutesLeft(now: number, paidUntil: number): number {
-      return Math.max(0, paidUntil - now);
-    }
-    console.log(minutesLeft(50, 60), minutesLeft(70, 60)); // prints: 10 0
+    console.log(sound({ kind: "cat", lives: 9 })); // prints: meow x9
 
-BUSINESS LOGIC:
-- A delete request on an active account sets purgeAt = now + GRACE_MS (30 days). The user sees this date in the email "Your account will be deleted on ...".
-- A second delete request on an account that is already waiting changes nothing. A double click must not move the date the user was promised.
-- Restore works only while now is before purgeAt. At exactly purgeAt the grace period is over. One clear cut means the app and the nightly job always agree.
-- Restore decides by the clock, not by whether the job has run yet. The job may run hours late, but the promise to erase the data was already due.
-- A restored account is a plain active account with no purgeAt left on it. Old purge dates on active accounts confuse the next developer and the next job.
-- Restore on an active account sends back "not_pending". Restore or delete on a purged account sends back "purged". The data is gone, so nothing can be done.
-- The nightly job turns every due account into { id, status: "purged" }. It keeps the id so old order rows still have something to point at, but the email is dropped.
-- Never change the input objects. Build new ones, so the old list stays safe if the job stops half way.
-
-WHERE TO WORK:
-- Edit: src/account-deletion.ts, functions requestDeletion, restoreAccount and purgeDue.
-- Reference: src/types.ts has the Account union, the Result type, PurgeReport, DAY_MS and GRACE_MS. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Start with the three shapes of Account. For each function, ask: what should happen to an active, a waiting, and a purged account?
-2. Write the "nothing to do" and error answers first. They are short and they protect the main path.
-3. For the time rules, draw a line on paper with purgeAt on it. Mark which side is "still allowed" and where exactly purgeAt itself belongs.
-4. For the nightly job, look at each account in the list. Ask: keep it as it is, or replace it with a purged copy?
-
-EDGE CASES TO WATCH:
-- restoreAccount on a waiting account with purgeAt 5000, now 4999 -> ok, account is active again.
-- restoreAccount with purgeAt 5000, now 5000 -> { ok: false, code: "grace_over" }, even though the status still says "pending_deletion".
-- requestDeletion on a waiting account 5 days later -> same account, same purgeAt.
-- restoreAccount on an active account -> { ok: false, code: "not_pending" }.
-- requestDeletion or restoreAccount on a purged account -> { ok: false, code: "purged" }.
-- purgeDue([], now) -> { accounts: [], purgedIds: [] }.
-- purgeDue at exactly purgeAt -> that account is purged.
-
-FINISH CHECKLIST:
-- requestDeletion(account, now) returns a Result. Active becomes waiting with purgeAt, waiting stays the same (tests 1, 3, 5).
-- restoreAccount(account, now) returns a Result with an active account or an error code (tests 1, 2, 5).
-- purgeDue(accounts, now) returns a new list plus the purged ids, and the input list is not changed (tests 4, 5).
+WORDS:
+- grace period = the 30 days between the delete request and the real delete.
+- purge = the real delete. The personal data is gone and cannot come back.
+- purgeAt = the time when the grace period ends.
+- nightly job = a small program that runs once a night and purges the due accounts.
 
 HINTS:
-- Hint 1: Every function starts the same way. Look at account.status, because each status has its own rule.
-- Hint 2: The trap is in restoreAccount. A status of "pending_deletion" does not mean "still restorable". Only the clock can tell you that.
-- Hint 3: In restoreAccount, answer the purged and active cases first. For a waiting account, check the clock before you build anything. Build the new active account by hand, so no old field comes along.
+- Hint 1: Start with account.status. Each status has its own answer.
+- Hint 2: For restore, the status text is not enough. Compare now with purgeAt.
+- Hint 3: Answer the purged and active cases first. For a waiting account, check the clock before you build the new account.
 
 ---FILE: src/types.ts (readonly)---
 export const DAY_MS = 24 * 60 * 60 * 1000;

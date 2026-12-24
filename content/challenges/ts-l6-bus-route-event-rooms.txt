@@ -9,84 +9,57 @@ editableLanguage: typescript
 editableFiles: src/emitter.ts
 
 ---TASK---
-ACTION:
-BUILD
+GOAL:
+- Build RoomEmitter in src/emitter.ts: subscribe, emit, listenerCount and roomCount.
+- Each listener belongs to one route room and one event.
+- emit must reach every listener that was there when the emit started.
 
-REAL-LIFE STORY:
-- A city transit app shows a live map of buses. Riders pick a route like "route-42" to see GPS updates and delay alerts.
-- Each screen subscribes to one route room. When the rider closes the map, it unsubscribes.
-- Sometimes a one-time alert unsubscribes itself as soon as it fires. If the emitter loops over a live list while items are removed, the next listener on the screen gets skipped.
-- And if empty route rooms are never deleted, the server keeps thousands of dead rooms in memory all week.
-- event map = a TypeScript type that maps each event name to the data shape (payload) it carries.
-- listener = a callback function that runs whenever a matching event is sent.
-- room = a named group (here a bus route) so updates for "route-42" do not go to "route-7".
-- emit = sending an event and its payload to every listener in that room.
-- unsubscribe = a cleanup function returned by subscribe that stops future updates for that listener.
+THE PROBLEM:
+- A city bus app shows live bus positions. Each screen subscribes to one route, like "route-42".
+- Updates for route 7 must never reach the route 42 screen. Dead routes must not stay in memory.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Build RoomEmitter in src/emitter.ts with subscribe, emit, listenerCount and roomCount.
-- The question RoomEmitter answers: which listeners belong to this route and event, and how do we notify all of them safely even if one unsubscribes during delivery?
+EXAMPLE:
+- Input: listener A unsubscribes itself when it runs. Listener B is also on "route-42" for "delay". Emit "delay" twice.
+- Expected: the first emit returns 2 and runs A and B. The second emit returns 1 and runs only B.
+- Why: removing A during the first emit must not skip B.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: subscribe returns an empty function, emit returns 0, and both count methods return 0.
-- Expected: subscribe registers a typed listener and returns an unsubscribe function that is safe to call twice. emit notifies a snapshot of listeners in that room and returns how many ran. Empty rooms are deleted when the last listener leaves.
+RULES:
+- A listener on "route-42" never runs for an event sent to "route-7".
+- The same listener function subscribed twice to one room and event counts once.
+- Calling an unsubscribe function twice is safe. The second call does nothing.
+- An empty room name is ignored. subscribe returns a no-op function, emit returns 0, and no room is created.
+- A listener added during emit runs on the next emit, not the current one.
+- When the last listener of an event leaves, remove that event. When a room has no events left, remove the room.
+- listenerCount(room, event) counts one event. listenerCount(room) counts every event in the room.
+- roomCount() counts only rooms that still have listeners. An unknown room makes emit return 0.
 
-LEARN FIRST:
-- generic event map = a type parameter `<Events extends Record<string, unknown>>` where each key is an event name and its value is the payload type for that event.
-    type HomeEvents = { temp: number; alert: string };
-
-    function logEvent<Events extends Record<string, unknown>, K extends keyof Events>(
-      name: K,
-      payload: Events[K]
-    ): string {
-      return String(name) + ":" + String(payload);
+NEW IDEA:
+- Old way: loop over a live list and remove items from it inside the loop.
+- Its problem: removing an item moves the next item into the current spot, so the loop skips it.
+- The idea: loop over a copy of the list. Removing from the real list no longer moves the items you still visit.
+- How it works: the copy is taken once, before the loop starts, so its length and order do not change.
+    const guests = ["Ana", "Ben", "Cara", "Dev"];
+    const left: string[] = [];
+    for (const guest of [...guests]) {
+      if (guest === "Ben") {
+        guests.splice(guests.indexOf(guest), 1);
+        left.push(guest);
+      }
     }
+    console.log(guests.join(","), left.join(",")); // prints: Ana,Cara,Dev Ben
 
-    console.log(logEvent<HomeEvents, "temp">("temp", 22)); // prints: temp:22
-
-BUSINESS LOGIC:
-- Each room holds its own map from event name to a Set of listener functions. Subscribing to "route-42" never triggers for "route-7".
-- Subscribing the same listener function twice to the same room and event keeps it once. A map screen should not draw the same bus icon twice.
-- subscribe returns an unsubscribe function. Calling that function more than once must be safe and do nothing on extra calls.
-- Empty room names are ignored. subscribe with "" returns a no-op function and creates no room. emit with "" returns 0.
-- emit copies the listener list before looping. If a listener unsubscribes itself or adds a new listener during emit, the current loop still runs over the exact snapshot from before the loop started.
-- When the last listener for an event leaves, delete that event key. When a room has no events left, delete the room so roomCount stays accurate and memory stays clean.
-
-TARGET BOUNDARY:
-- Edit: src/emitter.ts, class RoomEmitter and its methods subscribe, emit, listenerCount and roomCount.
-- Reference: src/types.ts has BusEvents and Listener. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- TypeScript checks event names and payload types at compile time using `Events`.
-- Unsubscribing inside a listener during emit never skips the next listener in that room.
-- A listener added during emit does not run for the event already in progress.
-- roomCount drops to 0 as soon as the last listener unsubscribes.
-
-HOW TO APPROACH THIS:
-1. Choose a two-level Map: room name to a Map of event name to a Set of listeners.
-2. Write subscribe first. Return a closure that removes the listener and cleans up empty sets and empty rooms.
-3. Write emit next. Copy the Set into a fresh array before looping so changes during delivery cannot shift or extend the loop.
-4. Write listenerCount and roomCount by reading the maps directly.
-
-EDGE CASES & CONSTRAINTS:
-- Two listeners on "route-42" for "location" -> emit delivers to both and returns 2.
-- Listeners on "route-42" and "route-7" -> emit on "route-42" only runs "route-42" listeners.
-- Listener A calls its unsubscribe inside emit, while Listener B is also subscribed -> both A and B run for that emit, and A does not run on the next emit. This is the main trap.
-- Listener A subscribes Listener C during emit -> C does not run during that emit, and runs on the next emit.
-- Last listener unsubscribes (and calls unsubscribe a second time) -> roomCount becomes 0, no error.
-- Empty room "" or unknown room -> emit returns 0, roomCount stays 0.
-
-FINISH CHECKLIST:
-- subscribe(room, event, listener) registers the listener and returns an unsubscribe function safe to call twice (tests 1 to 6).
-- emit(room, event, payload) calls a snapshot of listeners and returns the count called (tests 1 to 6).
-- listenerCount(room, event?) returns the count for one event or the whole room (tests 1, 4, 5).
-- roomCount() returns the number of non-empty rooms (tests 1, 4, 6).
+WORDS:
+- room = a named group. Here, one bus route.
+- listener = a function that runs when a matching event is sent.
+- emit = send an event and its data to every listener in one room.
+- payload = the data sent with an event.
+- unsubscribe = the function that subscribe returns. It stops future updates for that listener.
+- snapshot = a copy of a list, taken at one moment.
 
 HINTS:
-- Hint 1: Store listeners in a two-level Map: room name to event name to a Set of listeners. Cast at the boundary inside subscribe and emit.
-- Hint 2: `[...set]` makes a shallow array copy of a Set in one expression. Loop over that copy in `emit`.
-- Hint 3: In the unsubscribe closure, check if the room and event set still exist, then delete the listener. Also delete the event key if empty, and the room if it has no events left.
-
+- Hint 1: Use nested maps for rooms and events. A Set keeps each listener only once.
+- Hint 2: The loop in emit must not run over the live set. Ask which list the loop should use, so that changes made during delivery cannot affect it.
+- Hint 3: In the unsubscribe function, remove the listener first. Then remove the event, and the room, if each one is now empty.
 ---FILE: src/types.ts (readonly)---
 export type Listener<T> = (payload: T) => void;
 

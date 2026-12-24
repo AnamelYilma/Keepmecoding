@@ -9,87 +9,53 @@ editableLanguage: typescript
 editableFiles: src/booking-api.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A clinic has a phone app where patients book a visit. The app sends the form to our API as JSON.
-- Today the API trusts whatever arrives. A booking with no name is saved, and staff do not know whom to call.
-- Each error also looks different. The app cannot tell "fix your form" from "pick another time", so patients see a blank screen.
-- validation = checking data from outside before you use it.
-- error envelope = one fixed shape for every error answer, like { error: { code, fields } }. The app reads every error the same way.
-- status code = the number in an HTTP answer. 201 = created. 400 = your request is wrong. 409 = conflict, the time is taken. 500 = the server broke.
-
 GOAL:
-- Write validateBooking and toResponse.
-- validateBooking answers: is this body a correct booking? toResponse answers: what exact HTTP answer do we send back?
+- Write validateBooking and toResponse in src/booking-api.ts.
+- validateBooking answers: is this body a correct booking? toResponse answers: which HTTP answer do we send back?
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: validateBooking accepts any body. toResponse always answers 200 and puts the raw result in the body.
-- Expected: validateBooking returns the clean booking, or a list of every field problem at once.
-- Expected: toResponse sends 201 with { data } on success. Every error gets its own status code and the same envelope shape.
+THE PROBLEM:
+- A clinic phone app sends each patient booking form to our API as JSON.
+- The API trusts every value. A booking with no name still gets saved.
+- Each error looks different, so the app cannot tell the patient what to fix.
 
-LEARN FIRST:
-- Narrowing unknown = data from outside has type unknown. TypeScript will not let you read it until you check its type with typeof.
-    function shout(input: unknown): string {
-      if (typeof input !== "string") return "not text";
-      return input.toUpperCase();
-    }
-    console.log(shout("hi"), shout(42)); // prints: HI not text
-- Watch out: typeof null is "object", and typeof [1, 2] is also "object". Check for null and Array.isArray yourself.
-    console.log(typeof null, Array.isArray([1, 2])); // prints: object true
-- Exhaustive switch = a switch with one case for every "kind" of a union. In the default branch, put the value in a variable of type never.
-- If someone adds a new kind later, the code stops compiling until they handle it.
-    type Light = { kind: "red" } | { kind: "green" };
-    function action(l: Light): string {
-      switch (l.kind) {
-        case "red": return "stop";
-        case "green": return "go";
-        default: {
-          const unhandled: never = l;
-          return unhandled;
-        }
-      }
-    }
-    console.log(action({ kind: "green" })); // prints: go
+EXAMPLE:
+- Input: toResponse(validateBooking({ patientName: "  Sara ", durationMin: 30 })).
+- Now: status 200, and the name is still "  Sara " with its spaces.
+- Expected: status 201, and the data holds patientName "Sara" and durationMin 30.
+- Why: a valid booking gets 201 and its name is saved without the extra spaces.
 
-BUSINESS LOGIC:
-- The body must be a plain object. null, a list, or a string gets one problem { field: "body", code: "invalid" }. There is nothing else to check.
-- patientName must be a string that is not empty after trim. Otherwise "required". "   " is not a name, and staff cannot call nobody.
-- Save the trimmed name. "  Sara " and "Sara" are the same patient, so spaces must not create a second record.
-- durationMin must be the number 15, 30 or 60 (see ALLOWED_DURATIONS). Otherwise "invalid". The text "30" is also invalid. We do not guess, because a guess can book the wrong length.
-- notes is optional. If it is there, it must be a string of at most MAX_NOTES (200) characters. Otherwise "invalid". Exactly 200 is fine. Staff read notes on a small screen.
-- List every problem at once, in the order patientName, durationMin, notes. A patient should fix the whole form in one try, not one field per try.
-- Status codes: success 201, validation 400 "validation_failed", slot_taken 409 "slot_taken", internal 500 "internal_error". The app picks its screen from the status and code.
-- Every error body has the shape { error: { code, fields } }. fields is the problem list for validation, and [] for every other error. One shape means the app needs one error reader.
-- An internal error has a cause, like "db timeout". Never put the cause in the body. It can show server details to strangers.
+RULES:
+- The body must be an object. A null, a list or plain text gives one problem: field "body", code "invalid".
+- patientName is required. It must be text that is not empty after trimming spaces. "   " is not a name.
+- Save the trimmed name. " Sara " is saved as "Sara".
+- durationMin must be the number 15, 30 or 60. The text "30" is invalid.
+- notes is optional. If it is sent, it must be text of at most 200 characters. Exactly 200 is fine. 201 is invalid.
+- List every problem at once, in this order: patientName, durationMin, notes.
+- Success gives status 201 with the booking in data.
+- A validation error gives 400 with code "validation_failed" and its field list.
+- slot_taken gives 409 with code "slot_taken". internal gives 500 with code "internal_error".
+- Every error has the shape { error: { code, fields } }. Errors that are not validation errors have fields [].
+- The internal cause, like a database message, never goes into the body.
 
-WHERE TO WORK:
-- Edit: src/booking-api.ts, functions validateBooking and toResponse.
-- Reference: src/types.ts has Booking, FieldError, AppError, Result, HttpResponse, ALLOWED_DURATIONS and MAX_NOTES. Do not change it.
+NEW IDEA:
+- Old way: "if (typeof parcel === "object")" to check that a value is an object.
+- Its problem: null and arrays also give "object". They pass the check, and then reading a field crashes.
+- The idea: after the typeof check, look at null and arrays yourself.
+- How it works: all three values below print "object" from typeof. Only the first is a real object.
+    const parcels: unknown[] = [{ kg: 2 }, null, ["tape"]];
+    console.log(parcels.map((p) => typeof p).join(" ")); // prints: object object object
 
-HOW TO APPROACH THIS:
-1. First ask: is the body an object I can read at all? Handle that case before any field.
-2. Check each field on its own and add problems to one list. Do not return after the first problem.
-3. Only build the Booking when the list is empty.
-4. For toResponse, handle success first. Then switch on error.kind, one case per kind, and let never catch a forgotten kind.
-
-EDGE CASES TO WATCH:
-- { patientName: "  Sara ", durationMin: 30 } -> 201, name saved as "Sara".
-- { patientName: "   ", durationMin: "30", notes: 5 } -> 400 with three problems.
-- notes with exactly 200 characters -> ok. With 201 -> "invalid".
-- null or [1, 2] as body -> 400 with field "body".
-- { kind: "slot_taken" } -> 409 with fields [].
-- { kind: "internal", cause: "db timeout at 10.0.0.5" } -> 500, the cause is not in the body.
-
-FINISH CHECKLIST:
-- validateBooking(body) returns { ok: true, value } with a clean Booking, or { ok: false, error } with every field problem (tests 1 to 4).
-- toResponse(result) returns { status, body } with the right status code and the shared error envelope (tests 1 to 5).
+WORDS:
+- validation = checking data from outside before you use it.
+- error envelope = the one fixed shape that every error answer uses.
+- status code = the number in an HTTP answer. 201 = created, 400 = bad request, 409 = conflict, 500 = server error.
+- slot = a free time for a visit.
+- cause = the internal reason for an error, like "db timeout".
 
 HINTS:
-- Hint 1: Start from the body check. Once you know it is a plain object, you can treat it as Record<string, unknown> and read each field.
-- Hint 2: Read a field into a local variable, then check it with typeof. Push a FieldError when it fails, and keep going to the next field.
-- Hint 3: In toResponse, all error answers share one shape. A small helper that takes a status, a code and a field list keeps each case to one line.
+- Hint 1: Start with the body check. Once you know the body is a plain object, you can read each field from it.
+- Hint 2: Read a field into a local variable and check its type. When it fails, add a problem, and keep checking the next field.
+- Hint 3: In toResponse, handle success first. Then give each error kind its own status and code, and send every error in the same shape.
 
 ---FILE: src/types.ts (readonly)---
 export interface Booking {

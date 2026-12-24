@@ -9,102 +9,59 @@ editableLanguage: go
 editableFiles: tx.go
 
 ---TASK---
-ACTION:
-FIX BUG
+GOAL:
+- Fix Set, Commit, Rollback and WithTx in tx.go.
+- A failed transaction must put every balance back, as it was before the transaction.
+- A finished transaction must refuse new work with ErrTxDone.
 
-REAL-LIFE STORY:
-- A bank app lets people send money to friends. The server takes money from the sender first, then adds it to the receiver.
-- If the second step fails, the first step must be undone. Right now some failed transfers still remove money. Customers see money vanish and call support.
-- transaction = a group of writes that all happen together, or not at all.
-- rollback = putting every value back the way it was before the transaction started.
-- undo log = a list the transaction keeps. For each write, it notes what was there before.
-- commit = the transaction finished well, so every write is kept.
+THE PROBLEM:
+- A bank app sends money in two steps: take it from the sender, then give it to the receiver.
+- If the second step fails, the first step must be undone. Today some failed transfers still remove money.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Fix Tx and WithTx. The question: when the work fails in any way, is every balance exactly as before?
-- WithTx starts a transaction and runs a function. It commits on success and rolls back on any failure.
+EXAMPLE:
+- Input: ana has 1000. The work sets ana to 900, then to 800, then returns ErrInsufficientFunds.
+- Now: after the rollback, ana has 900.
+- Expected: ana has 1000 again.
+- Why: the rollback must return to the value from before the transaction, not the one before the last write.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: a simple failure rolls back fine. But an account written twice comes back with the wrong balance.
-- Current: a new key stays after rollback. A panic skips the rollback. A finished transaction still accepts writes.
-- Expected: after WithTx returns, the store has all the writes (success) or none of them (error or panic). A finished transaction refuses new work with ErrTxDone.
+RULES:
+- A key that did not exist before the transaction must be gone after a rollback.
+- A panic inside the work must also roll back. The panic must still reach the caller.
+- A transfer of 0 returns ErrBadAmount. A transfer to a missing account returns ErrAccountNotFound. Both leave balances as they were.
+- The whole balance can be moved. Moving one cent more returns ErrInsufficientFunds and changes nothing.
+- After Commit or Rollback, Set and Commit return ErrTxDone and change nothing.
+- A committed transaction ignores a later Rollback. Good work must never be undone.
 
-LEARN FIRST:
-- defer = "run this call when the function ends". It runs after a normal return and also during a panic.
-- panic = a crash that stops the function. Deferred calls still run while it climbs up to the callers.
-- Several defers run in reverse order. The last one added runs first. recover() inside a defer stops the panic.
+NEW IDEA:
+- Old way: run the cleanup code at the end of the function, by hand.
+- Its problem: an early return or a panic skips that line, so the cleanup never runs.
+- The idea: defer runs a call when the function ends, even after an early return or a panic.
+- How it works: several defers run in reverse order. The last one added runs first.
     package main
 
     import "fmt"
 
-    func cook() {
-        defer fmt.Println("oven off")
-        fmt.Println("cooking")
-        panic("pan on fire")
-    }
-
     func main() {
-        defer func() {
-            recover()
-            fmt.Println("kitchen safe")
-        }()
-        for i := 1; i <= 2; i++ {
-            defer fmt.Println("clean plate", i)
-        }
-        cook()
+        defer fmt.Println("close the door")
+        defer fmt.Println("turn off the light")
+        fmt.Println("leave the room")
     }
-    // prints: cooking
-    // prints: oven off
-    // prints: clean plate 2
-    // prints: clean plate 1
-    // prints: kitchen safe
+    // prints: leave the room
+    // prints: turn off the light
+    // prints: close the door
 
-BUSINESS LOGIC:
-- Rollback must bring back the value from before the transaction, not a value from the middle. If ana was written twice, only the first saved value is the true old balance.
-- A key that did not exist before the transaction must not exist after a rollback. A leftover "fees" key with 0 looks like a real account to the nightly report.
-- A panic inside the work must also roll back. A bug in new fee code must never leave money half moved.
-- After Commit or Rollback, the transaction is finished. Set and Commit must return ErrTxDone.
-- Why: other code may keep the old tx by mistake. It must not change balances later.
-- Rollback after a successful Commit must change nothing. Then WithTx can always plan a rollback, with no risk of undoing good work.
-- Transfer in store.go already checks amounts and accounts. It takes money first and gives it second, so it depends on your rollback.
-
-TARGET BOUNDARY:
-- Edit: tx.go, the change and Tx structs, the methods Set, Commit and Rollback, and the function WithTx.
-- Reference: store.go has Store, Transfer, the error values like ErrTxDone, and small test helpers. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- When WithTx returns, the store holds all writes of the work, or none of them.
-- Money is never created or lost. The sum of all balances after a failed transfer equals the sum before it.
-- A finished transaction never touches the store again.
-- Rollback uses only the undo log. It never guesses an old value.
-
-HOW TO APPROACH THIS:
-1. Play test 3 on paper: write ana twice, then fail. Walk the undo log in the order the starter uses. Which old value is written last?
-2. Ask what the undo log must remember for a key that did not exist yet. A zero value and "no key" are not the same thing.
-3. List every way WithTx can end: an error, success, a panic. Which of them reach the rollback today?
-4. Add one piece of state that means "finished", and check it in every method that changes something.
-
-EDGE CASES & CONSTRAINTS:
-- Transfer 300 from ana (1000) to ben (0) -> ana 700, ben 300.
-- Transfer to "zed", an account that does not exist -> ErrAccountNotFound, ana still 1000.
-- Transfer amount 0 -> ErrBadAmount, nothing changes.
-- Set ana to 900, then to 800, then return an error -> ana is 1000 again. This is the main trap.
-- Set a new key "fees", then return an error -> "fees" does not exist.
-- panic inside the work -> balances unchanged, and the panic still reaches the caller.
-- Transfer exactly 1000 from ana -> ok, ana 0. Then 1001 back from ben -> ErrInsufficientFunds, nothing changes.
-- Set or Commit on a tx that already committed -> ErrTxDone, store unchanged.
-
-FINISH CHECKLIST:
-- Set(key, value) returns ErrTxDone when the tx is finished, and records the old value and whether the key existed (tests 3, 4, 6).
-- Commit() marks the tx finished and returns ErrTxDone if it was already finished (test 6).
-- Rollback() undoes the writes from newest to oldest, deletes keys that were new, and marks the tx finished (tests 2 to 5).
-- WithTx(s, fn) commits on success and rolls back on an error or a panic (tests 1 to 7).
+WORDS:
+- transaction = a group of writes that all happen, or none of them happen.
+- rollback = put every value back the way it was before the transaction.
+- undo log = a list of old values. Each write adds one line to it.
+- commit = keep every write, because the work finished well.
+- panic = a sudden crash that stops the function and climbs up to the caller.
+- defer = run this call when the function ends. It also runs during a panic.
 
 HINTS:
-- Hint 1: Start with Rollback. Write the undo log of test 3 on paper and follow the loop by hand.
-- Hint 2: defer runs even during a panic, and a "finished" flag makes a late Rollback harmless. Those two ideas together fix WithTx.
-- Hint 3: The order in WithTx is: begin, plan the rollback right away, run the work, then commit only if the work gave no error.
-
+- Hint 1: Start with the example. Trace the writes to ana by hand, and ask which old value must come back.
+- Hint 2: A panic skips the lines after it. Which Go feature still runs a call when the function ends, even after a panic?
+- Hint 3: In WithTx, start the transaction, plan the rollback right away, run the work, and commit only if the work gave no error.
 ---FILE: store.go (readonly)---
 package main
 

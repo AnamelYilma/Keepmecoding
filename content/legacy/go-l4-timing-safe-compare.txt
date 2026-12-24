@@ -9,61 +9,64 @@ editableLanguage: go
 editableFiles: solution.go
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A parcel locker service lets couriers open locker banks using a secret API key.
-- Standard "==" stops at the first byte that differs. Attackers can send many requests and measure tiny response-time differences to guess the key byte by byte.
-- timing attack = guessing a secret by measuring how long a comparison takes to fail.
-- constant-time comparison = checking every byte in the same amount of work so an early mismatch looks the same as a late one.
-
 GOAL:
-- Write TimingSafeEqual using Go's standard crypto/subtle package so two tokens are compared in constant time.
+- Fix TimingSafeEqual in solution.go. It compares two API keys and checks every byte, without stopping early.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: TimingSafeEqual always returns false, blocking every courier request.
-- Expected: TimingSafeEqual returns true only when both strings have the exact same bytes, using crypto/subtle.ConstantTimeCompare. Unit tests only check boolean results and edge cases, because tests cannot reliably measure nanosecond timing. Using crypto/subtle.ConstantTimeCompare is required by the rules and checked by review.
+THE PROBLEM:
+- A parcel locker app receives pickup requests. Each request carries an API key.
+- A normal string check stops at the first wrong byte. An attacker can measure that delay and learn the key one byte at a time.
+- Right now TimingSafeEqual returns false for every input, so valid keys are refused.
 
-LEARN FIRST:
-- crypto/subtle.ConstantTimeCompare = Go's standard library function that compares two byte slices in constant time and returns 1 if equal, or 0 if not.
-    a := []byte("abc")
-    b := []byte("abc")
-    c := []byte("axc")
-    fmt.Println(subtle.ConstantTimeCompare(a, b) == 1, subtle.ConstantTimeCompare(a, c) == 1) // prints: true false
-- Byte slice conversion = []byte(s) turns a Go string into a slice of bytes so crypto/subtle can inspect it.
-    raw := []byte("hi")
-    fmt.Println(len(raw)) // prints: 2
+EXAMPLE:
+- Input: TimingSafeEqual("test_secret_123", "test_secret_123")
+- Now: false
+- Expected: true
+- Why: both keys are the same, so they match.
 
-BUSINESS LOGIC:
-- Use Go's standard crypto/subtle.ConstantTimeCompare instead of writing a custom loop or using "==". Standard crypto helpers are tested against compiler tricks that might optimize away a hand-rolled loop.
-- ConstantTimeCompare returns 1 for equal slices and 0 for any difference or length mismatch.
-- Two empty strings "" and "" are equal and return true.
-- VerifyToken delegates directly to TimingSafeEqual so all token checks use the same safe path.
+RULES:
+- Two keys match only when they have the same length and the same bytes.
+- Do not stop at the first wrong byte. Check every position, even after a mismatch.
+- Two empty keys match.
+- Text is compared as UTF-8 bytes. "café" written with one e-acute character does not match "cafe" plus a separate accent mark.
+- VerifyToken returns true for the same key and false for a wrong key.
 
-WHERE TO WORK:
-- Edit: solution.go, function TimingSafeEqual (and keep VerifyToken working).
-- Keep both function names and signatures unchanged.
+NEW IDEA:
+- Old way: compare the error text, such as err.Error() == "empty name".
+- Its problem: the text can change or get a typo, and then the check silently fails.
+- The idea: a sentinel error is one shared error value. Check it with errors.Is.
+- How it works: the function returns the same variable, so the caller compares the value, not the words.
+    package main
 
-HOW TO APPROACH THIS:
-1. Import crypto/subtle in solution.go.
-2. Convert both input strings into byte slices.
-3. Pass both byte slices to subtle.ConstantTimeCompare and check whether the result equals 1.
+    import (
+        "errors"
+        "fmt"
+    )
 
-EDGE CASES TO WATCH:
-- Identical tokens -> true.
-- Same length, differ at the last character -> false.
-- Different lengths, such as "test_secret" vs "test_secret_longer" -> false.
-- Empty strings "" and "" -> true.
+    var ErrEmpty = errors.New("empty name")
 
-FINISH CHECKLIST:
-- TimingSafeEqual(a, b) returns true for identical or empty strings and false for any mismatch (tests 1 to 5).
-- VerifyToken(expectedToken, providedToken) uses TimingSafeEqual to accept valid tokens and reject wrong ones (test 4).
+    func checkName(name string) error {
+        if name == "" {
+            return ErrEmpty
+        }
+        return nil
+    }
+
+    func main() {
+        err := checkName("")
+        fmt.Println(errors.Is(err, ErrEmpty)) // prints: true
+    }
+
+WORDS:
+- API key = a secret string that proves an app may call the server.
+- constant time = the work stays the same, whatever the input is.
+- timing attack = guessing a secret by measuring how long a server takes to say no.
+- byte = the smallest unit of stored text. A UTF-8 character can use several bytes.
+- sentinel error = one shared error value that a caller can recognize.
 
 HINTS:
-- Hint 1: Go's standard library already provides constant-time comparison in the crypto/subtle package.
-- Hint 2: subtle.ConstantTimeCompare expects []byte arguments, not string arguments.
-- Hint 3: The order is: convert both strings to byte slices, compare them with the standard constant-time helper, and turn its integer result into a bool.
+- Hint 1: Look at TimingSafeEqual in solution.go. It returns false for every input, even two equal keys.
+- Hint 2: Compare every byte up to the longer key. A missing byte counts as a mismatch. Keep one running result that any difference changes.
+- Hint 3: Work in this order: check the lengths, go through every byte, collect the differences, then return true only when there are none.
 
 ---FILE: solution.go---
 package main

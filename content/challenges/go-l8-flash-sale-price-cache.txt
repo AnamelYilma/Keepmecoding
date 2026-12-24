@@ -9,33 +9,33 @@ editableLanguage: go
 editableFiles: cache.go
 
 ---TASK---
-ACTION:
-FIX BUG
+GOAL:
+- Fix Get and Invalidate in cache.go.
+- Many buyers asking for one price must cause one database load, and old prices must not come back.
 
-REAL-LIFE STORY:
-- A shop runs a flash sale. Thousands of shoppers load the same product page at once.
-- When a cached price expires, hundreds of requests miss the cache together and slam the database at the same time.
-- Worse, when the database briefly fails, the cache saves an empty price of 0 cents. And when a seller updates a price during a slow load, the old load finishes and writes the old price back.
-- cache-aside = the app checks the cache first, and on a miss loads from the database and stores the result.
-- cache miss = when a key is not in the cache or has expired, so the app must load from the database.
-- stampede = when a popular entry expires and many requests miss at once, all hitting the database together.
-- in-flight = a database load that has started and has not finished yet.
-- TTL = time to live, how long a cached price stays fresh before expiring.
-- SKU = stock keeping unit, a product's unique code.
-- generation = a counter per key that goes up on every invalidation, so an older load can tell its result is stale.
+THE PROBLEM:
+- A flash sale page keeps prices in a cache.
+- Busy prices hit the database many times at once. Errors get cached, and updated prices stay old.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Fix cache.go: PriceCache.Get and PriceCache.Invalidate.
-- The question PriceCache.Get answers: can I return a fresh cached price, join a load already running for this SKU, or run one shared load safely?
+EXAMPLE:
+- Input: 5 buyers call Get("hat") at the same moment. The price is not cached.
+- Now: the database is called more than once.
+- Expected: one load, and all 5 get price 500.
+- Why: the other 4 can wait for the first load.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: concurrent misses for the same SKU each call the database loader on their own. Failed loads get saved in the cache as a zero price. An invalidation during a slow load does not stop the old result from being saved.
-- Expected: concurrent misses for the same SKU share one load and wait for its result. Failed loads are never cached, so all waiters get the error and the next call tries again. Invalidating a SKU during a load stops that old load from writing a stale price back.
+RULES:
+- A saved price is used until ttl passes. At exactly ttl, load again.
+- A failed load is not saved. Every waiting caller gets that error, and the next call tries again.
+- If Invalidate runs during a load, do not save that result. The waiting caller still gets it.
+- Different SKUs load at the same time. One slow SKU must not block another.
+- With ttl 0 nothing is saved. Invalidate on an unknown SKU is safe.
+- Waiters(sku) counts the callers waiting for a load, not the one loading. InFlightCount is 0 when no load runs.
 
-LEARN FIRST:
-- singleflight = a guard that makes concurrent callers for the same key share one load.
-- WaitGroup = a Go counter (sync.WaitGroup) where one goroutine calls Done() when work finishes and others call Wait() until it is done.
-- sync.WaitGroup + sync.Mutex = a hand-rolled singleflight guard. Store a job pointer with wg.Add(1) under the mutex, unlock while the work runs, save the result, then call wg.Done().
+NEW IDEA:
+- Old way: each worker does the same slow job for itself.
+- Its problem: ten workers mean ten copies of the same work.
+- The idea: one does the work and the others wait on a sync.WaitGroup.
+- How it works: Wait blocks until Done is called. Then every waiter reads the shared result.
     package main
 
     import (
@@ -43,81 +43,28 @@ LEARN FIRST:
         "sync"
     )
 
-    type job struct {
-        wg  sync.WaitGroup
-        val int
-    }
-
     func main() {
-        var mu sync.Mutex
-        inFlight := map[string]*job{}
-        runs := 0
-
-        fetch := func(k string) int {
-            mu.Lock()
-            if j, ok := inFlight[k]; ok {
-                mu.Unlock()
-                j.wg.Wait()
-                return j.val
-            }
-            j := &job{}
-            j.wg.Add(1)
-            inFlight[k] = j
-            mu.Unlock()
-
-            runs++
-            j.val = 42
-            j.wg.Done()
-
-            mu.Lock()
-            delete(inFlight, k)
-            mu.Unlock()
-            return j.val
-        }
-
-        fmt.Println(fetch("a"), runs) // prints: 42 1
+        var soup sync.WaitGroup
+        var taste string
+        soup.Add(1)
+        go func() {
+            taste = "salty"
+            soup.Done()
+        }()
+        soup.Wait()
+        fmt.Println(taste) // prints: salty
     }
 
-BUSINESS LOGIC:
-- A cache hit within TTL returns the stored price without calling the loader. The exact expiry moment counts as expired so stale prices never linger.
-- Concurrent misses for the same SKU share one loader call. Otherwise one hot item expiring can knock over the database.
-- Never hold the mutex while calling the loader. Different SKUs must load in parallel, and Invalidate must not wait behind a slow database query.
-- Failed loads must never be cached. Every caller waiting on that load gets the error, and the next Get tries the loader again.
-- Invalidating a SKU while a load is running must block that old load from writing a stale value back. Use a per-SKU generation number checked before writing.
-
-TARGET BOUNDARY:
-- Edit: cache.go, methods Get and Invalidate on PriceCache. Keep Waiters and InFlightCount working.
-- Reference: types.go has Price, Loader, ErrDBDown, and deterministic test helpers. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- At most one loader call runs at a time per SKU (unless an invalidation replaced it).
-- Two different SKUs never block each other while loading.
-- An error from the loader is never stored as a valid price.
-- A price saved before an invalidation never overwrites the cache after that invalidation.
-
-HOW TO APPROACH THIS:
-1. Read Get from top to bottom and trace what happens when two goroutines miss on the same SKU at the same time.
-2. Check where the mutex is locked and unlocked. Make sure the loader runs outside the lock, while in-flight lookup, waiter counting, and cleanup happen inside it.
-3. Ask what happens when the loader returns a non-nil error. Both the waiter result and the cache map write need care.
-4. Track a generation counter per SKU. Read it before the load starts, bump it in Invalidate, and compare before saving to items.
-
-EDGE CASES & CONSTRAINTS:
-- Hit before expiresAt -> returns cached Price, 0 loader calls.
-- Call at exact expiresAt -> treated as expired, calls loader again.
-- 5 concurrent misses for the same SKU -> 1 loader call, all 5 get the same Price.
-- Loader returns an error -> all 5 waiters get the error, cache stays empty, next call retries.
-- Invalidate called while a load is running -> old load finishes without writing to items; next Get loads fresh data.
-- ttl <= 0 -> never serves from cache, always loads fresh.
-
-FINISH CHECKLIST:
-- Get shares one in-flight load per SKU and never holds mu during c.load (tests 2, 5).
-- Get never caches errors and passes the error to all waiters (test 3).
-- Invalidate bumps the generation and clears both items and inflight so stale loads never write back (test 4).
+WORDS:
+- cache = a saved copy of data, so the database is asked less.
+- ttl = how long a saved copy may be used.
+- SKU = the shop's code for one product.
+- in-flight = started and not finished yet.
 
 HINTS:
-- Hint 1: Look at c.inflight in cache.go. It is declared on PriceCache, but Get never checks or writes it.
-- Hint 2: Store a new inflightCall with wg.Add(1) while holding mu, then unlock mu before calling c.load. Increment call.waiters under mu when a caller joins an existing load, and set call.val and call.err before calling call.wg.Done().
-- Hint 3: The order in Get is: check items, then check inflight, else register your call and read the key's generation under mu. Unlock, run the loader, publish the result, and wake waiters. Then re-lock mu to clean up inflight only if it is still your call, and save to items only when there is no error and the generation still matches.
+- Hint 1: Look at what Get does between the two locks. The struct already has unused fields.
+- Hint 2: Remember which SKUs are loading now, and whether a price changed since a load began.
+- Hint 3: Work in this order: fresh copy, join a running load, start one, then decide what to save and wake the waiters.
 
 ---FILE: types.go (readonly)---
 package main

@@ -9,71 +9,41 @@ editableLanguage: typescript
 editableFiles: src/audit.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A hospital IT admin updates a nurse's staff account, such as changing their ward or resetting their password.
-- When a mistake or breach happens later, the security team checks the log to see who changed what and when.
-- Today the log saves nothing. If someone writes a raw password into the log, that is a serious breach too.
-- audit log = a permanent record of who changed what and when, used to investigate problems later.
-- diff = a list of only the differences between the old values and the new values.
-- redact = replace a secret value with "[REDACTED]" so investigators see that it changed without seeing the secret.
-- case-insensitive = matching text whether letters are uppercase or lowercase, so "Password" matches "password".
-
 GOAL:
-- Write isSensitiveField and buildAuditEntry. Together they answer: which fields changed, and what is safe to write in the log?
+- Write isSensitiveField and buildAuditEntry in src/audit.ts.
+- Together they list which fields changed, and hide any secret value in the log.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: isSensitiveField always returns false, and buildAuditEntry returns an empty changes list.
-- Expected: buildAuditEntry records only fields that changed, uses "missing" for added or removed fields, redacts secrets, and sorts changes by field name.
+THE PROBLEM:
+- A hospital IT admin changes a nurse's account, such as their ward or password.
+- Later, the security team reads the audit log to see who changed what.
+- Right now the log saves no changes at all.
 
-LEARN FIRST:
-- Set = a collection with no duplicates. Combine keys from two objects and sort them so the order is always the same.
-    const a = { color: "red", size: "M" };
-    const b = { size: "L", price: 10 };
-    const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
-    console.log(keys.join(", ")); // prints: color, price, size
-- Case-insensitive match = turn both strings to lowercase with ".toLowerCase()" before comparing, so "PIN" matches "pin".
-    const blocked = new Set(["pin", "cvv"]);
-    console.log(blocked.has("PIN".toLowerCase())); // prints: true
+EXAMPLE:
+- Input: the field email, with value "n@clinic.test", is removed in the after object.
+- Now: the changes list is empty.
+- Expected: one change with field "email", oldValue "n@clinic.test" and newValue "missing".
+- Why: a removed field shows "missing" as its new value, so an investigator can tell it apart from an edit.
 
-BUSINESS LOGIC:
-- Only fields whose value really changed appear in changes. If ward stayed "ER", do not log it, because unchanged fields hide real changes in noise.
-- Added and removed fields count as changes. Use "missing" for oldValue when a field is added, and for newValue when a field is removed, so investigators can tell an addition apart from an edit.
-- Compare values strictly so 1 and "1", or null and a missing key, count as different. A type change or clearing a field is a real change.
-- Sensitive fields (password, token, apiKey, ssn, secret, matched case-insensitively by exact name) must show "[REDACTED]" for both oldValue and newValue when they change. Investigators must know a password changed without seeing the old or new password.
-- If a sensitive field did not change, do not log it at all.
-- Values are simple primitives (string, number, boolean, or null). Nested objects are out of scope.
-- Sort changes by field name (standard alphabetical sort). Comparing logs across two servers is hard if the same change prints in a different order.
-- Keep actor and at as passed in, so every entry records who made the change and when.
+RULES:
+- Only fields whose value really changed are listed. Unchanged fields, even secret ones, are left out.
+- Compare values strictly. 1 and "1" are different. null and a missing key are different.
+- A field that is added shows "missing" as oldValue. A field that is removed shows "missing" as newValue.
+- Secret fields are password, token, apiKey, ssn and secret. Their names match in any letter case, so "Password" counts.
+- A changed, added or removed secret shows "[REDACTED]" as both oldValue and newValue.
+- Changes are sorted by field name in plain code order, so capital letters come before small ones.
+- If nothing changed, changes is an empty list.
+- actor and at are returned as they were given.
 
-WHERE TO WORK:
-- Edit: src/audit.ts, functions isSensitiveField and buildAuditEntry.
-- Reference: src/types.ts has FieldChange, AuditEntry, and SENSITIVE_FIELDS. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Start with isSensitiveField. Turn the field name lowercase before checking SENSITIVE_FIELDS.
-2. Collect every key from both before and after, remove duplicates, and sort the list.
-3. For each key, read whether it exists in before and after. Use "missing" when a key is not present.
-4. Skip keys where the old and new values are equal. Otherwise redact sensitive fields and push a FieldChange.
-
-EDGE CASES TO WATCH:
-- Field value is the same in before and after (even a sensitive field like ssn) -> not included in changes.
-- Field added in after -> oldValue is "missing", newValue is the new value. If sensitive, both are "[REDACTED]".
-- Field removed from after -> oldValue is the old value, newValue is "missing". If sensitive, both are "[REDACTED]".
-- Value changes from 1 to "1", or a key with null is removed -> counted as a change (not equal, not missing).
-- Mixed case sensitive field like "Password" or "apiKey" -> both oldValue and newValue become "[REDACTED]".
-- Empty before and after objects -> changes is [].
-
-FINISH CHECKLIST:
-- isSensitiveField(field) returns true for any name in SENSITIVE_FIELDS regardless of letter case (checked via test 2).
-- buildAuditEntry(actor, at, before, after) returns { actor, at, changes } sorted by field with redaction applied (tests 1 to 5).
+WORDS:
+- audit log = a permanent record of who changed what and when.
+- diff = a list of only the differences between the old and new values.
+- redact = replace a secret value with "[REDACTED]" before it is saved.
+- case-insensitive = the same match for uppercase and lowercase letters.
 
 HINTS:
-- Hint 1: Start with isSensitiveField. Turn both the input name and the list entries lowercase before comparing.
-- Hint 2: Be careful when reading a key whose value is null or false. Check whether the key exists on the object instead of testing if the value is truthy.
-- Hint 3: Collect and sort all unique keys from both objects, skip keys where both objects have the same value, then redact any sensitive field when building each change.
+- Hint 1: Start with isSensitiveField. Lowercase both the input name and the list entries before you compare them.
+- Hint 2: Check whether a key exists, not whether its value is truthy. null, false and 0 all look empty but are real values.
+- Hint 3: Collect the keys of both objects without duplicates, then sort them. Skip keys whose values are equal, and redact secret fields as you build each change.
 
 ---FILE: src/types.ts (readonly)---
 export interface FieldChange {

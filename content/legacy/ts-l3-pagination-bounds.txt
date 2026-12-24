@@ -9,69 +9,46 @@ editableLanguage: typescript
 editableFiles: src/solution.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A school library portal lets students search for books ten or twenty at a time.
-- If a broken link or bad script asks for page -5 or limit 50000, the database scans or returns too many rows at once. That slows the whole portal down.
-- pagination = splitting a long list of results into small pages.
-- offset = how many rows to skip before starting the current page.
-
 GOAL:
-- Write parsePagination. It turns unknown page and limit inputs into safe whole numbers and computes the database offset.
+- Write parsePagination in src/solution.ts. It turns the raw page and limit into safe whole numbers, then computes the offset.
+- Return { page, limit, offset } with safe values.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: parsePagination ignores its inputs and always returns page 1, limit 20, offset 0.
-- Expected: Valid numbers are rounded down and clamped to safe bounds, bad inputs fall back to defaults, and offset matches the safe page and limit.
+THE PROBLEM:
+- A school library search lets students page through book results.
+- Right now the function ignores its inputs. A bad page or a huge limit goes straight to the database.
 
-LEARN FIRST:
-- Safe integer parsing = Number.parseInt reads a string into a whole number, and Number.isFinite checks that a number is not NaN or Infinity.
-    function parseSeat(raw: unknown): number {
-      const n = typeof raw === "number" ? raw : Number.parseInt(String(raw), 10);
-      return Number.isFinite(n) ? Math.floor(n) : 1;
-    }
-    console.log(parseSeat("14"), parseSeat("abc")); // prints: 14 1
-- Clamping = Math.max and Math.min keep a number inside an allowed range [low, high].
-    function clampVolume(v: number): number {
-      return Math.max(0, Math.min(100, v));
-    }
-    console.log(clampVolume(-10), clampVolume(150)); // prints: 0 100
+EXAMPLE:
+- Input: parsePagination(2, 25).
+- Now: { page: 1, limit: 20, offset: 0 }
+- Expected: { page: 2, limit: 25, offset: 25 }
+- Why: page 2 starts after the 25 rows of page 1.
 
-BUSINESS LOGIC:
-- Missing or non-numeric page values default to 1, and numbers below 1 clamp up to 1. There is no page zero or negative page in a book list.
-- Decimal page numbers round down to a whole number. A student cannot view half a page.
-- Missing or non-numeric limit values default to 20. That keeps a normal screen fast without forcing every caller to pass a limit.
-- Numeric limit values clamp to the range 1 to 100. Asking for 0 books is useless, and asking for 50000 books can stall the database.
-- Offset is the number of rows before the current page. Page 1 skips 0 rows, and each later page skips one full page per prior page.
+RULES:
+- A page below 1 becomes 1. parsePagination(-1, 500) gives page 1.
+- A page that is not a number, like "invalid", becomes 1.
+- Text that holds a number, like "3", counts as the number 3.
+- A decimal page rounds down. 2.9 becomes page 2.
+- A limit that is missing, or NaN, becomes 20.
+- A limit is kept between 1 and 100. A limit of 0 becomes 1, and 500 becomes 100.
+- Offset is the number of rows on all earlier pages. Page 1 has offset 0.
 
-WHERE TO WORK:
-- Edit: src/solution.ts, function parsePagination.
-- Keep the exported PaginationParams interface and parsePagination signature unchanged.
+NEW IDEA:
+- Old way: Number(text) to turn text into a number.
+- Its problem: text with a unit, like "12px", becomes NaN.
+- The idea: parseInt reads the digits at the start and stops at the first character that is not a digit.
+- How it works: it reads "12" and ignores "px".
+    console.log(Number("12px"), parseInt("12px", 10)); // prints: NaN 12
 
-HOW TO APPROACH THIS:
-1. Convert both unknown inputs into numbers first, without throwing on strings or undefined.
-2. Check whether each parsed value is a finite number before applying bounds.
-3. Apply the minimum bound for page, and both minimum and maximum bounds for limit.
-4. Compute offset from the final safe page and safe limit, not from the raw inputs.
-
-EDGE CASES TO WATCH:
-- parsePagination(2, 25) -> { page: 2, limit: 25, offset: 25 }.
-- parsePagination(-1, 500) -> { page: 1, limit: 100, offset: 0 }.
-- parsePagination("invalid", undefined) -> { page: 1, limit: 20, offset: 0 }.
-- parsePagination("3", 0) -> { page: 3, limit: 1, offset: 2 }.
-- parsePagination(2.9, 100) -> { page: 2, limit: 100, offset: 100 }.
-- parsePagination("2.5", NaN) -> { page: 2, limit: 20, offset: 20 }.
-
-FINISH CHECKLIST:
-- parsePagination(rawPage, rawLimit) returns { page, limit, offset } with safe integers (tests 1 to 5).
-- Invalid inputs use defaults, and out-of-range numbers clamp cleanly (tests 2 to 5).
+WORDS:
+- page = one fixed-size slice of a long list of rows.
+- limit = the most rows one page may show.
+- offset = how many rows to skip before the current page starts.
+- NaN = "not a number", the value that math returns when it fails.
 
 HINTS:
-- Hint 1: Handle number inputs and string or undefined inputs in one helper or expression before checking bounds.
-- Hint 2: Notice that limit 0 is a valid finite number, so it clamps to 1, while "invalid" is not finite and falls back to 20.
-- Hint 3: The order is: parse rawPage and rawLimit, round down and apply defaults or bounds to each, then compute offset and return the object.
-
+- Hint 1: Find parsePagination in src/solution.ts. It ignores its inputs right now.
+- Hint 2: Keep zero apart from text that is not a number. Zero is a number, so it does not get the default.
+- Hint 3: Work in this order: turn each input into a number, handle the values that are not numbers, round the page down, apply the bounds, then compute the offset from the fixed values.
 ---FILE: src/solution.ts---
 export interface PaginationParams {
   page: number;

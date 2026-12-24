@@ -9,86 +9,58 @@ editableLanguage: typescript
 editableFiles: src/retry.ts
 
 ---TASK---
-ACTION:
-BUILD
+GOAL:
+- Write backoffDelay, reasonOf and runWithRetry in src/retry.ts.
+- Together they decide if a failed shipping job tries again, and after how long.
 
-REAL-LIFE STORY:
-- An online shop needs a shipping label for every paid order. A background job asks the shipping company for it.
-- Sometimes the shipping company's server is down for a minute. Today the job tries once and gives up. The parcel never ships, and nobody knows why.
-- Retrying too fast hits the server while it is still down. If 500 jobs retry in the same second, they knock it over again.
-- background job = work the server does later, not while the customer waits on the page.
+THE PROBLEM:
+- A shop needs a shipping label for each paid order. The shipping server is sometimes down for a minute.
+- Today the job tries once and gives up, so the parcel never ships.
+- Retries must wait longer each time, and must not all hit the server at the same moment.
+
+EXAMPLE:
+- Input: backoffDelay after failed try 3, with baseDelayMs 100, maxDelayMs 1000, and random() always 0.5.
+- Now: the wait is 100.
+- Expected: the wait is 200.
+- Why: the wait doubles to 400 before jitter, and half of 400 is 200.
+
+RULES:
+- The first wait is baseDelayMs. Each failure doubles the wait before jitter.
+- The wait before jitter never goes above maxDelayMs.
+- Jitter takes random() times that wait, rounded down. A random value of 0 gives a wait of 0.
+- maxAttempts counts every try, the first one included. maxAttempts 3 gives 3 tries and 2 waits.
+- Each try passes its try number (1, 2, 3...) to the job.
+- A job that works returns status "done", with its value and the attempts used.
+- No wait happens after the last try.
+- A PermanentError is never retried. It goes to the dead letters at once, with no wait.
+- When the job gives up, write one dead letter with the job id, the attempts and the reason. Then return status "dead".
+- reasonOf returns the message of an Error. Any other thrown value becomes its text, like "carrier said no".
+- maxAttempts below 1 still gives one try.
+
+NEW IDEA:
+- Old way: check the error with typeof or by reading its message.
+- Its problem: a plain string and a real error look the same, and a wrong check gives a wrong answer.
+- The idea: instanceof checks which class made the object. A class with a name is safe to check.
+- How it works: after the check, TypeScript knows the error has that class, so its fields are safe to read.
+    class Gone extends Error {}
+    function label(err: unknown): string {
+      if (err instanceof Gone) return "gone: " + err.message;
+      return "other: " + String(err);
+    }
+    console.log(label(new Gone("bike"))); // prints: gone: bike
+    console.log(label(42)); // prints: other: 42
+
+WORDS:
 - retry = try the same job again after it failed.
-- backoff = wait longer after each failure: 100 ms, then 200 ms, then 400 ms.
-- jitter = making the wait a bit random, so jobs do not all come back at the same moment.
-- dead letter queue = a list of jobs we gave up on. A support person reads it and fixes each one by hand.
+- backoff = wait longer after each failure, like 100 ms, then 200 ms, then 400 ms.
+- jitter = a random part of the wait, so jobs do not all come back at once.
+- dead letter = a record of a job we gave up on. A support person fixes it by hand.
 - permanent error = an error that trying again cannot fix, like an address with no house number.
 
-GOAL:
-- Write backoffDelay, reasonOf and runWithRetry. Together they answer one question: should this job try again, and after how long?
-
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: runWithRetry calls the job once. If that fails, the error escapes and the order is lost. backoffDelay always says baseDelayMs.
-- Expected: a job that fails for a short time gets more tries, with a growing random wait between them.
-- Expected: a job that can never work goes to the dead letter queue at once. A job that runs out of tries goes there too, with the reason.
-
-LEARN FIRST:
-- instanceof = asks "was this object made by this class?". In a catch block the error has type unknown. After an instanceof check, TypeScript lets you use that class.
-    class TooColdError extends Error {}
-    function describe(err: unknown): string {
-      if (err instanceof TooColdError) return "cold: " + err.message;
-      if (err instanceof Error) return "other: " + err.message;
-      return "not an Error: " + String(err);
-    }
-    console.log(describe(new TooColdError("-40 C"))); // prints: cold: -40 C
-    console.log(describe("oops")); // prints: not an Error: oops
-- Injected helper = a tool the function gets as a parameter, like sleep or random. A test passes a fake one. The test then runs at once and gives the same answer every time.
-    async function boil(sleep: (ms: number) => Promise<void>): Promise<string> {
-      await sleep(5000);
-      return "tea ready";
-    }
-    const waited: number[] = [];
-    const fakeSleep = async (ms: number) => { waited.push(ms); };
-    boil(fakeSleep).then((t) => console.log(t, "after", waited.join(", "), "ms"));
-    // prints: tea ready after 5000 ms
-
-BUSINESS LOGIC:
-- maxAttempts counts every try, the first one included. With maxAttempts 3 the job runs at most 3 times, not 4. The shipping company bills each call.
-- The wait doubles after each failure, starting at baseDelayMs: 100, 200, 400, 800. A server that is still down after a short wait needs a longer one.
-- The wait never grows past maxDelayMs. Without a limit, try 20 would wait for days and the customer would never get the parcel.
-- The real wait is random() times the limited wait, rounded down. If 500 jobs failed in the same second, they now come back at different times.
-- Never wait after the last try. Nothing comes next, so the wait only blocks the worker.
-- A PermanentError is never retried. A wrong address is still wrong 100 ms later, and each call costs money.
-- When we give up, push one entry to deps.deadLetters with the job id, the number of tries and the reason. A job must never disappear without a trace.
-- The reason is the error's message. If the job threw something that is not an Error, like a plain string, use that value as text.
-- maxAttempts below 1 is a config mistake. Treat it as 1, so every paid order gets at least one try.
-
-WHERE TO WORK:
-- Edit: src/retry.ts, functions backoffDelay, reasonOf and runWithRetry.
-- Reference: src/types.ts has RetryPolicy, RetryDeps, JobResult, DeadLetter and the PermanentError class. It also has fakeDeps and flakyJob, the fakes the tests use. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Start with backoffDelay. It is pure math. Check it with attempts 1 to 5 on paper before you write the loop.
-2. In runWithRetry, each try has three possible ends. It worked. It failed but may work later. It failed for good.
-3. Before you sleep, ask: is there a next try at all?
-4. Make sure every way out of the function that is not a success writes exactly one dead letter.
-
-EDGE CASES TO WATCH:
-- backoffDelay(1..5), base 100, max 1000, random 0.5 -> 50, 100, 200, 400, 500.
-- backoffDelay(5), base 100, max 1000, random 0.999 -> 999 (the limit applies before jitter).
-- Job fails twice, maxAttempts 3 -> done after 3 tries, waits [50, 100], no dead letter.
-- Job always fails, maxAttempts 3 -> dead after 3 tries, only 2 waits, 1 dead letter.
-- Job throws PermanentError on try 1 -> dead after 1 try, no waits.
-- maxAttempts 0 and the job throws the string "carrier said no" -> dead after 1 try, reason "carrier said no".
-
-FINISH CHECKLIST:
-- backoffDelay(failedAttempt, policy, random) returns the wait in ms (test 1, and the waits in tests 2 and 3).
-- reasonOf(err) returns readable text for an Error or for any other thrown value (tests 3 to 5).
-- runWithRetry(jobId, job, policy, deps) returns a done or dead JobResult and writes dead letters (tests 2 to 5).
-
 HINTS:
-- Hint 1: Keep the try number in one variable. Pass it to the job, to backoffDelay and to the result, so all three always agree.
-- Hint 2: Inside catch, check for PermanentError first. Then check if a next try exists before you call sleep.
-- Hint 3: The shape is a loop over try numbers. Each pass is try, then catch, then maybe sleep. After the loop, write the dead letter and return the dead result.
+- Hint 1: Keep the try number in one variable. Pass the same number to the job, to the wait and to the result.
+- Hint 2: In the failure part, check for a permanent error first. Then check if another try is left before any wait.
+- Hint 3: Use a loop over the try numbers. Each pass tries the job, catches its error, and then waits or gives up. After the loop, write one dead letter.
 
 ---FILE: src/types.ts (readonly)---
 // PermanentError means "trying again will not help", for example a bad address.

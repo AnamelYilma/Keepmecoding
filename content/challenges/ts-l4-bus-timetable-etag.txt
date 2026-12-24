@@ -9,74 +9,52 @@ editableLanguage: typescript
 editableFiles: src/timetable.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A city bus app runs on cheap phones with slow mobile data. Riders open the Route 42 timetable every morning.
-- Most mornings the times have not changed. Sending the full timetable again costs riders mobile data money and makes the screen load slowly.
-- header = an extra key-value line sent with an HTTP request or response, like a label on an envelope.
-- ETag = a short fingerprint of a response body, wrapped in double quotes, like `"a1b2c3d4"`. The server sends it in a header.
-- If-None-Match = the request header where the phone sends back the ETag it already saved.
-- conditional GET = a GET request that asks the server to send the data only if it changed since the saved ETag.
-- 304 Not Modified = the HTTP status that tells the phone: nothing changed, reuse your saved copy. The server sends no body, saving data.
-- Cache-Control = the response header that tells the phone how many seconds it can reuse a saved copy before checking again.
-- weak tag = an ETag starting with `W/`, like `W/"a1b2c3d4"`. A middle server (proxy) adds `W/` when it shrinks a file for slow networks, meaning the content is the same even if the bytes changed slightly.
-
 GOAL:
-- Write matchesIfNoneMatch and serveTimetable. Together they answer one question: did the timetable change since the phone's last visit?
+- Write matchesIfNoneMatch and serveTimetable in src/timetable.ts.
+- Together they decide if the timetable changed since the last visit, and what to send back.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: serveTimetable always returns 200 with the full timetable body and no caching headers, even when the phone already has the latest copy.
-- Expected: when If-None-Match matches the current ETag, serveTimetable returns 304 with an empty body and still sends ETag and Cache-Control. When the timetable changed or no tag matches, it returns 200 with the body and headers.
+THE PROBLEM:
+- A bus app runs on cheap phones with slow data. Riders open the timetable every morning.
+- Most days it has not changed, but the full timetable is sent again.
 
-LEARN FIRST:
-- Header names are case-insensitive = `"If-None-Match"`, `"if-none-match"`, and `"IF-NONE-MATCH"` all mean the same header. Compare lowercased keys.
-- Weak comparison for GET = strip a leading `W/` before comparing two tags, so `W/"abc"` matches `"abc"`.
-    function stripWeak(tag: string): string {
-      const trimmed = tag.trim();
-      return trimmed.startsWith("W/") ? trimmed.slice(2) : trimmed;
-    }
-    const list = 'W/"old", "abc"'.split(",").map(stripWeak);
-    console.log(list); // prints: [ '"old"', '"abc"' ]
-    console.log(list.includes('"abc"')); // prints: true
+- Right now every request gets the full timetable, with no cache headers.
 
-BUSINESS LOGIC:
-- Compute the current ETag from the body using the readonly `fingerprint` helper, wrapped in double quotes (`"` + hash + `"`). Without quotes, browsers and proxies treat the ETag as invalid.
-- Look up `If-None-Match` case-insensitively in the request headers. Phones and middle servers often lowercase header names.
-- `If-None-Match` may contain several tags separated by commas and spaces, or `*` which matches any resource. A phone may hold more than one saved tag.
-- Treat weak tags (`W/"..."`) as matching their strong form (`"..."`) on GET. A middle server may weaken a tag when it compresses data, and the phone should still save data with a 304.
-- Reject unquoted tags from a broken client (like `abc` without quotes) or partial matches. Only an exact quoted tag (with optional `W/`) or `*` matches.
-- A 304 response must have an empty body `""`, but must still include `ETag` and `Cache-Control`. Sending the body wastes mobile data, and dropping the headers breaks the phone's cache timer.
-- When the body changes, `fingerprint` produces a new ETag, so the old tag no longer matches and the server returns 200 with the new body and new ETag.
+EXAMPLE:
+- Input: the phone sends If-None-Match as '"stale", W/"<current tag>"'. The timetable is unchanged.
+- Now: status 200 with the full timetable, and no Cache-Control header.
+- Expected: status 304 with an empty body. ETag and Cache-Control are still sent.
+- Why: one tag in the list matches the current tag, so the phone's saved copy is still good.
 
-WHERE TO WORK:
-- Edit: src/timetable.ts, functions matchesIfNoneMatch and serveTimetable.
-- Reference: src/types.ts has TimetableResponse, CACHE_CONTROL, and fingerprint. Do not change it.
+RULES:
+- The current ETag is the body's fingerprint, wrapped in double quotes.
+- The header name is found in any letter case, like "if-none-match" or "IF-NONE-MATCH".
+- If-None-Match can hold several tags separated by commas. Spaces around each tag are ignored, and empty pieces are ignored.
+- A tag with a W/ prefix matches the same tag without it.
+- "*" matches any timetable, even with spaces around it.
+- Tags must match exactly. A tag that only contains the current tag, or an unquoted tag, does not match.
+- A missing or spaces-only header gives status 200.
+- A match gives status 304 with an empty body. ETag and Cache-Control are still sent.
+- No match gives status 200 with the full body, ETag and Cache-Control.
 
-HOW TO APPROACH THIS:
-1. Start with matchesIfNoneMatch: split the header on commas, trim each piece, and check for `*` or a match after removing `W/`.
-2. Write a small helper to read a header by name without caring about uppercase or lowercase.
-3. In serveTimetable, build the quoted ETag and the response headers (`ETag` and `Cache-Control`) once.
-4. Check matchesIfNoneMatch and return either the 304 empty-body response or the 200 full-body response.
+NEW IDEA:
+- Old way: check the whole text as one value.
+- Its problem: a list like "a, b" is one long string, so no single item can match.
+- The idea: split the text into pieces, clean each piece, and drop the empty ones.
+- How it works: split makes the pieces, trim removes the spaces, and filter(Boolean) drops empty strings.
+    const items = " red , , blue ,".split(",").map((s) => s.trim()).filter(Boolean);
+    console.log(items.length, items[1]); // prints: 2 blue
 
-EDGE CASES TO WATCH:
-- Missing, empty, or whitespace-only `If-None-Match` header -> 200 with full body and headers.
-- Lowercase `"if-none-match"` or mixed-case header -> still found and checked.
-- `If-None-Match: "old", W/"<current>"` -> matches weak tag in a list -> 304 with `""` body.
-- Trailing comma like `"old", ` -> empty piece is ignored, does not match.
-- Unquoted tag like `a1b2c3d4` or substring like `"ab"` vs `"abc"` -> does not match -> 200 with valid quoted ETag.
-- `If-None-Match:  * ` -> matches anything -> 304 with `""` body.
-- Body changed since last request -> old ETag does not match new ETag -> 200 with new body and new ETag.
-
-FINISH CHECKLIST:
-- matchesIfNoneMatch(headerValue, currentEtag) handles comma lists, spaces, `*`, and `W/` weak tags without substring matching (tests 2, 3, 5).
-- serveTimetable(requestHeaders, body) returns 200 or 304 with quoted `ETag`, `Cache-Control`, and empty body on 304 (tests 1 to 5).
+WORDS:
+- ETag = a short fingerprint of a response body, in double quotes.
+- If-None-Match = the request header where the phone sends back the ETag it saved.
+- 304 Not Modified = "nothing changed, reuse your saved copy". It has no body.
+- weak tag = an ETag with a W/ prefix. A middle server adds it when it shrinks a file.
+- Cache-Control = the header that says how long a saved copy may be reused.
 
 HINTS:
-- Hint 1: An empty or undefined `If-None-Match` string should return false right away in matchesIfNoneMatch.
-- Hint 2: Both sides of the comparison should have any `W/` prefix stripped, or you can strip `W/` from each candidate before comparing to the strong `currentEtag`.
-- Hint 3: Build the quoted ETag and response headers first in serveTimetable. Next, look up the request header ignoring case, check for a match, and return 304 with an empty body or 200 with the full body.
+- Hint 1: An empty or missing If-None-Match value should return false at once.
+- Hint 2: The header can hold several tags. Clean each one, and remove any W/ prefix, before you compare it with the current ETag.
+- Hint 3: In serveTimetable, build the quoted ETag and the two response headers first. Then find If-None-Match ignoring case, check it, and return 304 with an empty body or 200 with the full body.
 
 ---FILE: src/types.ts (readonly)---
 export interface TimetableResponse {

@@ -9,80 +9,53 @@ editableLanguage: typescript
 editableFiles: src/flags.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A school learning app is launching a new video lesson player. The team wants to turn it on for 20% of students first, then raise it to 50%, then 100%.
-- If the app picked students at random on each page load, a student would see the new player in the morning and the old player after lunch.
-- If every flag used the same bucket without the flag name, the same 20% of students would test every unfinished feature.
-- feature flag = a switch that turns a new feature on for some users without a new code release.
-- rollout = turning a new feature on for a growing slice of users over time.
-- hash = a math function that turns text into a number. A stable hash always gives the same number for the same text.
-- bucket = a number from 0 to 99 assigned to one user for one flag.
-- monotonic = raising the rollout percent keeps every user who was already in, without kicking anyone out.
-
 GOAL:
-- Write fnv1a32, getBucket, and evaluateFlag in src/flags.ts.
-- Together they answer one question: should this student see the feature, and why?
+- Write fnv1a32, getBucket and evaluateFlag in src/flags.ts.
+- Together they decide if one student sees a new feature, and why.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: all three functions are empty stubs that return 0 or false.
-- Expected: fnv1a32 computes the 32-bit FNV-1a hash, getBucket maps flagKey + ":" + userId to 0..99, and evaluateFlag applies all rollout rules.
+THE PROBLEM:
+- A school app turns a new lesson player on for 20% of students, then 50%, then 100%.
+- A student must not flip between the old and new player on each page load.
+- Right now all three functions are stubs, so every student is turned off.
 
-LEARN FIRST:
-- FNV-1a = a fast, standard hash formula that starts at 2166136261 and mixes each byte with prime 16777619.
-- unsigned = zero or positive only, never negative.
-- modulo (%) = the remainder after dividing two numbers. Hash % 100 shrinks a big hash into 0 to 99.
-- JavaScript numbers are floats, so 32-bit multiply needs Math.imul(h, 16777619) >>> 0 to wrap at 32 bits and stay unsigned (same numbers as Go hash/fnv New32a for ASCII text).
-    function toyHash(text: string): number {
-      let h = 2166136261;
-      for (let i = 0; i < text.length; i++) {
-        h ^= text.charCodeAt(i);
-        h = Math.imul(h, 16777619) >>> 0;
-      }
-      return h >>> 0;
-    }
-    console.log(toyHash("cat")); // prints: 108289031
-- Never use Math.random() for a rollout. Random values are not repeatable across requests.
+EXAMPLE:
+- Input: flag lesson_player at percent 10, and student u21, whose bucket is 15.
+- Now: every student gets reason "disabled" and bucket null.
+- Expected: enabled is false, reason is "percent_off", bucket is 15.
+- Why: 15 is not below 10, so u21 is outside the 10% rollout.
 
-BUSINESS LOGIC:
-- Hash the flag key and user ID together as `${flagKey}:${userId}`. Including the flag key gives each feature its own independent 0..99 buckets.
-- A student is in the percentage rollout only when bucket < flag.percent. Using <= would let bucket 0 in when percent is 0.
-- Raising percent from 10 to 20 is monotonic because the student's bucket never changes.
-- A disabled flag (enabled is false) returns enabled: false with reason "disabled", even if the student is on the allow list. That is the emergency kill switch.
-- An empty userId returns enabled: false with reason "invalid_user" so missing IDs do not share one bucket.
-- Explicit deny and allow lists beat the percentage. Deny beats allow, so a blocked student cannot sneak in through a beta list, returning reason "denied" or "allowed" with bucket: null.
-- Percent 0 or less means nobody gets in by percentage ("percent_off"). Percent 100 or more means everyone not denied gets in ("percent_on").
+RULES:
+- The hashed text is the flag key, a colon, then the user id, like "lesson_player:u21". Each feature gets its own buckets.
+- fnv1a32 is the standard FNV-1a 32-bit hash, so "cat" gives 108289031.
+- A bucket is a number from 0 to 99. The same text always gives the same bucket.
+- A student is in the percent rollout only when the bucket is below percent. Bucket 0 is out at percent 0.
+- Percent 0 or less: nobody is in by percent, reason "percent_off". Percent 100 or more: everyone not denied is in, reason "percent_on".
+- Raising percent from 10 to 20 keeps everyone already in. Their bucket never changes.
+- A disabled flag is always off, reason "disabled", even for an allowed student.
+- An empty user id gives reason "invalid_user", so missing ids never share one bucket.
+- A student in both lists is "denied". Deny beats allow and beats 100 percent.
+- An allowed student is in at any percent, reason "allowed".
+- Bucket is null for disabled, invalid_user, denied and allowed. It has a number for percent_on and percent_off.
 
-WHERE TO WORK:
-- Edit: src/flags.ts, functions fnv1a32, getBucket, and evaluateFlag.
-- Reference: src/types.ts has FeatureFlag, RolloutReason, and RolloutDecision. Do not change it.
+NEW IDEA:
+- Old way: multiply two numbers with the * sign and keep the result.
+- Its problem: the result grows past 32 bits, so the low bits are no longer right.
+- The idea: Math.imul multiplies two numbers as 32-bit integers and keeps only the low 32 bits.
+- How it works: the result can be negative. Adding ">>> 0" turns it into an unsigned number from 0 up.
+    console.log(Math.imul(65536, 65536)); // prints: 0
+    console.log(Math.imul(-1, 5) >>> 0); // prints: 4294967291
 
-HOW TO APPROACH THIS:
-1. Build fnv1a32 first and check that "cat" gives 108289031, matching Go's hash/fnv.
-2. Build getBucket(flagKey, userId) using the colon separator and % 100.
-3. In evaluateFlag, check overrides in strict order: disabled, empty userId, deny list, allow list.
-4. Compute the bucket once, handle percent <= 0 and >= 100, then compare bucket < flag.percent.
-
-EDGE CASES TO WATCH:
-- Same flag and student called twice -> identical decision and bucket every time.
-- Different flags ("lesson_player" vs "quiz_timer") for student "u21" -> different buckets (15 vs 62).
-- Raising percent from 10 to 20 -> students already in at 10% (buckets 0 to 9) stay in at 20%.
-- Percent 0 or -5 with bucket 0 ("u51" on "lesson_player") -> enabled: false, reason: "percent_off", bucket: 0.
-- Percent 100 or 150 with bucket 99 ("u83" on "lesson_player") -> enabled: true, reason: "percent_on", bucket: 99.
-- Enabled false with student in allow -> enabled: false, reason: "disabled", bucket: null.
-- Student in both allow and deny -> enabled: false, reason: "denied", bucket: null.
-
-FINISH CHECKLIST:
-- fnv1a32(text) returns an unsigned 32-bit FNV-1a hash matching Go (test 1).
-- getBucket(flagKey, userId) returns 0..99 from flagKey + ":" + userId (test 2).
-- evaluateFlag(flag, userId) enforces all override and percentage rules (tests 1, 3, 4).
+WORDS:
+- feature flag = a switch that turns a feature on for some users, without a new release.
+- rollout = turning a feature on for a bigger share of users over time.
+- hash = a math function that turns text into a number. The same text gives the same number.
+- bucket = a number from 0 to 99 that one student gets for one flag.
+- allow list and deny list = user ids that always get in, or always stay out.
 
 HINTS:
-- Hint 1: Start with fnv1a32 and verify it on "cat" first. Mix each character code into the running 32-bit unsigned total.
-- Hint 2: In evaluateFlag, check the kill switch, empty userId, deny list, and allow list before computing any bucket.
-- Hint 3: After the override checks, compute the bucket once, handle percent at or below 0 and at or above 100, then compare the bucket to percent.
+- Hint 1: Check fnv1a32 on the word "cat" first. The right answer is in the RULES.
+- Hint 2: Check the kill switch, the empty user id, the deny list and the allow list before you compute any bucket.
+- Hint 3: After the override checks, compute the bucket once. Then handle percent 0 or less and 100 or more, and compare the bucket with percent.
 
 ---FILE: src/types.ts (readonly)---
 export interface FeatureFlag {

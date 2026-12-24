@@ -9,76 +9,50 @@ editableLanguage: typescript
 editableFiles: src/upload.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A school portal lets students upload homework as a photo or a PDF. Teachers open these files on school computers.
-- Today the portal only looks at the file name. A student can rename a Windows program to "essay.pdf", and it is saved and shown to a teacher.
-- A phone can also send a cut-off file after a bad connection. The teacher then opens a broken file and the student loses marks.
-- file extension = the end of the name, like ".pdf". Anyone can change it, so it proves nothing.
-- magic bytes = the first few bytes inside a file. Each file type always starts with the same ones. A PNG photo always starts with the byte 0x89 and then the letters "PNG".
-- signature = the list of magic bytes for one file type.
-- mime = the standard name of a file type, like "image/png". The browser uses it to know how to open the file.
-
 GOAL:
-- Write startsWith, detectKind and checkUpload. Together they answer one question: what is this file really, and may we save it?
+- Write startsWith, detectKind and checkUpload in src/upload.ts. Together they decide what a homework file really is, from its first bytes, and whether it may be saved.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: checkUpload trusts the file name. "essay.pdf" is accepted even when the bytes inside are a program.
-- Current: empty files and huge files are accepted too.
-- Expected: the file name is ignored. The type comes only from the first bytes of the file.
-- Expected: empty files and files bigger than maxBytes get a clear error code.
+THE PROBLEM:
+- A school portal lets students upload homework as a photo or a PDF. Teachers open these files on school computers.
+- Today the portal only reads the file name. A program renamed to "essay.pdf" is saved and shown to a teacher.
 
-LEARN FIRST:
-- Uint8Array = a list of bytes. Each item is a whole number from 0 to 255.
-- Hex number = a way to write a number with 0-9 and a-f. 0xff is 255, 0x50 is 80. File formats are usually described in hex.
-- Reading past the end of a Uint8Array does not crash. You get undefined, which is not equal to any number.
-    const word = new TextEncoder().encode("Hi!");
-    console.log(word.length, word[0], word[1]); // prints: 3 72 105
-    console.log(0x48 === word[0]); // prints: true
-    console.log(word[7], word[7] === 0); // prints: undefined false
-    let total = 0;
-    for (let i = 0; i < word.length; i++) total += word[i];
-    console.log(total); // prints: 210
+EXAMPLE:
+- Input: checkUpload("essay.pdf", a 50 byte file that starts with the bytes 0x4d 0x5a, "MZ", 1000).
+- Now: ok, with kind "pdf", because the name decides.
+- Expected: code "unknown_type".
+- Why: the first bytes say this is a Windows program, and the name is ignored.
 
-BUSINESS LOGIC:
-- Never use the file name to decide the type. Anyone can rename any file, so the name is only a label.
-- Decide the type from the signature table in types.ts. Only PNG, JPEG and PDF are in it, because teachers only need photos and documents.
-- A file matches a signature only if every signature byte is there, in order, from the first byte. A file shorter than its signature does not match. It is a cut-off file.
-- Bytes after the signature can be anything. They are the photo or the text itself.
-- An empty file gets "empty". The student pressed upload before the phone finished, and should hear that clearly.
-- A file bigger than maxBytes gets "too_large". A file of exactly maxBytes is fine. One huge upload should not fill the school's disk.
-- Check empty and size before the type. These checks are cheap, and the student gets the most useful error first.
-- A file that matches no signature gets "unknown_type". When we are not sure what a file is, we do not keep it.
+RULES:
+- Ignore the file name. The type comes only from the first bytes of the file.
+- Only PNG, JPEG and PDF are allowed. Their signatures are in src/types.ts.
+- A file has a type only when every signature byte matches, in order, from the first byte.
+- A file shorter than its signature does not match. It is a cut-off file.
+- Bytes after the signature can be anything.
+- If the bytes show a type, that type is used, even if the name says something else. A PNG named "scan.pdf" is saved as png.
+- An empty file gives code "empty".
+- A file bigger than maxBytes gives code "too_large". A file of exactly maxBytes is fine.
+- Check empty first, then size, then the type.
+- A file that matches no signature gives code "unknown_type".
 
-WHERE TO WORK:
-- Edit: src/upload.ts, the functions startsWith, detectKind and checkUpload.
-- Reference: src/types.ts has the SIGNATURES table, the result types, and the fakeFile test helper. Do not change it.
+NEW IDEA:
+- Old way: write each byte as a plain number, like 72.
+- Its problem: file formats list their bytes in hex, so a plain 72 hides the pattern.
+- The idea: 0x in front of a number means hex. 0x48 is the same number as 72.
+- How it works: a Uint8Array gives undefined for a position past its end, not 0.
+    const bytes = new Uint8Array([0x48, 0x69]);
+    console.log(bytes[0], bytes[1], bytes[2]); // prints: 72 105 undefined
 
-HOW TO APPROACH THIS:
-1. Start with startsWith. Ask: which list decides how many bytes I compare, the file or the signature?
-2. Then ask what startsWith must say when the file is shorter than the signature.
-3. detectKind only walks the table and asks startsWith about each row.
-4. In checkUpload, put the checks in the order the rules give. Notice that the file name is never needed.
-
-EDGE CASES TO WATCH:
-- "cat.png" with real PNG bytes, 100 bytes, maxBytes 1000 -> { ok: true, kind: "png", mime: "image/png" }.
-- "essay.pdf" that starts with "MZ" (a Windows program) -> { ok: false, code: "unknown_type" }.
-- "scan.pdf" that is really a PNG photo -> ok, kind "png". The bytes win over the name.
-- Size exactly 1000 with maxBytes 1000 -> ok. Size 1001 -> "too_large".
-- Only the first 3 bytes of a PNG -> "unknown_type". This is the main trap.
-- An empty Uint8Array -> "empty".
-
-FINISH CHECKLIST:
-- startsWith(file, signature) returns true only when the file begins with every byte of the signature (tests 1 and 4).
-- detectKind(file) returns the matching row of SIGNATURES, or null (tests 1 and 4).
-- checkUpload(fileName, file, maxBytes) returns an UploadResult and never looks at fileName (tests 1 to 5).
+WORDS:
+- file extension = the end of a file name, like ".pdf". Anyone can change it.
+- magic bytes = the first bytes inside a file. Each file type starts with the same ones.
+- signature = the list of magic bytes for one file type.
+- mime = the standard name of a file type, like "image/png".
+- cut-off file = a file that stopped early, for example after a bad connection.
 
 HINTS:
-- Hint 1: The signature is the short list and the file is the long one. Let the short list drive your loop.
-- Hint 2: Test your loop in your head with a 3-byte file and the 8-byte PNG signature. It must answer false, never true.
-- Hint 3: The shape of checkUpload is: empty check, size check, then detectKind, then build the result from the row you found.
+- Hint 1: The signature is the short list and the file is the long one. Let the signature drive your loop.
+- Hint 2: Test your loop in your head with a 3 byte file and the 8 byte PNG signature. It must answer false, never true.
+- Hint 3: In checkUpload, check in this order: empty, then size, then the type from the bytes. Build the result from the row you found.
 
 ---FILE: src/types.ts (readonly)---
 export type FileKind = "png" | "jpeg" | "pdf";

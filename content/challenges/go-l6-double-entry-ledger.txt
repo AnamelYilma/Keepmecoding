@@ -9,94 +9,60 @@ editableLanguage: go
 editableFiles: ledger.go
 
 ---TASK---
-ACTION:
-FIX BUG
+GOAL:
+- Fix Transfer and SplitFee in ledger.go.
+- Transfer must write nothing when the sender has too little money.
+- SplitFee must return net and fee that add up to the amount.
 
-REAL-LIFE STORY:
-- A community savings group uses a shared wallet app to collect weekly contributions and pay out members.
-- Each payout takes a small admin fee in basis points, and the group's funding account has an allowed overdraft limit.
-- Lately, declined payouts leave broken balances behind, and total cash in the ledger drifts down by 1 cent on odd payout amounts.
-- minor unit = the smallest coin of a currency, such as cents, stored as int64 so no decimal drift occurs.
-- basis point (bps) = 1/100 of 1 percent (so 1500 bps = 15%, and 10000 bps = 100%).
-- ledger = an append-only list of money moves. Each account's balance is the sum of its lines.
-- debit = a negative line showing money leaving an account.
-- credit = a positive line showing money entering an account.
-- double-entry = every money move writes two lines, a debit on one account and a credit on another, so all lines sum to 0.
-- overdraft limit = how many cents below zero a funding account is allowed to go.
-- invariant = a rule that must stay true after every operation, no matter what input arrives.
+THE PROBLEM:
+- A savings group pays members from a shared wallet. Each payout takes an admin fee.
+- A declined payout leaves a broken line. Some fee splits also lose 1 cent.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Fix ledger.go: Transfer and SplitFee. NewLedger, Balance, TotalSum, Entries and TransferWithFee are already wired.
-- The question the ledger answers: can this payout run without breaking the zero-sum rule or losing a cent?
+EXAMPLE:
+- Input: bank has overdraft 500. Transfer 500 from bank to pot. Then Transfer 501 from pot to member1.
+- Now: the second call returns the error, but pot is -1 and TotalSum() is -501.
+- Expected: ErrInsufficientFunds, pot is 500, TotalSum() is 0, no new lines.
+- Why: pot has only 500 cents.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: a failed Transfer still leaves a debit line in the ledger, so the ledger sum is no longer 0.
-- Current: SplitFee drops 1 cent whenever integer division leaves a remainder.
-- Expected: a failed Transfer writes zero lines and returns ErrInsufficientFunds.
-- Expected: SplitFee keeps net + fee equal to amount, giving any remainder cent to net.
+RULES:
+- An account may go below 0, but not below its overdraft limit. Going past it returns ErrInsufficientFunds.
+- A sender may spend its whole balance. Pot can go from 500 to 0.
+- A failed transfer adds no lines at all. TotalSum() must stay 0.
+- An amount of 0 or less returns ErrInvalidAmount. The same account, or an empty name, returns ErrSameAccount.
+- SplitFee(10, 1500) gives net 9 and fee 1. SplitFee(101, 250) gives net 99 and fee 2.
+- SplitFee(1, 1500) gives net 1 and fee 0. A cent that cannot be split stays with net.
+- SplitFee(100, 10000) gives net 0 and fee 100.
+- TransferWithFee sends the net part to the receiver and the fee to the fee account.
+- A fee of 0 adds no fee lines. A fee below 0 or above 10000 returns ErrInvalidFee.
 
-LEARN FIRST:
-- Integer division = dividing two integers in Go drops the fraction toward zero. If you divide both parts of a whole separately, the two remainders disappear and the parts no longer add up to the total.
+NEW IDEA:
+- Old way: divide for each part: half := total / 2, and other := total / 2 again.
+- Its problem: each division drops its remainder, so the two parts can be 1 short.
+- The idea: divide once, then get the other part by subtracting from the total.
+- How it works: the total minus one part is always the other part. No cent is lost.
     package main
 
     import "fmt"
 
     func main() {
-        total := int64(10)
-        partA := (total * 15) / 100
-        partB := (total * 85) / 100
-        fmt.Println(partA, partB, partA+partB)
-
-        keptB := total - partA
-        fmt.Println(partA, keptB, partA+keptB)
+        total := 7
+        half := total / 2
+        rest := total - half
+        fmt.Println(half, rest) // prints: 3 4
     }
-    // prints: 1 8 9
-    // prints: 1 9 10
 
-BUSINESS LOGIC:
-- Every amount must be a positive int64. Zero or negative amounts give ErrInvalidAmount.
-- Sender and receiver must be non-empty and different accounts. Otherwise return ErrSameAccount.
-- Account balances are computed by summing all Entry lines for that account. There is no separate balance field that can drift.
-- Before appending any Entry to the ledger, verify that the sender's new balance is at least -overdraft[from] (0 for normal accounts). A failed transfer must write zero lines so a half-written debit never breaks the zero-sum balance.
-- For fee splits, feeBps must be between 0 and 10000. Compute the fee with integer division, then set net to amount - fee so the remainder cent goes to the member and no cent is lost.
-- TransferWithFee must validate the full amount up front so either both the net pair and the fee pair are written, or neither is. Only non-zero pairs are appended.
-
-TARGET BOUNDARY:
-- Edit: ledger.go, functions Transfer and SplitFee.
-- Reference: types.go has Entry, sentinel errors, and test helpers like errIs. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- TotalSum() across all entries in the ledger is always 0.
-- When Transfer or TransferWithFee returns an error, len(Entries()) does not change.
-- SplitFee(amount, feeBps) always satisfies net + fee == amount.
-- Normal accounts never drop below 0 unless an overdraft limit was set in NewLedger.
-
-HOW TO APPROACH THIS:
-1. Read Transfer line by line and trace what happens when the sender lacks funds. Look at when l.entries is modified.
-2. Move all checks before any write to l.entries so a failure leaves the slice untouched.
-3. Read SplitFee with amount = 10 and feeBps = 1500. Compute both lines by hand to see where the missing cent goes.
-4. Derive one share from the other using subtraction instead of dividing twice.
-
-EDGE CASES & CONSTRAINTS:
-- Transfer 500 from "pot" (balance 500) to "member1" -> succeeds, "pot" is 0, "member1" is 500.
-- Transfer 501 from "pot" (balance 500, overdraft 0) -> ErrInsufficientFunds, 0 new entries, TotalSum() still 0.
-- Transfer 200 from "bank" (balance 0, overdraft 1000) to "pot" -> succeeds, "bank" is -200.
-- Transfer 0 or -5 -> ErrInvalidAmount. Same account -> ErrSameAccount.
-- SplitFee(10, 1500) -> net 9, fee 1 (remainder cent goes to net).
-- SplitFee(1, 1500) -> net 1, fee 0 (1 cent cannot be split, so member keeps it).
-- TransferWithFee with feeBps -1 or 10001 -> ErrInvalidFee.
-- TransferWithFee with feeBps 0 -> writes only the 2-line net pair and 0 fee lines.
-
-FINISH CHECKLIST:
-- Transfer validates inputs and balance before modifying l.entries (tests 1, 2, 3, 6).
-- SplitFee(amount, feeBps) returns (net, fee) with net + fee == amount (test 4).
-- TransferWithFee keeps TotalSum() at 0 and writes no lines on failure (tests 5, 6).
+WORDS:
+- ledger = a list of money moves. An account balance is the sum of its lines.
+- debit = a negative line. Money leaves an account.
+- overdraft limit = how many cents below zero an account may go.
+- basis point = 1/100 of 1 percent. So 1500 means 15 percent.
+- remainder = the part left over after a whole-number division.
+- sentinel error = a fixed error value that you compare with errors.Is.
 
 HINTS:
-- Hint 1: Look at the order of operations in Transfer. What happens to l.entries right before the balance check?
-- Hint 2: In SplitFee, dividing twice discards both remainders. Once you know the integer fee, you already know how much is left for net.
-- Hint 3: In Transfer, validate amount and accounts first, check whether the sender's balance after the transfer stays within its overdraft limit, and only then append both entries together.
-
+- Hint 1: Look at Transfer. Which line changes l.entries before the balance check?
+- Hint 2: SplitFee divides twice, so both remainders are lost. Find one part first. Then get the other part from the total.
+- Hint 3: In Transfer, check the amount, the accounts and the new balance first. Only after that, add the lines.
 ---FILE: types.go (readonly)---
 package main
 

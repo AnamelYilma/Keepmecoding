@@ -9,120 +9,64 @@ editableLanguage: go
 editableFiles: logger.go
 
 ---TASK---
-ACTION:
-FIX BUG
-
-REAL-LIFE STORY:
-- A hospital lab results API writes JSON log lines so doctors and support staff can trace one patient request when a lookup fails.
-- Support reports two bugs. First, request IDs are missing from the logs, so no one can filter all lines for one visit. Second, mixed-case fields like Authorization and cardNumber appear in plain text in log files.
-- structured log = each log line is a JSON object with named fields, not a free sentence, so tools can search "all lines for request abc".
-- JSON = a text format that stores data as key-value pairs like {"id":"123"}.
-- header = a small label sent with an API request, such as X-Request-ID.
-- request ID = a short id attached to every log line from one API call, either from a header or generated fresh.
-- redact = replace a secret value with "[REDACTED]" before writing the log line.
-- log level = a label like debug or info that controls which log lines are kept and which are skipped.
-- child logger = a copy of a logger with extra fields attached, while the parent logger stays unchanged.
-- context = Go's carrier value (context.Context) that passes request data from one function to the next.
-- slog = Go's built-in structured logging package (log/slog).
-
 GOAL:
-- Fix logger.go (redactAttr and AttachRequestLogger) so every request log keeps its request_id and every secret field is redacted regardless of letter case.
+- Fix redactAttr and AttachRequestLogger in logger.go.
+- Every log line of one request must keep its request_id.
+- Every secret field must be redacted, in any letter case.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: AttachRequestLogger loses the request_id, and redactAttr only hides all-lowercase secret keys.
-- Expected: AttachRequestLogger stores a logger with request_id in context, and redactAttr hides secret keys in any case, including inside slog.Group.
+THE PROBLEM:
+- A hospital lab results API writes JSON log lines. Support needs every line of one visit, found by its request ID.
+- Request IDs are missing from the logs. Fields like Authorization and cardNumber appear in plain text.
 
-LEARN FIRST:
-- slog.Logger.With returns a new logger = calling l.With("k", "v") never changes l. If you ignore the return value, the new field is lost.
+EXAMPLE:
+- Input: a valid request ID "req-101" comes in. A handler logs "fetch result" for lab "lab-7".
+- Now: the log line has lab_id, but no request_id.
+- Expected: the line has "request_id": "req-101" as well as lab_id.
+- Why: AttachRequestLogger creates a logger with request_id, but the code throws that logger away.
+
+RULES:
+- A valid incoming request ID is kept as it is.
+- An incoming ID that is empty, longer than 64 characters, or has a space, tab or line break is replaced by a new ID.
+- Every log line of one request carries the same request_id.
+- The fields password, token, authorization, cardNumber and secret are redacted as "[REDACTED]", in any letter case.
+- Secret fields inside a slog group are redacted too.
+- A time field inside a group is kept. Only the top-level time field is removed.
+- A child logger adds its fields only to its own lines. The request logger in ctx never gets lab_id.
+- The base logger never gets request_id.
+- Debug lines are hidden when the logger level is info.
+
+NEW IDEA:
+- Old way: call a method that returns a new value, and drop that value.
+- Its problem: nothing changes, because the new value was never kept.
+- The idea: a method that makes a changed copy gives you the copy. Keep it in a variable and use that variable.
+- How it works: the original string does not change. Only the returned copy holds the new text.
     package main
 
     import (
-        "bytes"
         "fmt"
-        "log/slog"
-    )
-
-    func main() {
-        var buf bytes.Buffer
-        parent := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{
-            ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
-                if a.Key == slog.TimeKey {
-                    return slog.Attr{}
-                }
-                return a
-            },
-        }))
-        parent.With("desk", "A1") // ignored return value
-        child := parent.With("desk", "B2")
-        parent.Info("open")
-        child.Info("open")
-        fmt.Print(buf.String())
-    }
-    // prints: {"level":"INFO","msg":"open"}
-    // prints: {"level":"INFO","msg":"open","desk":"B2"}
-- ReplaceAttr = a function in slog.HandlerOptions that runs on every field before JSON is written, including fields inside slog.Group.
-    package main
-
-    import (
-        "bytes"
-        "fmt"
-        "log/slog"
         "strings"
     )
 
     func main() {
-        var buf bytes.Buffer
-        h := slog.NewJSONHandler(&buf, &slog.HandlerOptions{
-            ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
-                if len(groups) == 0 && a.Key == slog.TimeKey {
-                    return slog.Attr{}
-                }
-                if strings.EqualFold(a.Key, "pin") {
-                    return slog.String(a.Key, "****")
-                }
-                return a
-            },
-        })
-        slog.New(h).Info("check", slog.Group("card", "PIN", "1234"))
-        fmt.Print(buf.String())
+        word := "tea"
+        strings.ToUpper(word)
+        fmt.Println(word) // prints: tea
+        upper := strings.ToUpper(word)
+        fmt.Println(upper) // prints: TEA
     }
-    // prints: {"level":"INFO","msg":"check","card":{"PIN":"****"}}
 
-BUSINESS LOGIC:
-- Every log line for one request must carry the same request_id, so support can pull every line for one visit in one search.
-- Use incomingID only when it is 1 to 64 characters with no spaces or newlines, otherwise call newID(). This stops a bad header from breaking log lines or injecting fake entries.
-- Fields named password, token, authorization, cardNumber, or secret (in any letter case) must be replaced with "[REDACTED]", including inside nested slog.Group values. Log files are shared with support and monitoring tools, so plain secrets would leak patient or billing data.
-- A card number stored under an unrelated field name like "note" is out of scope for this logger. Only known secret field names are redacted.
-- Child loggers add fields such as lab_id without changing the parent logger stored in context. Otherwise one step's lab_id would leak onto later unrelated log lines.
-- The log level filters lines. Debug lines are hidden when the logger is set to info level, so high-volume debug chatter does not flood production logs.
-
-WHERE TO WORK:
-- Edit: logger.go, functions redactAttr and AttachRequestLogger.
-- Reference: context.go has WithLogger, FromContext, and the test helper logLines. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Read AttachRequestLogger and trace what happens to the value returned by base.With.
-2. Check how incomingID is validated before deciding whether to call newID().
-3. Read redactAttr and check what happens when a field key uses uppercase or camelCase letters.
-4. Check LogLabStep to be sure child fields do not leak back to the parent logger.
-
-EDGE CASES TO WATCH:
-- Empty or whitespace-containing incomingID (like "" or "bad id") -> fall back to newID().
-- Mixed-case or camelCase keys like "Authorization" or "cardNumber" inside slog.Group -> value becomes "[REDACTED]".
-- LogLabStep logs with "lab_id", then caller logs again with FromContext(ctx) -> second line has no "lab_id".
-- Debug log when level is slog.LevelInfo -> line is not written.
-- Top-level time key -> removed so log output is deterministic in tests.
-
-FINISH CHECKLIST:
-- redactAttr hides secret keys case-insensitively, including inside groups, and removes top-level time (tests 2, 3).
-- AttachRequestLogger validates incomingID and saves the logger with request_id into context (tests 1, 2, 4).
-- Parent logger in context keeps request_id and never gains child fields from LogLabStep (tests 1, 4).
+WORDS:
+- structured log = each line is a JSON object with named fields, so tools can search it.
+- request ID = a short id attached to every log line from one API call.
+- header = a small label sent with an API request, such as X-Request-ID.
+- redact = replace a secret value with "[REDACTED]" before the line is written.
+- child logger = a copy of a logger with extra fields. The original logger does not change.
+- log level = a label like debug or info that decides which lines are kept.
 
 HINTS:
-- Hint 1: Look at the line in AttachRequestLogger that calls base.With. Where does the returned logger go?
-- Hint 2: In redactAttr, secretKeys stores lowercase names, but incoming log keys can be "Authorization" or "cardNumber".
-- Hint 3: First capture the logger returned by base.With and pass that to WithLogger. Then normalize a.Key before looking it up in secretKeys.
-
+- Hint 1: Look at the line in AttachRequestLogger that calls base.With. Where does the logger it returns go?
+- Hint 2: The secret list holds lowercase names. Ask what a key like Authorization or cardNumber looks like when you compare it with that list.
+- Hint 3: Work in this order. First keep the logger that carries request_id, and store that one on ctx. Then, in redactAttr, check every key against the secret list before you return the attribute.
 ---FILE: context.go (readonly)---
 package main
 

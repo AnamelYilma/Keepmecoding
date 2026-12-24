@@ -9,82 +9,50 @@ editableLanguage: go
 editableFiles: menu.go
 
 ---TASK---
-ACTION:
-FIX BUG
-
-REAL-LIFE STORY:
-- A school portal posts the weekly lunch menu. Hundreds of parents and students refresh the page at 8:00 AM on slow school Wi-Fi.
-- Even when the menu has not changed since Monday, the server keeps sending the full page every time. That wastes mobile data on cheap phones and clogs the Wi-Fi.
-- header = an extra key-value line sent with an HTTP request or response, like a label on an envelope.
-- ETag = a short fingerprint of a response body, wrapped in double quotes, like `"3f8a1b2c"`.
-- If-None-Match = the request header where the browser sends back the ETag it saved earlier.
-- conditional GET = a GET request that asks the server to send the page only if it changed since the saved ETag.
-- 304 Not Modified = the HTTP status meaning "nothing changed, reuse your saved copy". It must have an empty body so it uses almost no data.
-- Cache-Control = the response header that tells the browser how many seconds it can reuse a saved copy before checking again.
-- weak tag = an ETag with a `W/` prefix, like `W/"3f8a1b2c"`. A middle server (proxy) adds `W/` when it shrinks a file for slow networks, so browsers treat `W/"abc"` as matching `"abc"` on GET requests.
-
 GOAL:
-- Fix matchesETag and ServeMenu in menu.go so unchanged menus return 304 with an empty body, even with comma-separated tags, `*`, or weak tags.
+- Fix matchesETag and ServeMenu in menu.go.
+- An unchanged menu must return 304 with an empty body, even for lists, "*" or weak tags.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: matchesETag only accepts one exact string, so comma-separated lists, `*`, and weak `W/` tags miss the cache. Also, when a 304 is returned, the full menu body is still sent.
-- Expected: matchesETag handles comma-separated tags with spaces, `*`, and `W/` weak tags. ServeMenu returns 304 with an empty body `""` and still includes `ETag` and `Cache-Control` headers.
 
-LEARN FIRST:
-- http.Header.Get = Go's standard header lookup. It handles uppercase and lowercase header names automatically (`"if-none-match"` and `"If-None-Match"` both work).
-- strings.Split, strings.TrimSpace, and strings.CutPrefix = Go's standard tools for parsing a comma-separated header with optional `W/` prefixes.
-    package main
+THE PROBLEM:
+- A school portal posts the weekly lunch menu. Hundreds of parents refresh it at 8:00 AM on slow Wi-Fi.
+- Even when the menu has not changed, the full page is sent every time. That wastes mobile data.
 
-    import (
-        "fmt"
-        "strings"
-    )
+EXAMPLE:
+- Input: the request sends If-None-Match as "stale", W/"<current tag>" (lowercase header name). The menu is unchanged.
+- Now: status 200, with the full menu in the body.
+- Expected: status 304, with an empty body. The ETag and Cache-Control headers are still set.
+- Why: one tag in the list matches the current tag, so the saved copy is still good.
 
-    func main() {
-        raw := `W/"old", "cur"`
-        for _, part := range strings.Split(raw, ",") {
-            tag := strings.TrimSpace(part)
-            tag, _ = strings.CutPrefix(tag, "W/")
-            fmt.Println(tag)
-        }
-    }
-    // prints: "old"
-    // prints: "cur"
+RULES:
+- The current tag is the menu's hash in double quotes, as ServeMenu builds it.
+- If-None-Match can hold several tags separated by commas. Spaces around each tag are ignored.
+- A tag with a W/ prefix matches the same tag without it.
+- "*" matches any menu, even with spaces around it.
+- Tags must match exactly. A tag that only contains the current tag, or an unquoted tag, does not match.
+- An empty or spaces-only header does not match, so the answer is 200 with the full body.
+- On a match, the status is 304 and the body is empty. ETag and Cache-Control stay set.
+- On no match, the status is 200 with the full body and the current ETag.
 
-BUSINESS LOGIC:
-- Compute the current ETag from the menu body using `contentHash(body)`, wrapped in double quotes (`"` + hash + `"`). Without quotes, browsers and proxies treat the ETag as invalid.
-- Look up `If-None-Match` with `reqHeaders.Get("If-None-Match")` so any letter casing works.
-- `If-None-Match` can hold several tags separated by commas and spaces, or `*` which matches any resource.
-- On GET requests, weak tags (`W/"..."`) match their strong form (`"..."`). A middle server between the school server and a phone may add `W/` when compressing data, and the phone should still get a 304.
-- Reject unquoted tags from a broken client (like `3f8a1b2c` without quotes) or partial matches. Only an exact quoted tag (with optional `W/`) or `*` matches.
-- A 304 response (`http.StatusNotModified`) must have an empty body `""`, while still sending `ETag` and `Cache-Control`. Sending a body with 304 wastes mobile data and breaks HTTP rules, and dropping the headers breaks browser cache timers.
-- When the menu body changes, `contentHash(body)` produces a new ETag, so the old tag does not match and the server returns 200 (`http.StatusOK`) with the new body and new ETag.
+NEW IDEA:
+- Old way: split the text on one character and keep each piece as it is.
+- Its problem: extra spaces and empty pieces stay in the list, so "red,  " gives an empty word.
+- The idea: strings.Fields splits on runs of spaces and drops the empty parts.
+- How it works: the result holds only the real words, with no spaces left.
+    words := strings.Fields("  red   green  blue ")
+    fmt.Println(len(words), words[1]) // prints: 3 green
 
-WHERE TO WORK:
-- Edit: menu.go, functions matchesETag and ServeMenu.
-- Reference: types.go has MenuResponse, CacheControlValue, and contentHash. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Check `matchesETag` first: what happens when `If-None-Match` is `*`, has spaces, has two tags separated by a comma, or starts with `W/`?
-2. Normalize both the candidate tag and the current ETag by trimming spaces and removing `W/`.
-3. Check `ServeMenu`: when the tags match, look at what `Body` field is returned in the 304 `MenuResponse`.
-
-EDGE CASES TO WATCH:
-- Empty `http.Header{}` or whitespace-only `If-None-Match` -> 200 with full body, quoted `ETag`, and `Cache-Control`.
-- Lowercase `"if-none-match"` or mixed-case header with `"old", W/"<current>"` -> 304 with `""` body and both headers.
-- Trailing comma like `"old", ` -> empty piece is ignored, does not match.
-- Unquoted tag like `3f8a1b2c` or substring like `"ab"` vs `"abc"` -> does not match -> 200 with valid quoted ETag.
-- `If-None-Match:  * ` -> 304 with `""` body and both headers.
-- Menu body updated while client sends old ETag -> 200 with new body and new ETag.
-
-FINISH CHECKLIST:
-- matchesETag(ifNoneMatch, currentETag) handles comma lists, spaces, `*`, and `W/` weak tags without substring matching (tests 2, 3, 5).
-- ServeMenu(reqHeaders, body) returns 304 with empty body `""` and `ETag`/`Cache-Control` headers on match, or 200 with full body on miss (tests 1 to 5).
+WORDS:
+- ETag = a short fingerprint of a response body, in double quotes.
+- If-None-Match = the request header where the browser sends back the ETag it saved.
+- 304 Not Modified = "nothing changed, reuse your saved copy". It has no body.
+- weak tag = an ETag with a W/ prefix. A proxy adds it when it shrinks a file.
+- Cache-Control = the header that says how long a saved copy may be reused.
 
 HINTS:
-- Hint 1: Look at `matchesETag` and `ServeMenu` in menu.go. There are two separate bugs: one in how tags are compared, and one in what 304 sends back.
-- Hint 2: An `If-None-Match` header can hold a comma-separated list of tags or `*`. Clean each candidate and ignore any weak `W/` prefix before comparing.
-- Hint 3: Fix `matchesETag` first by checking each cleaned tag in the list. Then check the 304 return value in `ServeMenu` so it keeps the headers but drops the page text.
+- Hint 1: Look at matchesETag. It compares the whole header text with one tag, so a list or "*" never matches.
+- Hint 2: The header can hold a list of tags. Clean each piece before you compare it, and ignore pieces that are empty.
+- Hint 3: In matchesETag, handle the empty header first, then "*", then the cleaned pieces. In ServeMenu, keep the headers on a 304, but send back an empty body.
 
 ---FILE: types.go (readonly)---
 package main

@@ -9,63 +9,43 @@ editableLanguage: typescript
 editableFiles: src/solution.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- An online shop turns each product title into a web address, like /items/blue-cotton-shirt.
-- Sellers type titles with uppercase letters, quotes, question marks, and extra spaces. If those stay in the link, the web address breaks or looks messy when shared.
-- URL slug = the short, lowercase part at the end of a web address that names the page.
-- sanitize = remove unsafe or unwanted characters from user input before using it.
-
 GOAL:
-- Write slugify. It turns any raw product title into a clean, lowercase, hyphen-joined URL slug.
+- Write slugify in src/solution.ts. It turns a raw product title into a clean, lowercase URL slug.
+- Return the words joined by single hyphens, with no punctuation.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: slugify returns the raw text unchanged, leaving uppercase letters, spaces, and punctuation in place.
-- Expected: it returns a lowercase string with punctuation removed, spaces and underscores turned into single hyphens, and no leading or trailing hyphens.
+THE PROBLEM:
+- A shop builds the web address of each product from its title.
+- Right now the title is used as it is. Capitals, spaces and punctuation make the address messy and hard to read.
 
-LEARN FIRST:
-- Regex replace = find every match of a pattern in a string and swap it for new text.
-    const raw = "  Order #42!!  ";
-    const clean = raw.trim().toLowerCase().replace(/[^a-z0-9\s]/g, "");
-    console.log(clean); // prints: order 42
-- Boundary trim with regex = remove unwanted characters only from the start (^) or end ($) of a string.
-    const code = "--vip-pass--";
-    console.log(code.replace(/^-+|-+$/g, "")); // prints: vip-pass
+EXAMPLE:
+- Input: slugify("   Clean   Code   ").
+- Now: "   Clean   Code   "
+- Expected: "clean-code"
+- Why: the outer spaces go away, and each run of spaces becomes one hyphen.
 
-BUSINESS LOGIC:
-- Keep only lowercase letters, digits, and single hyphens between words. Web addresses break or behave poorly when they contain spaces, quotes, or punctuation.
-- Collapse multiple spaces or underscores into one hyphen, so "clean   code" becomes "clean-code" instead of "clean---code".
-- Strip hyphens from the very start and end. A link like "/items/-shirt-" looks broken to shoppers.
-- If nothing is left after cleaning (like "!!!" or ""), return an empty string so the caller knows no valid slug could be built.
+RULES:
+- Make every letter lowercase.
+- Remove punctuation with no space added. "What's New in 2026!?" becomes "whats-new-in-2026".
+- Turn each run of spaces or underscores into one hyphen.
+- Remove hyphens at the start and the end of the slug.
 
-WHERE TO WORK:
-- Edit: src/solution.ts, function slugify.
-- Reference: None. Everything is in this single file.
+NEW IDEA:
+- Old way: a replace with a regex that has no g flag.
+- Its problem: only the first match changes. The other matches stay as they are.
+- The idea: the g flag means global. It changes every match in the text.
+- How it works: the same pattern now runs over the whole string, not only the first place.
+    console.log("a1 b2".replace(/\d/g, "#")); // prints: a# b#
+    console.log("a1 b2".replace(/\d/, "#")); // prints: a# b2
 
-HOW TO APPROACH THIS:
-1. Normalize case and outer whitespace first so every later check only deals with lowercase text.
-2. Decide which characters are safe to keep, and drop everything else.
-3. Turn word separators (spaces and underscores) into single hyphens.
-4. Check the start and end of the result for leftover hyphens.
-
-EDGE CASES TO WATCH:
-- Multiple spaces: "   Clean   Code   " -> "clean-code".
-- Leading or trailing symbols: "---Keep_Coding---" -> "keep-coding".
-- Punctuation inside words: "What's New in 2026!?" -> "whats-new-in-2026".
-- Only punctuation: "!!!" -> "".
-- Empty input: "" -> "".
-
-FINISH CHECKLIST:
-- slugify(text) returns a lowercase hyphenated slug for normal titles (test 1).
-- It strips punctuation, collapses spaces and underscores, and removes boundary hyphens (tests 2 and 3).
+WORDS:
+- slug = the clean text at the end of a web link that names the page.
+- punctuation = marks like ! ? ' and commas.
+- run = two or more of the same character in a row.
 
 HINTS:
-- Hint 1: Start by calling toLowerCase() and trim() on text before cleaning characters.
-- Hint 2: In a regex character class like [^a-z0-9\s_-], the leading ^ means "anything NOT in this list".
-- Hint 3: Work in four small steps: normalize case and outer spaces, strip unsafe characters, collapse separators into "-", then strip edge hyphens.
-
+- Hint 1: Open src/solution.ts and find slugify. It returns the raw text right now.
+- Hint 2: Some changes must hit every match in the text, not only the first one.
+- Hint 3: Work in this order: lowercase and trim, remove unsafe characters, turn runs of spaces or underscores into one hyphen, then remove the edge hyphens.
 ---FILE: src/solution.ts---
 export function slugify(text: string): string {
   // TODO: Lowercase, remove unsafe characters, collapse spaces/underscores to hyphens, and trim edge hyphens.

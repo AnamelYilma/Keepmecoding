@@ -9,30 +9,35 @@ editableLanguage: go
 editableFiles: triage.go
 
 ---TASK---
-ACTION:
-FIX BUG
-
-REAL-LIFE STORY:
-- A parcel delivery app receives thousands of support messages every day, like "My box arrived wet".
-- An AI model reads each message and returns JSON so the app can route the ticket to the right team.
-- Right now, extra fields from the model slip into the system, and failed replies trigger too many model calls.
-- JSON = a text format for sending structured data like objects and lists.
-- triage = sorting incoming support tickets by topic and urgency.
-- unknown field = a JSON key that is not in our expected struct.
-- repair prompt = a second message sent to the AI model telling it exactly what was wrong with its first reply.
-- fallback = a safe default result used when the AI fails twice.
-
 GOAL:
 - Fix parseTriage and TriageTicket in triage.go.
-- They answer one question: can we get valid ticket JSON in at most two tries, or fall back safely?
+- A ticket gets valid JSON in at most two model calls, or a safe fallback.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: parseTriage uses json.Unmarshal, which silently ignores unknown fields. TriageTicket loops 3 times, calling the model up to 3 times.
-- Expected: parseTriage rejects unknown fields, trailing text, and invalid field values. TriageTicket calls the model at most twice, sends the exact error on the retry, and returns a safe fallback if the second reply is still invalid.
+THE PROBLEM:
+- A parcel app sends support messages to an AI model, which returns JSON for routing.
+- Extra fields slip into the system, and failed replies trigger too many model calls.
 
-LEARN FIRST:
-- json.NewDecoder with DisallowUnknownFields = reads JSON from a stream and fails if the JSON has any key not in your struct.
-- Checking for io.EOF on a second Decode call catches extra text written after the JSON object.
+EXAMPLE:
+- Input: the model replies with category "unknown" on both calls. A third reply would be valid, but it is never asked for.
+- Now: the model is called 3 times, and the third reply is returned.
+- Expected: the model is called 2 times, and the result is category "other", priority 2, summary "Needs human review", and NeedsReview true.
+- Why: a ticket gets one repair retry, and then the safe fallback.
+
+RULES:
+- A reply wrapped in a json code fence is read. A valid reply makes exactly 1 model call.
+- An unknown JSON key makes the reply invalid, even when its other fields are right. For example, "admin": true.
+- Text after the JSON object makes the reply invalid, such as "} thanks!".
+- Category must be billing, delivery or other. Priority must be 1 to 3.
+- Summary must be 1 to 200 characters after trimming spaces.
+- If the first reply is invalid, call the model once more. The repair prompt includes the exact error text.
+- The model is called at most twice for one ticket.
+- If the second reply is invalid, or the model returns an error, return the fallback: category "other", priority 2, summary "Needs human review", and NeedsReview true.
+
+NEW IDEA:
+- Old way: decode JSON, then check the fields, and ignore anything after the object.
+- Its problem: extra text or extra keys can slip through without an error.
+- The idea: decode one value from a stream, then try to read again. The second read must give io.EOF.
+- How it works: io.EOF means nothing is left. Any other result means extra data is there.
     package main
 
     import (
@@ -42,71 +47,29 @@ LEARN FIRST:
         "strings"
     )
 
-    type item struct {
-        Name string `json:"name"`
-    }
-
-    func decodeStrict(raw string) error {
-        dec := json.NewDecoder(strings.NewReader(raw))
-        dec.DisallowUnknownFields()
-        var out item
-        if err := dec.Decode(&out); err != nil {
-            return err
-        }
-        var extra any
-        if err := dec.Decode(&extra); err != io.EOF {
-            return fmt.Errorf("unexpected trailing data")
-        }
-        return nil
+    type point struct {
+        X int `json:"x"`
     }
 
     func main() {
-        fmt.Println(decodeStrict(`{"name":"box"}`) == nil)
-        fmt.Println(decodeStrict(`{"name":"box","hack":1}`) == nil)
-        fmt.Println(decodeStrict(`{"name":"box"} ok`) == nil)
+        src := json.NewDecoder(strings.NewReader(`{"x":4} trailing`))
+        var p point
+        fmt.Println(src.Decode(&p), p.X) // prints: <nil> 4
+        var rest any
+        fmt.Println(src.Decode(&rest) == io.EOF) // prints: false
     }
-    // prints: true
-    // prints: false
-    // prints: false
 
-BUSINESS LOGIC:
-- If the reply has an outer markdown code fence (starts with three backticks plus optional "json", ends with three backticks), strip that outer fence before parsing. Do not search for JSON inside a chat paragraph.
-- Reject any unknown field. AI output cannot be trusted blindly because a model may invent keys like "urgent": true or follow bad instructions hidden inside the ticket text.
-- Reject trailing text after the JSON object. Extra words mean the model did not follow the JSON-only format.
-- Category must be "billing", "delivery", or "other". Priority must be 1, 2, or 3. Summary must be 1 to 200 characters after trimming spaces.
-- If the first reply fails parsing or field checks, call the model ONE more time with a repair prompt that includes the exact error message.
-- Never call the model more than twice for one ticket. Extra retries cost more money and slow down the support queue.
-- If the second reply also fails (or the model returns an error), return the safe fallback: category "other", priority 2, summary "Needs human review", and NeedsReview set to true. A human agent can handle edge cases safely.
-
-WHERE TO WORK:
-- Edit: triage.go, functions parseTriage and TriageTicket.
-- Reference: types.go has TriageResult, ModelFunc, and test helpers. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Check parseTriage first. Ask: what does json.Unmarshal accept that our rules must reject?
-2. Make sure trailing text after the JSON object is also caught.
-3. Look at TriageTicket next. Count the maximum number of model calls allowed for one ticket.
-4. Check what TriageTicket returns when both tries fail.
-
-EDGE CASES TO WATCH:
-- Valid JSON wrapped in a ```json code fence -> strips fence, parses, NeedsReview is false, 1 model call.
-- JSON with an unknown field like "admin": true -> rejected on try 1, triggers repair retry.
-- JSON followed by extra text like "} thanks!" -> rejected on try 1, triggers repair retry.
-- Missing priority or priority 0 -> rejected, repair prompt includes the exact error.
-- Reply is "null" or "[]" instead of an object -> rejected on try 1, triggers repair retry.
-- Summary of exactly 200 characters -> accepted. Summary of 201 characters -> rejected.
-- Both tries fail (or model returns an error) -> safe fallback with NeedsReview true, at most 2 model calls.
-
-FINISH CHECKLIST:
-- parseTriage rejects unknown fields, trailing text, and invalid field values (tests 2, 3, 5).
-- TriageTicket calls the model once on valid output and strips a clean code fence (test 1).
-- TriageTicket calls the model at most twice, includes errors in the repair prompt, and returns the safe fallback when both tries fail (tests 2, 3, 4, 5).
+WORDS:
+- JSON = a text format for structured data, like objects and lists.
+- triage = sorting incoming support tickets by topic and urgency.
+- unknown field = a JSON key that is not in the expected struct.
+- repair prompt = a second message to the model that tells it what was wrong with its reply.
+- fallback = a safe default result, used when the model fails twice.
 
 HINTS:
-- Hint 1: Look at how parseTriage decodes JSON. json.Unmarshal ignores extra keys by default.
-- Hint 2: A json.Decoder can reject unknown fields, and a second Decode call checks if anything else was left in the stream.
-- Hint 3: In TriageTicket, count how many times the loop can call the model. One initial call plus one repair retry means at most two calls.
-
+- Hint 1: Look at how parseTriage reads the JSON. Which default lets extra keys pass without an error?
+- Hint 2: A stream reader can reject keys that the struct does not have. After the first value, one more read tells you if anything else follows.
+- Hint 3: In TriageTicket, count the model calls. One first call and one repair call is the most you may make. Then decide what to return when the second reply fails.
 ---FILE: types.go (readonly)---
 package main
 

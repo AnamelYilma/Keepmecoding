@@ -9,89 +9,43 @@ editableLanguage: go
 editableFiles: trimmer.go
 
 ---TASK---
-ACTION:
-FIX BUG
-
-REAL-LIFE STORY:
-- A farm advice bot answers farmers' questions about crops, soil, and local weather.
-- When a chat grows long, TrimHistory trims old messages to fit the AI model's token limit.
-- Farmers noticed the bot started giving unsafe answers because its top instructions vanished. Worse, the AI API rejected requests because a tool result was sent without the tool call that asked for it.
-- token = a small piece of text the AI model counts.
-- budget = the total number of tokens one request can spend.
-- role = a typed label on each message ("system", "user", "assistant", or "tool") showing who sent it.
-- system message = the instructions at the top telling the bot how to behave.
-- tool call = an assistant message with a ToolCallID that asks an external tool (like a soil checker) to run.
-- tool result = the tool message right after a tool call that returns the tool's output.
-
 GOAL:
-- Fix TrimHistory in trimmer.go so it keeps every system message, keeps the newest user message, and never splits a tool pair when dropping old messages.
+- Fix TrimHistory in trimmer.go. Keep system and newest user messages, and never split a tool pair.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: TrimHistory drops system messages when trimming, and can drop an assistant tool call while leaving its tool result behind.
-- Expected: TrimHistory keeps every system message and the newest user message. It drops oldest unpinned units first until the total fits, drops tool pairs together, and returns ErrBudgetTooSmall if pinned messages exceed the budget.
+THE PROBLEM:
+- A farm bot answers crop questions. Long chats are trimmed to fit the token budget.
+- Right now the trim can drop system instructions, or keep a tool result without its call.
 
-LEARN FIRST:
-- Typed string constants = a custom type on string (like "type Role string") so the compiler catches wrong values.
-    type Status string
-    const (
-        StatusOpen Status = "open"
-        StatusDone Status = "done"
-    )
-    func label(s Status) string {
-        if s == StatusDone {
-            return "finished"
-        }
-        return "active"
-    }
-    fmt.Println(label(StatusDone)) // prints: finished
-- Tracking kept items by index = mark items to drop in a separate bool slice so the caller's slice stays untouched.
-    costs := []int{5, 8, 4}
-    kept := []bool{true, true, true}
-    total := 17
-    for i := 0; i < len(costs) && total > 12; i++ {
-        kept[i] = false
-        total -= costs[i]
-    }
-    fmt.Println(kept[0], total) // prints: false 12
 
-BUSINESS LOGIC:
-- Each message costs MessageOverhead (4) tokens plus counter.Count(msg.Content). Counting overhead per message stops many short messages from slipping past the limit.
-- Always keep system messages (RoleSystem). Dropping them makes the bot ignore its safety rules.
-- Always keep the newest user message (the last RoleUser), even if assistant or tool messages come after it. Dropping it leaves the bot without the farmer's question.
-- Drop the oldest unpinned units first until total tokens <= budget. Farmers care most about their latest questions.
-- Keep remaining messages in their original order. Reordering messages confuses the model.
-- Never split an assistant tool call (RoleAssistant with ToolCallID != "") from its following RoleTool message. GroupUnits in types.go pairs them into one unit so you drop both or keep both.
-- If the pinned messages alone exceed budget, return ErrBudgetTooSmall. Never cut a message in half or send a broken request.
-- Never modify the caller's slice. Another goroutine may still be reading it.
+EXAMPLE:
+- Input: a system message "Safe.", a tool call "soil(ph)" with its result "6.5", and a user question "Good for wheat?". The budget is 19.
+- Now: the system message is dropped, and the tool call and its result stay.
+- Expected: the system message and the question stay, the tool pair is dropped together, and the total is 14.
+- Why: the system message is pinned, and the tool call and its result are one unit.
 
-WHERE TO WORK:
-- Edit: trimmer.go, function TrimHistory.
-- Reference: types.go has Role, Message, MessageUnit, TokenCounter, ApproxCounter, MessageOverhead, ErrBudgetTooSmall, and GroupUnits. Do not change it.
+RULES:
+- Keep every system message. Never drop one.
+- Keep the newest user message, even when assistant or tool messages come after it.
+- Each message costs 4 tokens plus the tokens of its text. A tool call and its tool result count as one unit.
+- Drop the oldest unpinned units first, until the total fits the budget. A unit is kept or dropped as a whole.
+- Kept messages stay in their original order. The total is the token count of the kept messages.
+- If the pinned messages alone are over budget, return ErrBudgetTooSmall.
+- A nil counter uses ApproxCounter.
+- An empty list gives an empty list, 0 tokens and no error.
+- Never change the caller's slice.
 
-HOW TO APPROACH THIS:
-1. Read the drop loop in TrimHistory. Which role is protected right now, and which role is missing?
-2. Look at what TrimHistory loops over. Why can an assistant tool call be dropped while its tool result stays?
-3. Switch TrimHistory to use GroupUnits(messages) so tool pairs and pinned flags are already handled.
-4. Sum tokens per unit, drop unpinned units from index 0 upward until total <= budget, then check if total still exceeds budget.
-
-EDGE CASES TO WATCH:
-- Empty or nil slice with budget >= 0 -> empty slice, 0 tokens, nil error.
-- Total equals budget exactly -> succeeds with nothing dropped.
-- System message + newest user message > budget -> ErrBudgetTooSmall.
-- Two tool pairs in a row -> each pair stays together as its own unit.
-- Nil counter passed to TrimHistory or MessageTokens -> falls back to ApproxCounter{}.
-- Caller's slice -> unchanged after TrimHistory returns.
-
-FINISH CHECKLIST:
-- TrimHistory(messages, budget, counter) keeps RoleSystem and newest RoleUser, dropping oldest unpinned units first (tests 1, 2, 3).
-- Tool pairs are dropped together and never split (tests 2 and 3).
-- Returns ErrBudgetTooSmall when pinned messages exceed budget (test 4).
-- Nil counter fallback, empty slice, and caller slice immutability work (tests 3 and 5).
+WORDS:
+- token = a small piece of text that the AI model counts.
+- budget = the most tokens one request may use.
+- system message = the top instructions that tell the bot how to behave.
+- tool call = an assistant message that asks an outside tool to run.
+- tool result = the tool message that answers a tool call.
+- unit = one message, or a tool call with its tool result.
 
 HINTS:
-- Hint 1: Look at the loop that drops messages in TrimHistory. Only one message is skipped right now, and it is not RoleSystem.
-- Hint 2: Looping over individual messages lets a tool call be dropped without its tool result. types.go already has GroupUnits to group them.
-- Hint 3: Build unit token costs from GroupUnits(messages), drop unpinned units from index 0 upward until total <= budget, then copy kept units into a new slice.
+- Hint 1: Look at the loop that drops messages. It skips only the newest user message. What about system messages?
+- Hint 2: Looping over single messages can drop a tool call but keep its tool result. types.go has a helper that groups them into units.
+- Hint 3: Group the messages into units first. Add up each unit's tokens, drop unpinned units from the start until the total fits, then copy the kept messages into a new list in order.
 
 ---FILE: types.go (readonly)---
 package main

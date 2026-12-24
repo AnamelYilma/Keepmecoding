@@ -4,43 +4,49 @@ level: 3
 type: Build Feature
 topic: Auth, JWT & Sessions
 title: HTTP Authorization Bearer Token Parser
+summary: Read a Bearer login token from an HTTP Authorization header in Rust and return a clear error when the header is not valid.
 editableLanguage: rust
 editableFiles: src/solution.rs
 
 ---TASK---
-ACTION:
-BUILD
-
 GOAL:
-Extract and validate the raw token from an HTTP Authorization header string, verifying the "Bearer " scheme and returning a typed AuthHeaderResult.
+- Write parse_bearer_token in src/solution.rs. It reads an Authorization header and returns the login token.
+- If the header is not valid, return Invalid with the exact error.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: Always returns Invalid with MissingHeader without parsing the header.
-- Expected: Returns AuthHeaderResult::Valid { token } when header starts with "Bearer " (case-insensitive) and contains a non-empty token; otherwise returns AuthHeaderResult::Invalid with the specific AuthHeaderError.
+THE PROBLEM:
+- A web API checks a login token in the Authorization header of every request.
+- Right now the stub returns MissingHeader for every header. Good tokens are refused.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: HTTP Bearer Authentication scheme RFC 6750 (Search: "http authorization header bearer format rfc 6750")
-- Syntax: Rust Option matching, string slicing, and enum variants (Search: "rust enum variant struct data")
+EXAMPLE:
+- Input: parse_bearer_token(Some("Bearer eyJhbGciOiJIUzI1NiJ9")).
+- Now: AuthHeaderResult::Invalid { error: AuthHeaderError::MissingHeader }
+- Expected: AuthHeaderResult::Valid { token: "eyJhbGciOiJIUzI1NiJ9" }
+- Why: the header starts with the Bearer scheme and has a token after it.
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: Match the scheme case-insensitively using to_lowercase() or starts_with.
-- Tip: Whitespace around the token must be trimmed. If no characters remain after trimming, return MissingToken.
+RULES:
+- None, or a header that is blank after trimming, returns MissingHeader.
+- A header that does not start with the Bearer scheme returns InvalidScheme. "Basic dXNlcjpwYXNz" is one example.
+- "Bearer" with only spaces after it returns MissingToken. Bare "Bearer" counts as no token.
+- The scheme check ignores letter case.
+- Trim the spaces around the token before you return it.
 
-WHERE TO WORK:
-- Edit: src/solution.rs (Target function: parse_bearer_token)
-- Reference: src/types.rs (AuthHeaderResult and AuthHeaderError enums)
+NEW IDEA:
+- Old way: check starts_with, then slice the text with a fixed number like 7.
+- Its problem: the number must be exact, and a wrong number gives a wrong token.
+- The idea: strip_prefix removes the prefix only when it is there.
+- How it works: it returns Some with the rest of the text, or None when the prefix is missing.
+    println!("{:?}", "tea: hot".strip_prefix("tea: ")); // prints: Some("hot")
 
-HOW TO APPROACH THIS:
-1. Check if header_value is None or if trimming yields an empty string. Return AuthHeaderResult::Invalid { error: AuthHeaderError::MissingHeader }.
-2. Check if the trimmed header starts with "bearer " (case-insensitive). If not, return AuthHeaderResult::Invalid { error: AuthHeaderError::InvalidScheme }.
-3. Extract the token substring starting after "Bearer ", then trim whitespace. If empty, return AuthHeaderResult::Invalid { error: AuthHeaderError::MissingToken }.
-4. Return AuthHeaderResult::Valid { token: trimmed_token.to_string() }.
+WORDS:
+- Authorization header = the request field that says who is calling, like "Bearer <token>".
+- Bearer = a word that means whoever holds this token may enter.
+- scheme = the first word of the header, such as "Bearer" or "Basic".
+- token = the secret text after the scheme.
 
-EDGE CASES TO WATCH:
-- Empty header: Some("") -> MissingHeader
-- Missing scheme: Some("token123") -> InvalidScheme
-- Bearer with only whitespace: Some("Bearer    ") -> MissingToken
-
+HINTS:
+- Hint 1: Find parse_bearer_token in src/solution.rs. It always returns MissingHeader right now.
+- Hint 2: After you trim the header, "Bearer    " becomes "Bearer". Check that bare word before you look for a space after it.
+- Hint 3: Work in this order: guard the missing header, check the bare "Bearer" word, check the scheme prefix ignoring case, then cut off the scheme and trim the token.
 ---FILE: src/types.rs (readonly)---
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum AuthHeaderError {

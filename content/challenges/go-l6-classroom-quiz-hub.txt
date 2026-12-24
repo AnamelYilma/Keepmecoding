@@ -9,95 +9,59 @@ editableLanguage: go
 editableFiles: hub.go
 
 ---TASK---
-ACTION:
-BUILD
+GOAL:
+- Build addClient, removeClient, broadcastRoom and run in hub.go.
+- The hub must manage quiz rooms and send each question to the right students.
 
-REAL-LIFE STORY:
-- A school quiz app lets teachers open live rooms like "math-101" and push questions to student tablets.
-- When one student loses Wi-Fi, their tablet stops reading messages. If the server waits on that tablet, the whole class freezes.
-- When a student closes the app, their connection must be closed and removed so empty rooms do not pile up in memory.
-- goroutine = a lightweight worker in Go that runs at the same time as other code.
-- hub = one background goroutine that owns the room map and handles join, leave and broadcast requests over channels.
-- channel = a Go pipe that sends values between goroutines safely. A buffered channel holds a few items before a sender must wait.
-- select = a Go block that waits on several channel operations and runs whichever one is ready first.
-- broadcast = sending one message to every student currently in a room.
+THE PROBLEM:
+- A teacher sends quiz questions to student tablets.
+- Nothing arrives yet, and one slow tablet must not freeze the class.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Build the room hub logic in hub.go: addClient, removeClient, broadcastRoom and the select cases in run.
-- The question Hub answers: who is in each room right now, and how do we deliver a question to everyone ready to read it?
+EXAMPLE:
+- Input: a and b join "math-101". Broadcast "Q1" there.
+- Now: it returns 0 and nobody gets a message.
+- Expected: it returns 2, and both get "Q1".
+- Why: both are in the room.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: Join and Leave finish without updating any room, and Broadcast always returns 0 without sending anything.
-- Expected: Join adds a student to a room. Leave removes the student, closes their Send channel and deletes empty rooms. Broadcast sends to every ready student in that room and returns how many received it, skipping full channels.
+RULES:
+- Broadcast returns how many students got the message.
+- Only the named room gets it. An unknown room gives 0.
+- Skip a student whose Send channel is full. Do not wait.
+- Leaving removes the student and closes Send.
+- Leaving twice must not panic.
+- Delete a room when its last student leaves.
+- Only the run goroutine touches rooms.
 
-LEARN FIRST:
-- non-blocking send = sending to a channel inside select with a default branch so a full channel is skipped instead of blocking.
+NEW IDEA:
+- Old way: send on a channel and wait.
+- Its problem: when the channel is full, the sender is stuck.
+- The idea: select with a default case never waits.
+- How it works: if the send cannot happen now, default runs.
     package main
 
     import "fmt"
 
     func main() {
-    	tray := make(chan string, 1)
-    	tray <- "Order 1"
-
-    	for _, order := range []string{"Order 2", "Order 3"} {
-    		select {
-    		case tray <- order:
-    			fmt.Println("queued:", order)
-    		default:
-    			fmt.Println("skipped:", order)
-    		}
-    	}
-    	fmt.Println("next:", <-tray)
+        box := make(chan int, 1)
+        for i := 1; i <= 2; i++ {
+            select {
+            case box <- i:
+                fmt.Println("kept", i) // prints: kept 1
+            default:
+                fmt.Println("full", i) // prints: full 2
+            }
+        }
     }
-    // prints: skipped: Order 2
-    // prints: skipped: Order 3
-    // prints: next: Order 1
 
-BUSINESS LOGIC:
-- Only the run goroutine touches the rooms map. Reading or writing a Go map from two goroutines at once crashes the program.
-- Joining a room creates the inner room map if it does not exist yet, then adds the student. Writing to a nil map panics (crashes the program) in Go.
-- Broadcasting only sends to clients in the target room. Students in "bio-202" must never see questions from "math-101".
-- Broadcasting uses a non-blocking send. If a student's Send channel is full, skip that student and move on so the rest of the class stays fast.
-- Broadcast returns the count of students who actually received the message so the teacher knows how many tablets got it. Skipped students are not counted.
-- Leaving removes the student from the room and closes their Send channel so their reader goroutine can exit.
-- Leaving a room the student is not in, or leaving twice, must do nothing. Closing an already-closed channel panics in Go.
-- When the last student leaves a room, delete that room key from the rooms map so old classes do not leak memory.
-
-TARGET BOUNDARY:
-- Edit: hub.go, functions addClient, removeClient, broadcastRoom and the register, unregister and broadcast cases in run.
-- Reference: types.go has Client, NewClient and the internal request structs. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- The rooms map is never accessed outside run.
-- Every Leave for a joined client closes client.Send exactly once.
-- A slow client with a full Send channel never blocks Broadcast or other rooms.
-- Calling Leave twice for the same client never panics.
-
-HOW TO APPROACH THIS:
-1. Start with addClient. Make sure the inner map for a new room is initialized before writing to it.
-2. Next write removeClient. Check membership before deleting or closing Send, and clean up empty rooms.
-3. Then write broadcastRoom. Loop over the room's clients and send with select and default.
-4. Finally, connect addClient, removeClient and broadcastRoom inside run and signal each request's done or reply channel.
-
-EDGE CASES & CONSTRAINTS:
-- Join two clients to "math-101", Broadcast "Q1" -> both receive "Q1", count is 2.
-- Client A in "math-101", Client B in "bio-202", Broadcast to "math-101" -> count is 1, B receives nothing.
-- Client A leaves -> RoomSize drops by 1, A.Send is closed, A gets no later broadcasts.
-- Client A and B in "math-101", A leaves twice -> no panic, B stays; when B leaves too, RoomCount is 0.
-- Client A has a full Send buffer, Client B has an empty buffer -> Broadcast delivers to B only, returns 1, does not block. This is the main trap.
-- Broadcast to an unknown room -> returns 0. Join with empty room name -> ignored.
-
-FINISH CHECKLIST:
-- addClient(room, c) adds c to the room, creating the room map if needed (tests 1, 2).
-- removeClient(room, c) removes c, closes c.Send once, and deletes empty rooms (tests 3, 4).
-- broadcastRoom(room, msg) sends to ready clients with select default and returns the delivered count (tests 1, 2, 5, 6).
-- run() handles register, unregister and broadcast and replies on each request channel (tests 1 to 6).
+WORDS:
+- hub = one central part that passes messages to everyone.
+- goroutine = a task that Go runs at the same time as others.
+- channel = a pipe that passes values between goroutines.
 
 HINTS:
-- Hint 1: Look at how sizeReq and roomsReq in run already read from a channel and send an answer back on req.reply.
-- Hint 2: In Go, deleting a missing key from a map is safe, but closing a channel twice panics. Always check if the client is still in the map first.
-- Hint 3: In broadcastRoom, look up the room map, loop over its keys, and wrap the channel send in a select with a default branch that does nothing.
+- Hint 1: Read the TODO comments, and see what Join and Broadcast send to run.
+- Hint 2: Closing a channel twice panics, so check membership first.
+- Hint 3: Build add, then remove, then broadcast, then connect each case in run to them.
 
 ---FILE: types.go (readonly)---
 package main

@@ -9,91 +9,53 @@ editableLanguage: go
 editableFiles: search.go
 
 ---TASK---
-ACTION:
-FIX BUG
+GOAL:
+- Fix BuildTxSearch and orderClause in search.go.
+- Text typed by a customer must never change the database command.
 
-REAL-LIFE STORY:
-- A bank app has a "My transactions" screen. Customers can filter by status and by a smallest amount.
-- They can also pick a sort order and how many rows to see.
-- A security tester typed done' OR '1'='1 into the status filter. The screen showed transactions from other customers' accounts.
-- Leaked bank data means fines, news stories and customers who leave. This must be fixed before the next release.
-- SQL injection = customer text becomes part of the SQL command, so the customer can change what the command does.
-- placeholder = a marker like $1 in the SQL text. The database fills it from a separate args list, and never reads that value as SQL.
-- args = the list of values that go with the placeholders. $1 is args[0], $2 is args[1], and so on.
+THE PROBLEM:
+- A bank app lets customers search their payments.
+- The typed status is pasted into the query, so a trick shows other people's payments.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Fix BuildTxSearch and orderClause in search.go. The question: can any customer text change the meaning of our SQL?
-- This code does not talk to the database. It returns a Query with the SQL text and the args. The database driver uses both later.
+EXAMPLE:
+- Input: Status is "done' OR '1'='1".
+- Now: that text is inside the SQL.
+- Expected: the SQL has "status = $2", and Args holds the text.
+- Why: a value in Args is never read as a command.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: the status filter and the sort order are pasted into the SQL text as the customer typed them.
-- Current: the LIMIT placeholder points at the wrong value, so the page size is really the account id.
-- Expected: every customer value is in Args, and the text only shows $1, $2, $3 in order.
-- Expected: the sort column and direction come only from our fixed list. Anything else returns ErrBadSort.
+RULES:
+- Every value goes into Args. Placeholder numbers follow the order in Args, with LIMIT last.
+- Keep the current SQL wording. A MinCents of 0 is still a filter.
+- Sort must be "" or a key of sortColumns. "" means "newest". The SQL uses the mapped column.
+- Dir must be "", "asc" or "desc", exactly. "" means "desc".
+- A bad Sort or Dir returns ErrBadSort and an empty Query.
+- Page size stays as pageSize does it now.
+- An empty account ID returns ErrNoAccount and an empty Query.
 
-LEARN FIRST:
-- Closure = a small func written inside another func. It can read and change the variables around it.
-- It uses the outer variable itself, not a copy. So a change made inside the closure is still there after it returns.
+NEW IDEA:
+- Old way: put whatever the user typed into the text of a command.
+- Its problem: a placeholder cannot stand for a column name, so you need another guard.
+- The idea: keep a fixed list of allowed words.
+- How it works: look the typed word up in a map. Use only the stored value.
     package main
 
     import "fmt"
 
     func main() {
-        total := 0
-        addItem := func(price int) {
-            total += price
-        }
-        addItem(300)
-        addItem(150)
-        fmt.Println(total)
+        colors := map[string]string{"sky": "#00f"}
+        code, ok := colors["sky; boom"]
+        fmt.Println(code == "", ok) // prints: true false
     }
-    // prints: 450
 
-BUSINESS LOGIC:
-- Every customer value goes into Args and shows in the text only as $n. Then done' OR '1'='1 is only a status name that matches nothing.
-- The number in $n must be the position of its value in Args, counting from 1. A wrong number reads the wrong value, even with no attacker.
-- Add the value and write its number in one step. Counting by hand drifts each time someone adds a new filter.
-- A placeholder holds a value, but never a column name or ASC or DESC. ORDER BY $3 sorts every row by the same fixed value, so the sort does nothing.
-- So the customer sends a sort key like "amount", and we write our own column name from sortColumns. Unknown keys return ErrBadSort.
-- A real column name like "created_at" is not a key, so it is refused too. The customer never talks in column names.
-- Direction must be exactly "asc" or "desc". Anything else, even "asc; DROP TABLE transactions", returns ErrBadSort.
-- Empty sort means "newest". Empty direction means "desc". Newest first is what a bank customer expects.
-- MinCents is a pointer. nil means "no filter", but 0 is a real filter. Keep this part as it is: it already works.
-- Page size rules live in pageSize and already work: 0 means 20, more than 100 becomes 100, below 0 is ErrBadLimit.
-- An empty account id returns ErrNoAccount. A query without it would search every customer's transactions.
-
-TARGET BOUNDARY:
-- Edit: search.go, the functions BuildTxSearch and orderClause.
-- Reference: types.go has Filter, Query, the error values, sortColumns, pageSize and small test helpers. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- No customer text ever appears in the SQL text. There is never a quote character in it.
-- len(Args) equals the highest $n, and $1, $2, $3 appear in order with no gap.
-- account_id = $1 is always the first condition, so a search stays inside one account.
-- When any check fails, the function returns an empty Query and the error. It never returns half a query.
-
-HOW TO APPROACH THIS:
-1. Read BuildTxSearch and mark every place where a value goes into the text. For each one ask: who controls this value?
-2. Compare the MinCents lines with the LIMIT lines. Both pick a number. Why is one right and the other wrong?
-3. Think of one small tool that stores a value and gives back its placeholder, so a number can never point at the wrong value again.
-4. Then fix orderClause. Decide which parts of "ORDER BY x DESC" may come from the customer, and how.
-
-EDGE CASES & CONSTRAINTS:
-- Status done' OR '1'='1 -> text has "status = $2", and the string is in Args unchanged.
-- Filter{} -> "... WHERE account_id = $1 ORDER BY created_at DESC LIMIT $2", Args ["acc_1", 20].
-- MinCents pointing at 0 -> "amount_cents >= $n" is added with the value 0.
-- Sort "created_at", "amount; DROP TABLE transactions", or Dir "ASC" -> ErrBadSort.
-- Limit 100 -> 100. Limit 101 -> 100. Limit -1 -> ErrBadLimit.
-- Account id "" -> ErrNoAccount and an empty Query.
-
-FINISH CHECKLIST:
-- BuildTxSearch(accountID, f) returns a Query where every value is in Args and each $n matches its value (tests 1, 2, 3, 5, 6).
-- orderClause(sort, dir) returns " ORDER BY <column> ASC|DESC" from sortColumns, or ErrBadSort (tests 1, 3, 4).
+WORDS:
+- SQL injection = typed text that changes the database command.
+- placeholder = a mark like $1 where the driver puts a value safely.
+- allowlist = the fixed list of accepted choices.
 
 HINTS:
-- Hint 1: Search for fmt.Sprintf in search.go. Every call that puts a value into the SQL text is a suspect.
-- Hint 2: Run the Filter{} case by hand. Write down Args and the LIMIT number at each line. Why do they disagree? Counting and adding in two separate places is what drifts.
-- Hint 3: Use one small func for every value, the account id too: it keeps the value and gives back its $n text. In orderClause: fill in defaults, look up the key, check the direction, then build the text.
+- Hint 1: Find every place where Sprintf puts customer text into the SQL.
+- Hint 2: Values can use placeholders. Column names and direction cannot.
+- Hint 3: Check sort and direction first, then add each filter with its number, then LIMIT.
 
 ---FILE: types.go (readonly)---
 package main

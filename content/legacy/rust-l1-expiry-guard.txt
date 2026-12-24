@@ -4,41 +4,47 @@ level: 1
 type: Build Feature
 topic: Auth, JWT & Sessions
 title: Token Expiration Timestamp Guard
+summary: Check if a login token has expired in Rust, reject zero or negative expiry values, and compare whole-second timestamps.
 editableLanguage: rust
 editableFiles: src/solution.rs
 
 ---TASK---
-ACTION:
-BUILD
-
 GOAL:
-Implement a defensive token expiration guard in Rust that validates Unix epoch timestamps, rejects non-positive or corrupt values, and checks whether the token has reached or passed its expiration.
+- Write is_token_expired in src/solution.rs. It answers one question: has this login token expired?
+- Return true when the token has ended or its expiry is broken. Return false only when it is still in the future.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: The function stub always returns false, allowing expired or corrupt tokens to pass authorization checks.
-- Expected: Returns true if token_exp_sec is invalid (<= 0) or has arrived/passed relative to current_timestamp_sec. Returns false only when token_exp_sec is strictly in the future.
+THE PROBLEM:
+- A web app checks the login token of each request before it shows private data.
+- Right now the stub returns false, so expired tokens are accepted.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: Unix epoch timestamps, token expiration, and defensive validation (Search: "jwt epoch timestamp expiration rust")
-- Syntax: Rust i64 numeric comparisons and branch logic (Search: "rust i64 comparison boolean")
+EXAMPLE:
+- Input: is_token_expired(1700000000, 1700000100). The token ended at 1700000000 and the current time is 1700000100.
+- Now: false
+- Expected: true
+- Why: the token ended 100 seconds ago, so it is expired.
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: If token_exp_sec is 0 or negative, treat it as expired (return true).
-- Tip: A token expiring at the exact current second (token_exp_sec == current_timestamp_sec) is expired.
+RULES:
+- An expiry of 0 or less is broken data. Treat it as expired.
+- A token that ends at the exact current second is already expired.
+- Return false only when the expiry is later than the current second.
 
-WHERE TO WORK:
-- Edit: src/solution.rs (Target function: is_token_expired)
+NEW IDEA:
+- Old way: check is_some, then call unwrap on the value.
+- Its problem: if the check is forgotten, unwrap crashes the program.
+- The idea: unwrap_or gives a fallback value when the Option is empty.
+- How it works: the fallback is used when there is no value, so no crash happens.
+    let stock: Option<i32> = None;
+    println!("{}", stock.unwrap_or(0)); // prints: 0
 
-HOW TO APPROACH THIS:
-1. Verify that token_exp_sec is a positive integer greater than zero.
-2. Check if token_exp_sec is less than or equal to current_timestamp_sec.
-3. Return true if expired or invalid, otherwise false.
+WORDS:
+- login token = a short-lived pass the server gives the browser after sign in.
+- expiry = the Unix time when a token stops working.
+- Unix time = a whole number of seconds since January 1, 1970.
 
-EDGE CASES TO WATCH:
-- Exact boundary: token_exp_sec == current_timestamp_sec returns true.
-- Future token: token_exp_sec > current_timestamp_sec returns false.
-- Non-positive timestamp: token_exp_sec <= 0 returns true.
-
+HINTS:
+- Hint 1: Open src/solution.rs and find is_token_expired. The stub always returns false.
+- Hint 2: Think about the exact same second. A token that ends right now should count as expired.
+- Hint 3: Check the broken expiry values first. Then compare the expiry with the current time.
 ---FILE: src/solution.rs---
 pub fn is_token_expired(token_exp_sec: i64, current_timestamp_sec: i64) -> bool {
     // TODO: Validate timestamps and return expiration status

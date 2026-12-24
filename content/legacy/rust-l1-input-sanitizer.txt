@@ -4,42 +4,48 @@ level: 1
 type: Build Feature
 topic: Backend API & Middleware
 title: Input Sanitizer and URL Slugifier
+summary: Turn a blog post title into a clean URL slug in Rust by removing punctuation, lowercasing letters, and joining words with hyphens.
 editableLanguage: rust
 editableFiles: src/solution.rs
 
 ---TASK---
-ACTION:
-BUILD
-
 GOAL:
-Build a slugifier function that normalizes a string slice into a clean, URL-safe slug by lowercasing, trimming, removing non-alphanumeric characters, and replacing whitespace or underscores with single hyphens.
+- Write slugify in src/solution.rs. It turns a blog post title into a clean, lowercase URL slug.
+- Return the words joined by single hyphens, with no punctuation.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: The slugify function returns the input text as an unmodified String, leaving spaces, uppercase letters, and punctuation.
-- Expected: Returns a lowercase String with spaces and underscores replaced by single hyphens, stripped of punctuation, collapsed consecutive hyphens, and trimmed of boundary hyphens.
+THE PROBLEM:
+- A blog builds the web address of each post from its title.
+- Right now the title is used as it is. Capitals, spaces and punctuation make the address messy.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: URL slug normalization and ASCII sanitization (Search: "rust string slugify ascii sanitization")
-- Syntax: Rust str methods trim, to_lowercase, chars, and is_ascii_alphanumeric (Search: "rust string manipulation chars filter")
+EXAMPLE:
+- Input: slugify("   Clean   Code   ").
+- Now: "   Clean   Code   "
+- Expected: "clean-code"
+- Why: the outer spaces go away, and each run of spaces becomes one hyphen.
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: Multiple consecutive spaces or underscores should collapse into a single hyphen, not multiple hyphens.
-- Tip: Remove leading and trailing hyphens from the final slug.
+RULES:
+- Make every letter lowercase.
+- Remove punctuation with no space added. "What's New in 2026!?" becomes "whats-new-in-2026".
+- Turn each run of spaces, underscores, or hyphens into one hyphen.
+- Remove hyphens at the start and the end of the slug.
 
-WHERE TO WORK:
-- Edit: src/solution.rs (Target function: slugify)
+NEW IDEA:
+- Old way: split the text on one space character.
+- Its problem: two spaces in a row make an empty word, and empty words add extra hyphens.
+- The idea: split_whitespace splits on any run of spaces and skips the empty parts.
+- How it works: you get only the real words, and join() puts one separator between them.
+    let words: Vec<&str> = "  Tea   and   cake ".split_whitespace().collect();
+    println!("{}", words.join("-")); // prints: Tea-and-cake
 
-HOW TO APPROACH THIS:
-1. Trim leading and trailing whitespace from the input and convert to lowercase.
-2. Iterate through characters, keeping ASCII alphanumeric characters.
-3. Replace consecutive spaces, underscores, or hyphens with a single hyphen.
-4. Trim any hyphens from the start or end of the resulting string.
+WORDS:
+- slug = the clean text at the end of a web link that names the page.
+- punctuation = marks like ! ? ' and commas.
+- run = two or more of the same character in a row.
 
-EDGE CASES TO WATCH:
-- Multiple spaces: "Hello   World" -> "hello-world"
-- Leading/trailing symbols: "---Keep Coding---" -> "keep-coding"
-- Special characters: "What's New in 2026!?" -> "whats-new-in-2026"
-
+HINTS:
+- Hint 1: Open src/solution.rs and find slugify. It returns the text unchanged right now.
+- Hint 2: Some characters must be removed, and some must become a hyphen. Keep those two jobs apart.
+- Hint 3: Work in this order: lowercase and trim, keep only the safe characters, turn runs of spaces or underscores into one hyphen, then remove the edge hyphens.
 ---FILE: src/solution.rs---
 pub fn slugify(text: &str) -> String {
     // TODO: Lowercase, sanitize, collapse spaces to hyphens, and strip boundary hyphens.

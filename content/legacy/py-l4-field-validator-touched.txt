@@ -4,41 +4,59 @@ level: 4
 type: Build Feature
 topic: Frontend UI & Forms
 title: Form Field Touched State and Error Visibility Manager
+summary: Manage immutable form field state in Python so validation runs on every change while error messages stay hidden until the field is touched.
 editableLanguage: python
 editableFiles: solution.py
 
 ---TASK---
-ACTION:
-BUILD
-
 GOAL:
-Build an immutable form field state manager that tracks value, touched status, and shows validation errors only after a field has been touched.
+- Write create_field, update_field, touch_field and get_visible_error in solution.py. Together they track a field's value, its error, and whether the error shows.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: Errors are displayed prematurely before the user interacts with the input.
-- Expected: update_field updates value and evaluates error, but get_visible_error returns None until touch_field is called.
+THE PROBLEM:
+- A clinic booking form has a name box. The app checks the value while the user types, but shows no error until the user touches the box.
+- Right now no error is ever stored, and touching or updating a field changes nothing. The form never shows the right message.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: Form touched states and error visibility UX (Search: "form validation touched state pattern python")
-- Syntax: Python dataclass and immutable state objects (Search: "python dataclass frozen true replace")
+EXAMPLE:
+- Input: f = create_field("", lambda v: None if v else "Required"), then get_visible_error(touch_field(f)).
+- Now: None
+- Expected: "Required"
+- Why: the field is touched and its value is empty, so the stored error shows.
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: Never mutate the original FieldState object; return a new FieldState with updated properties.
-- Tip: When value is corrected, error should become None immediately.
+RULES:
+- create_field starts with touched False. It stores the validator's result for the first value.
+- update_field returns a new field with the new value and a new error from the validator. touched keeps its value.
+- touch_field returns a new field with touched True. The value and error stay the same.
+- Never change the field you were given. Return a new object instead.
+- get_visible_error returns the error only when touched is True. Otherwise it returns None.
+- When a touched field gets a valid value, the visible error goes away.
 
-WHERE TO WORK:
-- Edit: solution.py (Target functions: create_field, update_field, touch_field, get_visible_error)
-- Reference: types.py (FieldState dataclass)
+NEW IDEA:
+- Old way: copy every field by hand into a new object, then change one value.
+- Its problem: when a field is added later, the copy misses it and the bug is silent.
+- The idea: replace makes a copy of a dataclass and changes only the fields you name.
+- How it works: the copy keeps every other field as it was. The original object stays the same.
+    from dataclasses import dataclass, replace
 
-HOW TO APPROACH THIS:
-1. Implement create_field to return FieldState(value=initial_value, touched=False, error=validator(initial_value)).
-2. In update_field, re-validate the new value and return updated state while preserving touched status.
-3. In touch_field, return a new state with touched=True.
-4. In get_visible_error, return state.error only if state.touched is True.
+    @dataclass(frozen=True)
+    class Point:
+        x: int
+        y: int
 
-EDGE CASES TO WATCH:
-- Untouched field with bad value: get_visible_error returns None.
-- Touched field with valid value: get_visible_error returns None.
+    p = Point(1, 2)
+    q = replace(p, y=5)
+    print(p.y, q.y)  # prints: 2 5
+
+WORDS:
+- validator = a function that returns an error message, or None when the value is valid.
+- touched = the user has left or changed the field. Only then do we show its error.
+- immutable = never changed after it is made. A change creates a new object.
+- visible error = the error message the user can see on the screen.
+- None = Python's word for no value.
+
+HINTS:
+- Hint 1: Look at the four functions in solution.py. Each one returns its input or a fixed value today.
+- Hint 2: The stored error does not wait for a touch. Only the visible error depends on touched.
+- Hint 3: Work in this order: create_field runs the validator first. update_field builds a new field with the new value and error. touch_field copies the field and sets touched. get_visible_error checks touched last.
 
 ---FILE: types.py (readonly)---
 from dataclasses import dataclass

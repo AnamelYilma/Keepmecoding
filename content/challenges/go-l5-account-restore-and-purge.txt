@@ -9,89 +9,62 @@ editableLanguage: go
 editableFiles: accounts.go
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- Patients book doctor visits on a clinic website. Some patients press "Close my account" and later regret it.
-- The clinic keeps a closed account for 30 days. If the patient writes "please undo it" on day 29, support must be able to bring it back.
-- After 30 days the clinic must really erase the account. Health data kept too long is a legal risk, and the patient was promised a date.
-- grace period = the 30 days in which a closed account can still come back.
-- restore = cancel the close request, so the account works again.
-- purge = erase the account for good. It is removed from the store and cannot come back.
-- nightly job = a background program that runs PurgeDue once per night, while the website keeps serving patients.
-
 GOAL:
 - Write the Restore and PurgeDue methods in accounts.go. RequestDelete is already done, so read it first as a model.
 - Restore answers one question: is it still early enough to undo this close request?
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: Restore always says yes but changes nothing, and PurgeDue never erases anyone.
-- Expected: Restore brings a waiting account back only before its PurgeAt time. PurgeDue erases every account whose PurgeAt has come, and returns their ids in sorted order.
+THE PROBLEM:
+- Patients can close their clinic account. Some regret it and ask support to undo it within 30 days.
+- After 30 days the clinic must erase the account. The patient was promised that date.
 
-LEARN FIRST:
-- Map order = when you range over a Go map, the order is random. It can change from run to run.
-- If the order matters, collect the keys in a slice and sort the slice.
-    votes := map[string]int{"tea": 4, "coffee": 7, "juice": 2}
-    var drinks []string
-    for name := range votes {
-        drinks = append(drinks, name)
-    }
-    slices.Sort(drinks)
-    fmt.Println(drinks) // prints: [coffee juice tea]
-- Deleting from a map while you range over it is safe in Go. A deleted key does not show up later in the loop.
-    coupons := map[string]int{"SAVE5": 0, "FREESHIP": 2, "WELCOME": 0}
-    for code, usesLeft := range coupons {
-        if usesLeft == 0 {
-            delete(coupons, code)
+EXAMPLE:
+- Input: a patient asks to close the account. The clock moves forward exactly 30 days. Then Restore runs, before the nightly job has run.
+- Expected: ErrGraceOver, and the account is still waiting for deletion.
+- Why: at exactly the purge time the grace period is over, even though the job has not run yet.
+
+RULES:
+- Restore on a waiting account before its purge time makes it active again, and clears the purge time to the zero time.
+- Restore at or after the purge time returns ErrGraceOver. The account stays waiting.
+- Restore on an active account returns ErrNotPending.
+- Restore with an empty or unknown id returns ErrNotFound. This is also true after a purge.
+- PurgeDue erases every waiting account whose purge time is now or earlier. All other accounts stay.
+- PurgeDue returns the erased ids sorted from small to big. Two runs over the same data give the same list.
+- PurgeDue returns an empty result when no account is due.
+- Get the time from the store's clock, never from the real clock.
+
+NEW IDEA:
+- Old way: loop over a Go map and append its keys in the loop order.
+- Its problem: the order of a Go map changes from run to run, so the list is different each time.
+- The idea: collect the keys first, then sort the slice before you use it.
+- How it works: a map has no fixed order, but a slice does. Sorting the slice gives the same order every run.
+    package main
+
+    import (
+        "fmt"
+        "slices"
+    )
+
+    func main() {
+        scores := map[string]int{"Mia": 3, "Eli": 9, "Bo": 5}
+        var names []string
+        for name := range scores {
+            names = append(names, name)
         }
+        slices.Sort(names)
+        fmt.Println(names) // prints: [Bo Eli Mia]
     }
-    fmt.Println(len(coupons)) // prints: 1
-- time.Time compare = Go has no "<" for time.Time. Use Before, After and Equal. Do not use "==", because it also compares the time zone.
-- Two equal times are neither before nor after each other.
-    closes := time.Date(2026, 5, 1, 18, 0, 0, 0, time.UTC)
-    now := closes
-    fmt.Println(now.Before(closes), now.After(closes), now.Equal(closes)) // prints: false false true
 
-BUSINESS LOGIC:
-- Restore works only while the clock is before PurgeAt. At exactly PurgeAt the grace period is over. One clear moment means support and the nightly job never disagree.
-- Restore decides by the clock, not by "is the account still in the store". The nightly job may run hours late, but the erase date was already promised.
-- A restored account is active again and its PurgeAt is cleared to the zero time. A stale date on an active account could fool the next job or report.
-- Restore on an active account sends back ErrNotPending. Support needs a clear answer, not a silent "ok" that did nothing.
-- Restore with an unknown or empty id sends back ErrNotFound. The account may already be purged.
-- PurgeDue erases accounts whose PurgeAt is now or earlier, and only those. Accounts with time left, and active accounts, must stay.
-- PurgeDue returns the erased ids sorted. The list goes into the clinic's legal log, and two runs over the same data must write the same lines.
-- Always ask s.clock for the time, never time.Now(). The tests use a fake clock, and a hidden real clock makes the code impossible to test.
-- Lock s.mu at the start of each method, like RequestDelete does. The website and the nightly job use the same store at the same time.
-
-WHERE TO WORK:
-- Edit: accounts.go, methods Restore and PurgeDue. Keep RequestDelete, Add and Get as they are.
-- Reference: types.go has Account, the State values, the error values, the Clock interface, a fakeClock and small test helpers. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Read RequestDelete line by line. It shows how to lock, find an account, and read the clock.
-2. For Restore, list the ways it can say "no" before the one way it says "yes". Check the simple ones first, like "does this id exist?".
-3. Draw a time line with PurgeAt on it. Decide on which side "exactly PurgeAt" falls, and make Restore and PurgeDue agree on it.
-4. For PurgeDue, ask: does anyone reading the result care about the order? If yes, a map alone cannot give you that order.
-
-EDGE CASES TO WATCH:
-- Restore 30 days minus 1 second after the request -> nil, account is active again.
-- Restore exactly 30 days after the request, before the job ran -> ErrGraceOver, account still waiting.
-- Restore("") or an unknown id -> ErrNotFound.
-- Restore on an active account -> ErrNotPending.
-- PurgeDue at exactly PurgeAt -> that account is erased.
-- PurgeDue with no due accounts -> an empty result.
-- Restore after the account was purged -> ErrNotFound.
-
-FINISH CHECKLIST:
-- Restore(id) returns nil and makes the account active, or ErrNotFound, ErrNotPending or ErrGraceOver (tests 1, 2, 4).
-- PurgeDue() erases every due account and returns their ids in sorted order (tests 1, 3, 4).
+WORDS:
+- grace period = the 30 days in which a closed account can still come back.
+- restore = cancel the close request, so the account works again.
+- purge = erase the account for good. It cannot come back.
+- nightly job = a background program that runs PurgeDue once per night.
+- sorted = put in order from small to big, the same way every time.
 
 HINTS:
-- Hint 1: Start from a copy of the first lines of RequestDelete. Lock, look up the account, handle "not found".
-- Hint 2: The trap is the exact moment. "Before PurgeAt" is allowed, "at PurgeAt" is not. Use the same rule in both methods.
-- Hint 3: The order in PurgeDue is: lock, read the clock once, then loop over the map. Erase and collect each due id. Sort before you return.
-
+- Hint 1: Copy the first lines of RequestDelete. Lock the store, find the account, and handle "not found". Then read the clock.
+- Hint 2: The exact moment is the trap. Before the purge time is allowed, and at the purge time it is over. Use the same rule in both methods.
+- Hint 3: In PurgeDue, lock first, read the clock once, then go through the accounts. Collect and erase each due id. Sort the ids before you return them.
 ---FILE: types.go (readonly)---
 package main
 

@@ -9,90 +9,54 @@ editableLanguage: typescript
 editableFiles: src/shortener.ts
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A regional bus company texts live timetable links to riders. SMS messages are short, so long links get cut off or cost extra.
-- Each timetable link gets a short code like "21", or a custom name like "bus-42". Old links expire after the trip ends.
-- If encoding breaks, riders open the wrong route. If bad links or reserved names are allowed, attackers can run scripts or hijack "/api".
-- URL = a web address, like "https://bus.example/route-5".
-- base62 = writing a whole number with 62 symbols ("0" to "9", "a" to "z", "A" to "Z").
-- alias = a human-readable short code chosen by staff, like "bus-42".
-- collision = when two links try to use the same short code.
-- reserved word = a protected name like "api" or "admin" that cannot be used as an alias.
-- scheme = the start of a web address before "://", like "http" or "https".
-- expiry = the time when a short link stops working.
-- safe integer = a whole number up to Number.MAX_SAFE_INTEGER that JavaScript stores without rounding.
-
 GOAL:
-- Write encodeBase62, decodeBase62, and createShortener. Together they turn numeric ids into short codes, store links safely, and tell active links from expired ones.
+- Write encodeBase62, decodeBase62 and createShortener in src/shortener.ts. Together they make short codes, store links safely, and stop resolving them after they expire.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: encodeBase62 returns "", decodeBase62 returns null, and createShortener never stores or resolves any links.
-- Expected: encodeBase62 and decodeBase62 are exact inverses for safe integers >= 0. createShortener stores valid links with an auto code or custom alias, and resolves them until they expire.
+THE PROBLEM:
+- A bus company texts timetable links to riders. SMS is short, so a long link gets cut off or costs more.
+- Each link needs a short code, like "21". Bad links must be refused, or a rider may open a link that runs script in the browser.
 
-LEARN FIRST:
-- Base conversion = divide repeatedly by the base (here 62), collect remainders from last to first, and handle 0 as "0".
-    const digits = "0123456789abcdef";
-    function toHex(n: number): string {
-      if (n === 0) return "0";
-      const parts: string[] = [];
-      while (n > 0) {
-        parts.push(digits[n % 16]);
-        n = Math.floor(n / 16);
-      }
-      return parts.reverse().join("");
-    }
-    console.log(toHex(0), toHex(255), toHex(26)); // prints: 0 ff 1a
-- Discriminated union = a return type with an "ok" flag so callers handle success and each error reason explicitly without thrown exceptions.
-    type Check = { ok: true; value: number } | { ok: false; reason: "too_small" };
-    function checkAge(n: number): Check {
-      return n >= 18 ? { ok: true, value: n } : { ok: false, reason: "too_small" };
-    }
-    console.log(checkAge(16).ok, checkAge(21).ok); // prints: false true
+EXAMPLE:
+- Input: encodeBase62(125).
+- Now: an empty text "".
+- Expected: "21".
+- Why: 125 is 2 times 62, plus 1. So the two digits are "2" and "1".
 
-BUSINESS LOGIC:
-- Use the exact 62-char alphabet: "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ". Keep this order fixed so every server agrees on the same code.
-- encodeBase62(0) must return "0". Any safe integer >= 0 encodes and decodes back to the exact same number (for example 125 -> "21").
-- decodeBase62 rejects empty strings or any character outside the 62-char alphabet by returning null. Bad input from a URL must never crash or guess a number.
-- URLs must start with exact lowercase "http://" or "https://". Reject "javascript:", "ftp:", leading spaces, or uppercase "HTTPS://" so a short link never runs script or breaks in a rider's browser.
-- A custom alias must be 3 to 30 chars of letters, digits, "-" or "_". It must not be a reserved word ("api", "admin", "health", "login") so internal routes stay safe.
-- Codes and aliases are case-sensitive ("Bus1" and "bus1" are different). A custom alias must not collide with any existing alias or generated code.
-- When no alias is given, generate the next code from nextId (starting at startId, default 0). Skip any id whose code is already taken by a custom alias so custom links are never overwritten.
-- Links can have an optional expiresAt timestamp in milliseconds. If clock() >= expiresAt, resolve returns expired instead of not_found so the app can tell riders the trip ended. Links without expiresAt never expire.
+RULES:
+- The 62 symbols are, in this order: 0 to 9, then a to z, then A to Z.
+- encodeBase62(0) gives "0". Any safe whole number from 0 up gives the same number back from decodeBase62.
+- decodeBase62 gives null for an empty text, or for any character that is not one of the 62 symbols.
+- A URL must start with exactly "http://" or "https://". Other schemes, a leading space, and "HTTPS://" give bad_url.
+- An alias has 3 to 30 characters: letters, digits, "-" or "_". Otherwise it gives bad_alias.
+- The reserved words "api", "admin", "health" and "login" give reserved_alias.
+- Codes and aliases are case-sensitive. "Bus_1" and "bus_1" are different.
+- An alias that is already used, by an alias or by a generated code, gives alias_taken.
+- Without an alias, the next code comes from nextId, which starts at startId. A code that is already taken is skipped, so no link is overwritten.
+- A link can have expiresAt in milliseconds. At or after that time, resolve gives expired. A link without expiresAt never expires.
+- A code that was never created gives not_found.
 
-WHERE TO WORK:
-- Edit: src/shortener.ts, functions encodeBase62, decodeBase62, and createShortener.
-- Reference: src/types.ts has ALPHABET, RESERVED_ALIASES, CreateResult, and ResolveResult. Do not change it.
+NEW IDEA:
+- Old way: a plain object, like "const seats = {}", to store items by a key.
+- Its problem: the object also has inherited keys, and you must be careful with what counts as stored.
+- The idea: a Map keeps only the keys you add. has, get and set work on those keys.
+- How it works: set adds a key, has checks if it is there, and get reads its value.
+    const tickets = new Map<string, number>();
+    tickets.set("A1", 3);
+    console.log(tickets.has("A1"), tickets.has("B2"), tickets.get("A1")); // prints: true false 3
 
-HOW TO APPROACH THIS:
-1. Build encodeBase62 and decodeBase62 first, because link creation depends on them.
-2. Check invalid inputs early in decodeBase62 and in create: bad URL, bad alias format, reserved word, then collision.
-3. Keep one Map from code/alias to the stored link entry so auto codes and custom aliases share the same namespace.
-4. In resolve, look up the code first, then check the injected clock against expiresAt.
-
-EDGE CASES TO WATCH:
-- encodeBase62(0) -> "0", encodeBase62(61) -> "Z", encodeBase62(62) -> "10".
-- encodeBase62(125) -> "21", decodeBase62("21") -> 125, large id 9876543210 round-trips cleanly.
-- decodeBase62("") or decodeBase62("ab!") -> null.
-- create("javascript:alert(1)"), create(" javascript:alert(1)"), or create("HTTPS://bus.example/1") -> { ok: false, reason: "bad_url" }.
-- create("https://bus.example/1", { alias: "api" }) -> { ok: false, reason: "reserved_alias" }.
-- Alias length 3 ("a-1") and 30 chars -> ok; length 2 ("ab") and 31 chars -> { ok: false, reason: "bad_alias" }.
-- Alias matching an existing generated code (like "100" when id 3844 was created) -> { ok: false, reason: "alias_taken" }.
-- Custom alias "100" created before auto id 3844 -> next auto code skips "100" and returns "101".
-- Link with expiresAt = 1000: clock() = 999 -> ok, clock() = 1000 -> { ok: false, reason: "expired" }.
-
-FINISH CHECKLIST:
-- encodeBase62 and decodeBase62 round-trip safe integers >= 0 and reject bad characters (test 1).
-- create generates sequential base62 codes and resolves stored links (test 2).
-- create rejects bad URLs, bad alias formats, reserved words, and collisions (tests 3 and 4).
-- resolve returns expired at or after expiresAt and not_found for unknown codes (test 5).
+WORDS:
+- URL = a web address, like "https://bus.example/route-5".
+- base62 = a whole number written with 62 symbols.
+- alias = a short name chosen by staff, like "bus-42".
+- collision = two links that try to use the same code.
+- reserved word = a protected name that no alias may use.
+- safe integer = a whole number that JavaScript stores without rounding.
+- expiry = the time after which a link stops working.
 
 HINTS:
-- Hint 1: In encodeBase62, handle 0 before the loop, collect remainders in an array, and reverse them at the end.
-- Hint 2: In decodeBase62, check ALPHABET.indexOf(ch) for each character and return null if any index is -1.
-- Hint 3: In create, validate url first, then validate alias if provided (format, reserved set, existing map key), then allocate the next unused generated code if no alias was given.
+- Hint 1: Build the two base62 functions first. Creating links depends on them.
+- Hint 2: One Map from code to stored link lets you check collisions for aliases and generated codes in one place.
+- Hint 3: For encoding, write the steps in order: handle zero, then collect the digits, then put them in the right order. Work out the order yourself.
 
 ---FILE: src/types.ts (readonly)---
 export const ALPHABET =

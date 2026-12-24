@@ -9,84 +9,54 @@ editableLanguage: go
 editableFiles: machine.go
 
 ---TASK---
-ACTION:
-FIX BUG
-
-REAL-LIFE STORY:
-- A pharmacy app tracks each prescription from the moment the doctor sends it until the patient picks it up.
-- Staff report two problems. Pharmacists cannot mark a new prescription as verified, and a returned bottle can be moved backward to picked up.
-- state machine = a fixed list of statuses plus a table of which moves are allowed.
-- transition = one step from the current status to a new status.
-- audit log = a list of past changes that records who acted and at what time.
-
 GOAL:
-- Fix CanTransition and Transition in machine.go.
-- The code answers two questions: is moving from one status to another allowed, and what is the updated prescription or error?
+- Fix CanTransition in machine.go. It answers one question: may a prescription move from one status to another?
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: CanTransition checks the map in reverse, so it rejects forward steps like received to verified and allows backward steps like verified to received.
-- Expected: only moves listed in allowedMoves succeed, backward or skipped steps return ErrInvalidTransition, same-status moves return ErrSameStatus, and each accepted move appends a history entry with who and when.
+THE PROBLEM:
+- A pharmacy app tracks each prescription, from the doctor's order to the patient pickup.
+- Pharmacists cannot mark a new prescription as verified. A returned bottle can also move back to picked up.
 
-LEARN FIRST:
-- Typed constant = a named string type like "type Stage string". The compiler stops you from passing a plain string by mistake.
-- Nested map lookup = checking table[from][to]. If "from" is missing, table[from] is nil, and reading [to] from nil returns false.
+EXAMPLE:
+- Input: CanTransition(StatusReceived, StatusVerified).
+- Now: false.
+- Expected: true.
+- Why: a new prescription is verified by a pharmacist next, so this step is allowed.
+
+RULES:
+- Only the moves listed in allowedMoves are allowed.
+- Moves go forward. verified to received is not allowed.
+- No steps may be skipped. received to filled is not allowed.
+- picked_up can only move to returned. picked_up to cancelled is not allowed.
+- cancelled and returned are final. No move can leave them.
+- Transition already calls CanTransition. Once CanTransition is right, its tests pass.
+- A move to the same status gives ErrSameStatus. A move that is not allowed gives ErrInvalidTransition, and the prescription does not change.
+
+NEW IDEA:
+- Old way: read a map value and assume the key is there, like "seats["row9"]".
+- Its problem: a missing key gives the zero value, like 0 or false. It looks like a real answer.
+- The idea: the two-value form tells you if the key was really in the map.
+- How it works: the second value, ok, is false when the key is missing.
     package main
 
     import "fmt"
 
-    type Stage string
-
-    const (
-        StageDraft Stage = "draft"
-        StageSent  Stage = "sent"
-    )
-
     func main() {
-        moves := map[Stage]map[Stage]bool{
-            StageDraft: {StageSent: true},
-        }
-        fmt.Println(moves[StageDraft][StageSent]) // prints: true
-        fmt.Println(moves[StageSent][StageDraft]) // prints: false
+        seats := map[string]int{"row1": 12}
+        n, ok := seats["row9"]
+        fmt.Println(n, ok) // prints: 0 false
     }
 
-BUSINESS LOGIC:
-- A prescription starts as received. Only a pharmacist can mark it verified, and only verified ones can be filled. This stops unverified medicine from being packed.
-- A filled prescription can move to picked_up. Received, verified, and filled prescriptions can be cancelled before pickup.
-- Once picked_up, a prescription cannot be cancelled. It can only move to returned if the patient brings it back.
-- Cancelled and returned are final. No moves can leave them.
-- Moving to the same status must return ErrSameStatus. A double tap on "Mark Filled" must not succeed quietly without telling the caller.
-- Any disallowed move must return ErrInvalidTransition and leave the prescription unchanged.
-- Each accepted move appends a HistoryEntry with From, To, By, and At.
-
-WHERE TO WORK:
-- Edit: machine.go, functions CanTransition and Transition.
-- Reference: types.go defines Status, the status constants, Prescription, HistoryEntry, ErrSameStatus, ErrInvalidTransition, and at. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Read allowedMoves in machine.go and trace one valid move, such as received to verified, by hand.
-2. Compare the key order in allowedMoves with the key order used inside CanTransition.
-3. Check how Transition uses CanTransition and what it returns for same-status or disallowed moves.
-4. Verify that rejected moves leave the caller's prescription and history untouched.
-
-EDGE CASES TO WATCH:
-- received -> verified -> allowed, records who and when in History.
-- received -> filled -> ErrInvalidTransition because a pharmacist has not verified it yet.
-- verified -> received -> ErrInvalidTransition because prescriptions cannot move backward.
-- filled -> filled -> ErrSameStatus, zero Prescription returned.
-- picked_up -> cancelled -> ErrInvalidTransition; picked_up -> returned -> allowed.
-- cancelled -> received or returned -> picked_up -> ErrInvalidTransition because final statuses never change.
-- unknown status -> CanTransition returns false because missing map keys read as false.
-
-FINISH CHECKLIST:
-- CanTransition(from, to) checks allowedMoves in the right direction (test 1).
-- Transition(rx, next, actor, at) accepts valid forward moves and records HistoryEntry (test 2).
-- Transition rejects backward moves, skipped steps, and final-state exits with ErrInvalidTransition (tests 3 and 5).
-- Transition rejects same-status moves with ErrSameStatus (test 4).
+WORDS:
+- status = the step a prescription is in now, like received or filled.
+- transition = one step from the current status to a new status.
+- final status = a status that no move can leave.
+- ErrSameStatus = the error for a move to the status the prescription already has.
+- ErrInvalidTransition = the error for a move that is not allowed.
 
 HINTS:
-- Hint 1: Look at CanTransition in machine.go and trace what happens when from is StatusReceived and to is StatusVerified.
-- Hint 2: In allowedMoves, the outer key is the starting status and the inner key is the allowed next status.
-- Hint 3: Compare the order of the two map keys in CanTransition with the order defined in allowedMoves, then re-check both forward and backward moves.
+- Hint 1: Look at CanTransition in machine.go. Trace what it does for received to verified.
+- Hint 2: In allowedMoves the outer key is the starting status. The inner key is the next status that is allowed.
+- Hint 3: Compare the order of the two keys in CanTransition with the order used in allowedMoves. Then check one forward move and one backward move.
 
 ---FILE: types.go (readonly)---
 package main

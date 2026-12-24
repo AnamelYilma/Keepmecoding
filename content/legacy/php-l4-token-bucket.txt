@@ -4,41 +4,53 @@ level: 4
 type: Build Feature
 topic: Distributed Systems & Workers
 title: Token Bucket Rate Limiter with Time Refill
+summary: Build a token bucket rate limiter for a clinic SMS service that allows short bursts up to a cap and refills tokens steadily over elapsed time.
 editableLanguage: php
 editableFiles: src/solution.php
 
 ---TASK---
-ACTION:
-BUILD
-
 GOAL:
-Implement a Token Bucket algorithm that tracks request capacity and refills tokens over elapsed time based on a fill rate.
+- Write consume in the TokenBucket class in src/solution.php. It answers: does the clinic have enough tokens right now?
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: Capacity is static or consumes tokens without refilling over time.
-- Expected: Calculates tokens added based on elapsed seconds (elapsedSec * refillRatePerSec), caps at maxCapacity, and permits requests only when tokens >= requested.
+THE PROBLEM:
+- A dental clinic sends SMS reminders. The SMS provider allows short bursts, then blocks the clinic if too many messages go out at once.
+- Right now consume allows every request and never takes tokens away, so bursts are never blocked.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: Token Bucket algorithm for API rate limiting (Search: "token bucket algorithm explained")
-- Syntax: PHP class properties and min clamping (Search: "token bucket rate limiter php")
+EXAMPLE:
+- Input: $b = new TokenBucket(10.0, 2.0, 0), then $b->consume(5.0, 0).
+- Now: ['allowed' => true, 'remainingTokens' => 10]
+- Expected: ['allowed' => true, 'remainingTokens' => 5]
+- Why: the bucket starts full with 10 tokens. Taking 5 leaves 5.
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: Remember to update lastRefillSec whenever refilling.
-- Tip: Clamp tokens so it never exceeds maxCapacity.
+RULES:
+- Tokens come back at refillRatePerSec for each second that passed since the last refill.
+- Tokens never go above max_capacity, even after a long idle time.
+- A request is allowed only when the tokens are at least tokensRequested. An allowed request takes its tokens out.
+- A refused request takes no tokens. Its remainingTokens stays the same.
+- If nowSec is not later than the last refill time, no tokens are added. The time must not go back.
+- Keep part of a token between calls. Half a token earned in one call still counts in the next call.
+- remainingTokens shows whole tokens only, rounded down.
 
-WHERE TO WORK:
-- Edit: src/solution.php (Target class: TokenBucket, method: consume)
-- Reference: src/types.php (RateLimitResultShape constants)
+NEW IDEA:
+- Old way: $stock["cups"] reads a key directly.
+- Its problem: a missing key gives a warning and a null value, so the code must check for it first.
+- The idea: the ?? operator uses a default value when the key is missing.
+- How it works: the value on the left is used if it exists. Otherwise the value on the right is used.
+    $stock = ["pens" => 4];
+    echo $stock["pens"] ?? 0; // prints: 4
+    echo $stock["cups"] ?? 0; // prints: 0
 
-HOW TO APPROACH THIS:
-1. On each operation, calculate elapsed time since last refill.
-2. Add elapsed * refillRatePerSec to tokens, capped at maxCapacity.
-3. Check if tokens >= tokensRequested. If so, decrement tokens and return ['allowed' => true, 'remainingTokens' => floor(tokens)].
-4. Otherwise, return ['allowed' => false, 'remainingTokens' => floor(tokens)].
+WORDS:
+- token bucket = a counter of send permits. It refills at a steady rate, up to a cap.
+- refill = add tokens back for the time that has passed.
+- burst = many requests that arrive at the same moment.
+- float = a number with a decimal point. It keeps parts of a token.
+- floor = round down to a whole number, such as 2.7 becomes 2.
 
-EDGE CASES TO WATCH:
-- Burst traffic: Cannot consume more than maxCapacity in a single burst.
-- Time moving backward: If nowSec < lastRefillSec, do not decrement tokens.
+HINTS:
+- Hint 1: Start with consume in src/solution.php. Look at what it returns today. It never reads the tokens or the last refill time.
+- Hint 2: A refill counts only the time that moved forward. Think about what must not happen when the time goes back, or when a request is refused.
+- Hint 3: Work in this order: refill, refuse a request of 0 or less, compare tokens with the request, then take tokens out and return the rounded-down count.
 
 ---FILE: src/types.php (readonly)---
 <?php

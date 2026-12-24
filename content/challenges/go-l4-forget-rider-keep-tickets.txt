@@ -9,99 +9,53 @@ editableLanguage: go
 editableFiles: riders.go
 
 ---TASK---
-ACTION:
-FIX BUG
-
-REAL-LIFE STORY:
-- A city bus app sells tickets. Every ticket stores the RiderID of the person who bought it.
-- When a rider deletes their account, the app must forget who they are. But the bus company must keep every ticket for 7 years for the tax office.
-- Since the new "forget me" code went live, the monthly ticket report crashes with a panic. The finance team cannot close the month.
-- forget = remove a rider's name, email and phone, but keep the rider row. Old tickets still point at it.
-- pseudonym = a fake but stable name, like "Former rider ef8ada42". The report shows it instead of the real name.
-- HMAC = a hash that mixes in a secret key. Without the key, nobody can turn a rider id into the same pseudonym.
-- panic = a Go crash that stops the current work. Here it kills the report.
-- hex characters = the digits 0 to 9 and the letters a to f. hex.EncodeToString turns bytes into them.
-
 GOAL:
 - Fix the Forget method in riders.go. You may add one small helper for the pseudonym.
-- Forget answers one question: how do we erase a person but keep every ticket that points at them?
+- It must erase personal data, but keep the rider row that tickets point at.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: Forget deletes the rider and adds a new row with a new id. Old tickets point at an id that no longer exists, so TicketReport panics. The new name comes from a counter, so it changes if the job runs again.
-- Expected: the rider row stays under the same id. Name becomes the pseudonym, Email and Phone become empty, and Forgotten becomes true. Running Forget again gives the same result.
 
-LEARN FIRST:
-- Missing map key = reading a key that is not in a map gives the zero value. For a pointer, the zero value is nil. Using a field of a nil pointer panics.
-    package main
+THE PROBLEM:
+- A city bus app erases a rider's name and contact details when they delete their account.
+- Tickets must keep their rider for 7 years, for the tax office.
+- Since then, the monthly ticket report panics, so finance cannot close the month.
 
-    import "fmt"
+EXAMPLE:
+- Input: Forget("r1") runs, then Rider("r1") is read.
+- Now: Rider("r1") returns an empty rider, because the row was deleted.
+- Expected: the row under "r1" has name "Former rider ef8ada42", empty Email and Phone, and Forgotten true.
+- Why: the tickets still hold RiderID "r1", so the row must stay under that id.
 
-    type Book struct{ Title string }
+RULES:
+- The rider keeps the same id. Do not create a new row.
+- The name is "Former rider " plus the first 8 hex characters of an HMAC-SHA256 of the rider id, made with the repo key.
+- The name must not depend on a counter or on order. A second Forget gives the same name.
+- Different riders get different names.
+- Email and Phone become empty, and Forgotten becomes true.
+- Forget on a rider who is already forgotten returns nil and changes nothing.
+- An empty or unknown id returns ErrNotFound. No other rider changes.
+- Do not change TicketReport. Tickets keep their RiderID.
 
-    func main() {
-        shelf := map[string]*Book{"b1": {Title: "Go Basics"}}
-        missing := shelf["b2"]
-        fmt.Println(missing == nil) // prints: true
-        if b, ok := shelf["b1"]; ok {
-            fmt.Println(b.Title) // prints: Go Basics
-        }
-    }
-- HMAC in Go = hmac.New(sha256.New, key) makes a hasher with a secret key. Write the message into it, then Sum gives the bytes. The same key and message always give the same result.
-    package main
+NEW IDEA:
+- Old way: build a new value and put it in the map under a new key.
+- Its problem: anything that still holds the old key finds nothing.
+- The idea: a map of pointers gives back the same object every time. Change its fields in place.
+- How it works: the map stores the address of the value. Setting a field through the map changes the stored value.
+    type Cart struct{ Items int }
+    carts := map[string]*Cart{"c1": {Items: 1}}
+    carts["c1"].Items = 3
+    fmt.Println(carts["c1"].Items) // prints: 3
 
-    import (
-        "crypto/hmac"
-        "crypto/sha256"
-        "encoding/hex"
-        "fmt"
-    )
-
-    func main() {
-        var tags []string
-        for _, key := range []string{"test_secret_123", "test_secret_123", "another_test_key"} {
-            m := hmac.New(sha256.New, []byte(key))
-            m.Write([]byte("coupon-SALE10"))
-            tags = append(tags, hex.EncodeToString(m.Sum(nil)))
-        }
-        fmt.Println(tags[0] == tags[1], tags[0] == tags[2], len(tags[0])) // prints: true false 64
-    }
-
-BUSINESS LOGIC:
-- The rider keeps the same ID. Tickets find their rider by RiderID. A new ID breaks every old ticket, and the report crashes.
-- Name becomes "Former rider " plus the first 8 hex characters of HMAC-SHA256(r.key, riderID). Example: key "test_secret_123" and id "r1" give "Former rider ef8ada42".
-- The pseudonym must not depend on a counter or on order. The forget job may run twice after a network error, and the report must show the same name both times.
-- Email and Phone become empty strings and Forgotten becomes true. These fields could reach the real person.
-- Forget on a rider who is already forgotten returns nil and changes nothing. A retry is not an error.
-- Forget with an empty or unknown id returns ErrNotFound. Other riders are never touched.
-- Tickets hold no personal data, only RiderID and route. So once the rider row is clean, keeping the tickets is safe.
-- Do not fix the crash inside TicketReport. The report is right to expect every ticket to have a rider. The bad data comes from Forget.
-
-WHERE TO WORK:
-- Edit: riders.go, method Forget. You may add a pseudonym helper function in the same file.
-- Reference: types.go has Rider, Ticket, ReportLine, ErrNotFound and test helpers. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Run test 2 in your head. After Forget("r1"), which RiderID do the old tickets hold, and what does the map give back for it?
-2. Ask what the row must look like after Forget. Which fields stay, which become empty, which one changes?
-3. Ask what the new name may depend on. It must be the same tomorrow, in another server, and after a retry.
-4. Remove the code that no longer has a job, like the counter.
-
-EDGE CASES TO WATCH:
-- Forget("r1") -> nil. Rider("r1") still works and shows "Former rider ef8ada42".
-- TicketReport after Forget -> no panic. Tickets of r1 show the pseudonym.
-- Forget("r1") twice -> both nil, the same name both times.
-- Same key and id in a second repo -> the same pseudonym.
-- Forget("") or Forget("ghost") -> ErrNotFound.
-- Other riders after Forget("r1") -> unchanged.
-
-FINISH CHECKLIST:
-- Forget(id) returns nil and cleans the row under the same id. An unknown id gives ErrNotFound (tests 1 to 4).
-- TicketReport() works after Forget and shows the pseudonym (test 2).
+WORDS:
+- pseudonym = a fake but stable name for a person. The same input always gives the same name.
+- HMAC = a hash that mixes in a secret key. Without the key, nobody can rebuild the name.
+- panic = a Go crash that stops the work that is running now.
+- ErrNotFound = the error for a rider id that does not exist.
+- hex characters = the digits 0 to 9 and the letters a to f.
 
 HINTS:
-- Hint 1: Look at the line that builds the new Rider. Which ID does it get, and which ID do the tickets still hold?
-- Hint 2: You do not need a new row at all. Change the fields of the row the map already has, through its pointer.
-- Hint 3: The order is: lock, find the row, change its fields in place, return nil. For the name, follow the HMAC steps from LEARN FIRST on the id, then keep 8 characters.
+- Hint 1: Look at the line that builds the new Rider. Which id does it get, and which id do the tickets still hold?
+- Hint 2: You do not need a new row. Change the fields of the row the map already holds.
+- Hint 3: The order is: lock, find the row, change its fields, return nil. For the name, mix the rider id with the repo key using HMAC-SHA256, then keep 8 hex characters.
 
 ---FILE: types.go (readonly)---
 package main

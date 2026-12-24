@@ -9,63 +9,44 @@ editableLanguage: go
 editableFiles: solution.go
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A school portal builds page links from teacher-typed course names, like /courses/intro-to-math.
-- Teachers paste extra spaces, underscores, and punctuation. Without cleaning, those characters create broken or unsafe web links.
-- URL slug = the clean lowercase text at the end of a web link that names the page.
-- sanitize = remove unsafe or unwanted characters from user input before using it.
-- compiled regex = a text pattern built once at startup so the server does not rebuild it on every request.
-
 GOAL:
-- Write Slugify. It turns a raw course name into a clean, lowercase, hyphen-separated URL slug.
+- Write Slugify in solution.go. It turns a raw course name into a clean, lowercase URL slug.
+- Return letters and digits in lowercase, with words joined by single hyphens.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: Slugify returns the input string unchanged, leaving uppercase letters, spaces, and punctuation in place.
-- Expected: it returns a lowercase string with punctuation removed, spaces and underscores turned into single hyphens, and no leading or trailing hyphens.
+THE PROBLEM:
+- A school portal builds page links from course names that teachers type.
+- Right now the name is used as it is. Spaces, capitals and punctuation break the link.
 
-LEARN FIRST:
-- strings.ToLower and strings.TrimSpace = Go standard helpers to lowercase text and strip spaces at both ends.
-    s := strings.ToLower(strings.TrimSpace("  Room 101  "))
-    fmt.Println(s) // prints: room 101
-- regexp.MustCompile = compiles a regex pattern once at package level so functions can reuse it fast.
-    var spaces = regexp.MustCompile(`\s+`)
-    fmt.Println(spaces.ReplaceAllString("a   b", "-")) // prints: a-b
+EXAMPLE:
+- Input: Slugify("   Clean   Code   ").
+- Now: "   Clean   Code   "
+- Expected: "clean-code"
+- Why: the outer spaces go away, and each run of spaces becomes one hyphen.
 
-BUSINESS LOGIC:
-- Keep only lowercase letters, digits, and single hyphens between words. Punctuation and spaces break web links and can cause routing bugs.
-- Collapse repeated spaces or underscores into one hyphen. Multiple hyphens make links hard to read and inconsistent.
-- Strip leading and trailing hyphens from the final slug. A link ending or starting with "-" looks broken to students.
-- If no letters or digits remain after cleaning (like "!!!" or ""), return an empty string.
+RULES:
+- Make every letter lowercase.
+- Remove punctuation with no space added. "What's New in 2026!?" becomes "whats-new-in-2026".
+- Turn each run of spaces or underscores into one hyphen.
+- Remove hyphens at the start and the end. "---Keep_Coding---" becomes "keep-coding".
+- Text with only punctuation, or empty text, returns "".
 
-WHERE TO WORK:
-- Edit: solution.go, function Slugify.
-- Reference: None. Everything is in this single file.
+NEW IDEA:
+- Old way: strings.Split on one space character.
+- Its problem: two spaces in a row make an empty word, and the empty word adds a hyphen.
+- The idea: strings.Fields splits on any run of spaces and drops the empty parts.
+- How it works: you get only the real words, so you can join them with one separator.
+    words := strings.Fields("  Tea   and   cake ")
+    fmt.Println(strings.Join(words, "-")) // prints: Tea-and-cake
 
-HOW TO APPROACH THIS:
-1. Lowercase the input and trim outer whitespace using the strings package.
-2. Compile your regex patterns once at package level so Slugify does not rebuild them on every call.
-3. Decide which characters are safe to keep, drop everything else, and turn separators into single hyphens.
-4. Check the start and end of the result for leftover hyphens.
-
-EDGE CASES TO WATCH:
-- Multiple spaces: "   Clean   Code   " -> "clean-code".
-- Underscores and edge hyphens: "---Keep_Coding---" -> "keep-coding".
-- Punctuation inside words: "What's New in 2026!?" -> "whats-new-in-2026".
-- Only punctuation: "!!!" -> "".
-- Empty input: "" -> "".
-
-FINISH CHECKLIST:
-- Slugify(text) returns a lowercase hyphenated slug for normal course names (test 1).
-- It strips punctuation, collapses spaces and underscores, and trims boundary hyphens (tests 2 and 3).
+WORDS:
+- slug = the clean text at the end of a web link that names the page.
+- punctuation = marks like ! ? ' and commas.
+- run = two or more of the same character in a row.
 
 HINTS:
-- Hint 1: Import "regexp" and "strings", and start by lowercasing and trimming outer spaces.
-- Hint 2: Compile your regex patterns once at package level with regexp.MustCompile, then call ReplaceAllString inside Slugify.
-- Hint 3: Apply the cleanup in stages: normalize case and outer spaces, drop unsafe characters, collapse spaces and underscores to "-", then trim edge hyphens.
-
+- Hint 1: Open solution.go and find Slugify. It returns the input unchanged right now.
+- Hint 2: Work in stages. First fix the letters and the outer spaces. Then remove the characters you do not want.
+- Hint 3: Work in this order: lowercase and trim, remove unsafe characters, turn runs of spaces or underscores into one hyphen, then remove the hyphens at the edges.
 ---FILE: solution.go---
 package main
 

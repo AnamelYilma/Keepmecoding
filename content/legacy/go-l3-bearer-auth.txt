@@ -9,72 +9,45 @@ editableLanguage: go
 editableFiles: solution.go
 
 ---TASK---
-ACTION:
-BUILD
-
-REAL-LIFE STORY:
-- A school portal API checks every incoming request for a student login ticket in the Authorization header.
-- If the parser mixes up a missing header with a wrong scheme, support logs show the wrong error and debugging takes twice as long.
-- Authorization header = the HTTP request text that carries who is calling, usually written as "Bearer <token>".
-- Bearer = a standard word meaning "whoever holds this token is allowed in".
-- scheme = the word at the start of the header that names the login method, such as "Bearer" or "Basic".
-
 GOAL:
-- Write ParseBearerToken.
-- It answers one question: does this header hold a valid Bearer token, or which exact error happened?
+- Write ParseBearerToken in solution.go. It reads an Authorization header and returns the login token.
+- If the header is not valid, return Valid false and the exact reason in Error.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: ParseBearerToken always returns AuthHeaderResult{Valid: false, Error: "missing_header"}.
-- Expected: a valid "Bearer <token>" header returns AuthHeaderResult{Valid: true, Token: token}. Missing headers, wrong schemes, and empty tokens each return their own Error string.
+THE PROBLEM:
+- A school portal API checks a login ticket in the Authorization header of every request.
+- Right now every header fails with "missing_header". Good tickets are refused, and support sees the wrong reason.
 
-LEARN FIRST:
-- strings.TrimSpace and strings.EqualFold = TrimSpace removes leading and trailing spaces. EqualFold compares two strings while ignoring upper and lower case.
-    package main
+EXAMPLE:
+- Input: ParseBearerToken("  bearer   tok_school_42  ").
+- Now: Valid false, Error "missing_header".
+- Expected: Valid true, Token "tok_school_42", Error "".
+- Why: the scheme is "bearer" in any letter case, and the spaces around the token are removed.
 
-    import (
-        "fmt"
-        "strings"
-    )
+RULES:
+- An empty or all-space header returns Error "missing_header". The client sent no login.
+- The scheme is the word "Bearer" in any letter case. It must be followed by a space.
+- "Basic dXNlcjpwYXNz", "BearerToken123" and "tok" all return Error "invalid_scheme".
+- "Bearer" with nothing after it, or only spaces after it, returns Error "missing_token".
+- Trim the spaces around the token before you return it.
 
-    func main() {
-        s := strings.TrimSpace("  key:123  ")
-        fmt.Println(strings.EqualFold(s[:3], "KEY"), s[4:]) // prints: true 123
-    }
-- panic = a crash that stops the program when Go hits an invalid operation, such as slicing past the end of a string. Check string length before slicing with s[:n].
+NEW IDEA:
+- Old way: slice the text by a fixed number, like text[:6].
+- Its problem: a short text makes the slice crash the program, and the number is easy to get wrong.
+- The idea: strings.Cut splits the text at the first separator, and tells you if the separator was found.
+- How it works: you get the part before, the part after, and a true or false value.
+    scheme, rest, found := strings.Cut("Tea with milk", " ")
+    fmt.Println(scheme, rest, found) // prints: Tea with milk true
 
-BUSINESS LOGIC:
-- An empty or all-whitespace header returns Error "missing_header". The client sent no credentials, so the API should ask for a login.
-- The scheme must be "Bearer" in any letter case, followed by whitespace or end of string. Other schemes like "Basic" or "BearerToken" return Error "invalid_scheme".
-- A header with "Bearer" and nothing after it (or only spaces) returns Error "missing_token". Logs need to distinguish an empty token from a wrong scheme.
-- Trim extra spaces around the token before returning it. Copy-pasted tokens often have trailing spaces that break token lookup.
-
-WHERE TO WORK:
-- Edit: solution.go, function ParseBearerToken.
-- Reference: types.go defines AuthHeaderResult. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Trim whitespace from headerValue first. If nothing is left, return missing_header.
-2. Check whether the trimmed text is long enough to start with "bearer", and compare the prefix with EqualFold.
-3. Separate bare "bearer" (no token) from "bearer" followed by a non-space character (wrong scheme).
-4. Trim the remaining slice after the prefix and return missing_token if empty, or the valid token if present.
-
-EDGE CASES TO WATCH:
-- "" or "   " -> Valid: false, Error: "missing_header".
-- "Basic dXNlcjpwYXNz" or "BearerToken" -> Valid: false, Error: "invalid_scheme".
-- "Bearer    " or "Bearer" -> Valid: false, Error: "missing_token".
-- "  bearer   tok_abc123  " -> Valid: true, Token: "tok_abc123".
-
-FINISH CHECKLIST:
-- ParseBearerToken returns Valid true and the trimmed Token for valid headers (tests 1 and 2).
-- ParseBearerToken returns "invalid_scheme" for non-Bearer headers (test 3).
-- ParseBearerToken returns "missing_header" for blank headers (test 4).
-- ParseBearerToken returns "missing_token" when Bearer has no token after it (test 4).
+WORDS:
+- Authorization header = the request field that says who is calling, like "Bearer <token>".
+- Bearer = a word that means whoever holds this token may enter.
+- scheme = the first word of the header, such as "Bearer" or "Basic".
+- token = the secret text after the scheme.
 
 HINTS:
-- Hint 1: Call strings.TrimSpace first and handle an empty result before slicing.
-- Hint 2: Slicing a string shorter than the scheme length will panic, so check the length before comparing the prefix with EqualFold.
-- Hint 3: The shape is: guard empty input, check the scheme prefix and what follows it (nothing, non-space, or space), then trim and validate the token.
-
+- Hint 1: Find ParseBearerToken in solution.go. It always returns "missing_header" right now.
+- Hint 2: Check the length of the text before you slice it. A short text makes a slice crash.
+- Hint 3: Work in this order: trim the header, handle the empty case, check the scheme word, tell a bare "Bearer" apart from a wrong scheme, then trim and check the token.
 ---FILE: types.go (readonly)---
 package main
 

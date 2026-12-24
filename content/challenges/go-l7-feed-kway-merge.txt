@@ -9,107 +9,58 @@ editableLanguage: go
 editableFiles: merge.go
 
 ---TASK---
-ACTION:
-FIX BUG
+GOAL:
+- Fix BuildFeed and its helpers in merge.go.
+- A shopper's feed must show posts newest first, page by page, with no repeats or gaps.
 
-REAL-LIFE STORY:
-- A local farmers market app lets shoppers follow farms and bakers. Each farm posts harvest updates, sorted newest first on its own timeline.
-- A shopper can follow 500 stalls with 1000 posts each. Joining every list and sorting them all on every scroll would be far too slow.
-- Today the feed misses updates and repeats posts when two farms post in the same second. Support gets complaints from shoppers who missed fresh produce alerts.
-- feed = one combined list of updates from every farm the shopper follows.
-- timeline = the list of updates posted by a single farm, already sorted newest first.
-- page = one small batch of posts sent to the phone, controlled by limit.
-- k-way merge = combining k already sorted lists by repeatedly picking the newest front item across the lists, instead of sorting everything from scratch.
-- heap = a priority queue stored as a tree-shaped slice that keeps the top item at index 0 so popping it is fast.
-- priority queue = a list that always gives you the highest-priority item next.
-- tie-breaker = a second sort rule (here bigger ID first) used when two posts share the same timestamp.
-- cursor = an opaque bookmark string holding the timestamp and ID of the last post shown.
+THE PROBLEM:
+- A farmers' market app merges posts from followed farms.
+- Posts go missing or show twice between pages.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Fix merge.go: feedHeap.Less, isStrictlyOlder, and the pop-and-push loop in BuildFeed.
-- The question BuildFeed answers: which posts from followed, non-blocked farms come next after this cursor, and is there another page?
+EXAMPLE:
+- Input: follow all three farms, limit 2, then follow NextCursor to the end.
+- Now: p5, p3, p2, p3.
+- Expected: p5, p4, p3, p2, p1.
+- Why: every post appears once, newest first.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: posts with the same timestamp can swap order across pages, a boundary post repeats on the next page, and only one post per farm is ever shown.
-- Expected: posts appear newest first. Ties on CreatedAt are broken by ID, bigger ID first (so p4 comes before p3). Each page continues strictly after the cursor, with no repeats and no gaps.
-- Expected: blocked farms are skipped, an empty following list returns an empty page with no cursor, and the last page returns NextCursor "".
+RULES:
+- Posts with the same time go by ID, highest first.
+- A new page starts after the cursor post, never on it. It works even if that post was deleted.
+- NextCursor is "" when no posts remain.
+- Skip blocked farms. Following nobody gives an empty list, not nil, and no cursor.
+- limit must be 1 to 50, else ErrBadLimit. A broken cursor returns ErrBadCursor.
 
-LEARN FIRST:
-- container/heap = Go's standard heap package. You implement 5 methods (Len, Less, Swap, Push, Pop) on your slice type, then call heap.Init, heap.Push, and heap.Pop.
+NEW IDEA:
+- Old way: order items by one value only.
+- Its problem: two items with the same value can come out in any order.
+- The idea: add a second value that breaks the tie.
+- How it works: compare the first value. Only if it is equal, compare the second.
     package main
 
-    import (
-        "container/heap"
-        "fmt"
-    )
+    import "fmt"
 
-    type minNums []int
+    type Card struct{ Rank, Suit int }
 
-    func (h minNums) Len() int           { return len(h) }
-    func (h minNums) Less(i, j int) bool { return h[i] < h[j] }
-    func (h minNums) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
-    func (h *minNums) Push(x any)        { *h = append(*h, x.(int)) }
-    func (h *minNums) Pop() any {
-        old := *h
-        n := len(old)
-        v := old[n-1]
-        *h = old[:n-1]
-        return v
+    func wins(a, b Card) bool {
+        if a.Rank == b.Rank {
+            return a.Suit > b.Suit
+        }
+        return a.Rank > b.Rank
     }
 
     func main() {
-        h := &minNums{30, 10, 20}
-        heap.Init(h)
-        heap.Push(h, 5)
-        fmt.Println(heap.Pop(h), heap.Pop(h))
+        fmt.Println(wins(Card{9, 2}, Card{9, 1})) // prints: true
     }
-    // prints: 5 10
 
-BUSINESS LOGIC:
-- Each farm timeline is already sorted newest first. Merging k sorted lists with a heap looks at only the top post from each farm (O(limit log k)) instead of sorting every old post (O(N log N)).
-- Sort newest CreatedAt first. When two posts have the same CreatedAt, the bigger ID comes first. Without this tie-breaker, same-second posts across farms can swap places between pages.
-- The cursor stores "<timestamp>:<id>" of the last post on the page. Treat it as a position, not an ID lookup, so deleting that post between scrolls still lets page 2 continue cleanly.
-- After popping the newest head from the heap, push the next post from that same farm's timeline onto the heap. Otherwise later posts from that farm never appear.
-- Posts from any farm in blocked must be skipped before building the heap. Shoppers must never see updates from stalls they muted.
-- An empty following list returns an empty Posts slice and NextCursor "". The last page also returns NextCursor "" so the app hides "Load more".
-- limit must be from 1 to MaxLimit (50). A 0 or negative limit returns ErrBadLimit. Broken cursors return ErrBadCursor.
-
-TARGET BOUNDARY:
-- Edit: merge.go, specifically feedHeap.Less, isStrictlyOlder, and the merge loop in BuildFeed.
-- Reference: feed.go defines Post, Page, ErrBadCursor, ErrBadLimit, MaxLimit, and the test helpers. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- Walking every page with walkAll returns every non-blocked post exactly once, in one fixed order.
-- A page boundary in the middle of equal timestamps never repeats a post and never skips one.
-- A malformed cursor never crashes or silently resets to page 1; it always returns ErrBadCursor.
-- BuildFeed never modifies the caller's timeline slices.
-
-HOW TO APPROACH THIS:
-1. Check feedHeap.Less first. Ask what happens when two posts from different farms have the exact same CreatedAt.
-2. Check isStrictlyOlder next. Trace what it returns when a post has the exact same CreatedAt and ID as the cursor.
-3. Trace the merge loop in BuildFeed when one farm has 3 posts in a row. Ask how the second post from that farm enters the heap.
-4. Verify blocked farms, empty following lists, and NextCursor on the final page.
-
-EDGE CASES & CONSTRAINTS:
-- Three posts at timestamp 200 across different farms, limit 2 -> walkAll returns p5, p4, p3, p2, p1 with no duplicates or gaps.
-- Cursor whose post was deleted -> next page still continues at the first post strictly older than the cursor.
-- One timeline, an empty timeline, or limit larger than all posts -> returns available posts and NextCursor "".
-- Following a blocked farm -> its posts are skipped; if all followed farms are blocked, return empty Posts and NextCursor "".
-- Empty following slice -> empty Posts and NextCursor "".
-- Exact last page (total posts equals limit, or remaining posts fit on page) -> NextCursor is "".
-- Cursor "bad", "100:", ":p1", or "abc:p1" -> ErrBadCursor.
-- limit 0, -1, or 51 -> ErrBadLimit.
-
-FINISH CHECKLIST:
-- feedHeap.Less orders newest CreatedAt first and breaks ties with bigger ID first (tests 1, 2).
-- isStrictlyOlder rejects the cursor post itself so page 2 never repeats the last post of page 1 (tests 2, 4, 7).
-- BuildFeed pushes the next post from the popped farm's timeline after each pop (tests 1, 2, 4, 7).
-- Blocked farms, empty following, bad cursors, bad limits, and deleted cursor posts all behave as specified (tests 3, 5, 6, 7).
+WORDS:
+- cursor = a bookmark that says where the last page ended.
+- heap = a structure that always hands you the top item next.
+- k-way merge = joining several sorted lists into one sorted list.
 
 HINTS:
-- Hint 1: Start by running test 2 in your head. Three farms each have a post at timestamp 200, and page 1 ends after two of them.
-- Hint 2: Look closely at three places: the tie case in Less, the boundary check in isStrictlyOlder, and what is missing right after heap.Pop in BuildFeed.
-- Hint 3: For Less, compare IDs when timestamps match. For isStrictlyOlder, check what happens when both timestamp and ID equal the cursor. In BuildFeed, advance to the next index in that farm's slice and push it if one exists.
+- Hint 1: One farm has three posts. Count how many of them can reach the page.
+- Hint 2: Order and "older than the cursor" must use the same two values.
+- Hint 3: Fix the order rule, then the cursor test, then what happens after a post is taken from the heap.
 
 ---FILE: feed.go (readonly)---
 package main

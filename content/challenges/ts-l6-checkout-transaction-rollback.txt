@@ -9,94 +9,52 @@ editableLanguage: typescript
 editableFiles: src/checkout.ts
 
 ---TASK---
-ACTION:
-BUILD
+GOAL:
+- Build snapshot, restore, runInTransaction and checkout in src/checkout.ts.
+- checkout takes the dish from stock, charges the wallet, and saves the order. All or nothing.
+- runInTransaction keeps every write only when the work succeeds.
 
-REAL-LIFE STORY:
-- A food delivery app sells dishes from a small kitchen. Checkout does three writes: take portions from stock, take money from the wallet, save the order.
-- Last week the wallet step failed after the stock step had already run. The pizza disappeared from the menu, but nobody paid and no order existed. The kitchen lost real sales.
-- transaction = a group of writes that must all happen, or none of them happen.
-- rollback = undo every write of a failed transaction, so the data looks as if it never started.
-- snapshot = a full copy of the data, taken before the work starts. Rollback puts it back.
+THE PROBLEM:
+- A food delivery app runs three writes at checkout: take stock, charge the wallet, save the order.
+- If the payment fails after the stock step, the dish disappears from the menu, but nobody paid.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Write runInTransaction, with its two helpers snapshot and restore. Then use it inside checkout.
-- runInTransaction answers one question at the end: did the work succeed? Yes means keep every write. No means undo every write.
+EXAMPLE:
+- Input: ben has 500 cents and buys 1 pizza. A pizza costs 900 cents, and 2 are in stock.
+- Expected: { ok: false, code: "insufficient_funds" }. Pizza stock is still 2, and no order is saved.
+- Why: the stock step ran first, so its change must be undone when the payment fails.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: runInTransaction only runs the work. If a step fails halfway, the earlier writes stay. checkout is not built yet.
-- Expected: when the work succeeds, every write stays. When the work fails or throws an error, the data looks exactly like before.
-- Expected: checkout sends back a clear code for each problem.
+RULES:
+- A quantity must be a whole number of 1 or more. A quantity of 0 or 1.5 returns bad_quantity before any data changes.
+- A dish that is not on the menu returns unknown_dish.
+- Not enough portions returns out_of_stock. An unknown user returns unknown_user.
+- The total is the price times the quantity, in cents. A wallet with exactly the total pays and ends at 0.
+- A failed step undoes every earlier write, including the stock change.
+- If the work throws an error, every write is undone. runInTransaction returns { ok: false, code: "crashed" } and does not throw.
+- A failed checkout undoes only its own writes. An order saved earlier stays.
+- A saved copy must not change when the store changes later.
+- restore must change the same store object that the caller holds.
 
-LEARN FIRST:
-- finally block = code that always runs at the end of try. It runs after a normal return and after an error.
-- The value returned inside try or catch still reaches the caller. finally runs just before that. It works the same in async functions.
-    function borrowBike(ok: boolean): string {
-      try {
-        if (!ok) throw new Error("flat tire");
-        return "ride";
-      } catch {
-        return "walk";
-      } finally {
-        console.log("lock the shed");
-      }
-    }
-    console.log(borrowBike(true));
-    // prints: lock the shed
-    // prints: ride
-    console.log(borrowBike(false));
-    // prints: lock the shed
-    // prints: walk
+NEW IDEA:
+- Old way: copy an object with spread, and think the copy is independent.
+- Its problem: the copy shares the inner list with the original. A push to the list shows in both.
+- The idea: copy each inner table too, so the copy owns its own data.
+- How it works: a spread copies only the outer layer. Copy the inner list yourself to cut the link.
+    const box = { tags: ["red"] };
+    const shallow = { ...box };
+    const deep = { tags: [...box.tags] };
+    box.tags.push("blue");
+    console.log(shallow.tags.length, deep.tags.length); // prints: 2 1
 
-BUSINESS LOGIC:
-- Quantity must be a whole number, 1 or more. A quantity of 0 or 1.5 is a broken request, so send back "bad_quantity" before touching any data.
-- A dish that is not on the MENU sends back "unknown_dish". An old app version can still show a removed dish.
-- Take the stock first, then charge the wallet. If the portions are held first, two buyers cannot both get the last pizza.
-- Not enough portions sends back "out_of_stock".
-- An unknown user sends back "unknown_user". Not enough money sends back "insufficient_funds".
-- The total is the dish price times the quantity, in cents. A wallet with exactly the total can pay and ends at 0.
-- A failure in a late step must undo every earlier write. Otherwise stock disappears with no order and no payment.
-- A thrown error inside the work, like a bug or a lost connection, must also undo everything.
-- After a thrown error, runInTransaction sends back "crashed" and does not throw. The server must keep running.
-- Only the current transaction is undone. An order that succeeded earlier stays saved.
-
-TARGET BOUNDARY:
-- Edit: src/checkout.ts, functions snapshot, restore, runInTransaction and checkout.
-- Reference: src/types.ts holds the Store, Result and CheckoutRequest types. It also has the MENU prices and makeStore for the tests. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- When runInTransaction ends, the store holds all writes of the work, or none of them. Never a mix.
-- A snapshot must never change after it is taken. If a later write can reach it, rollback has nothing to go back to.
-- Orders are only added, never edited. So a new list is enough. The order objects inside can be shared.
-- restore must change the same store object the caller holds. Other code reads that object after the transaction.
-- runInTransaction never throws. It always returns { ok: true, value } or { ok: false, code }.
-
-HOW TO APPROACH THIS:
-1. Start with snapshot. Ask: if someone writes to the store after this line, does my copy change too?
-2. Write restore next. Put copies back into the fields of the same store object.
-3. In runInTransaction, the only question at the end is: did the work succeed? Keep or undo based on that one answer.
-4. Write checkout last. Check the request first, then do the writes in the business order inside runInTransaction.
-
-EDGE CASES & CONSTRAINTS:
-- ana has 1800 cents and buys 2 pizzas at 900 -> ok, wallet 0, pizza stock 0 (exact boundary).
-- ben has 500 cents and buys 1 pizza -> "insufficient_funds", pizza stock still 2, no order.
-- qty 0 or qty 1.5 -> "bad_quantity", nothing changes.
-- dish "sushi" -> "unknown_dish".
-- user "zoe" buys 1 pizza -> "unknown_user", and the portion taken in the stock step comes back.
-- The work writes, then throws new Error("db down") -> { ok: false, code: "crashed" }, store unchanged.
-- The trap: a copy that keeps the same Map objects is not a copy. Writes reach it too, and rollback changes nothing.
-
-FINISH CHECKLIST:
-- snapshot(store) returns a copy that no later write can change (tests 2, 5, 6).
-- restore(store, snap) puts the saved tables back into the same store object (tests 2, 5, 6, 7).
-- runInTransaction(store, work) returns the work's Result, keeps writes only on success, and returns "crashed" when the work throws (tests 1, 5, 7).
-- checkout(store, req) returns { ok: true, value: order } or { ok: false, code } (tests 1 to 4, 6, 7).
+WORDS:
+- transaction = a group of writes that all happen, or none of them happen.
+- rollback = undo every write of a failed transaction.
+- snapshot = a full copy of all the data, taken before the work starts.
+- table = one of the store's fields, such as stock or wallets.
 
 HINTS:
-- Hint 1: Look at what the starter snapshot returns. Imagine setting pizza stock to 0 after it runs. What does the snapshot say now?
-- Hint 2: new Map(oldMap) makes a real copy of a Map. Spreading an array into a new array copies the list.
-- Hint 3: runInTransaction has three exits: ok, a failure result, and a thrown error. Take the snapshot before all of them. One true or false variable can tell finally if it must restore.
-
+- Hint 1: Read what snapshot returns now. Ask: if the stock changes after this line, does the snapshot change too?
+- Hint 2: A copy of the outer object can still point to the same inner tables. Check each table in the copy.
+- Hint 3: Take the snapshot before the work starts. Then check the result in one place, so every exit path is covered.
 ---FILE: src/types.ts (readonly)---
 export interface Order {
   id: string;

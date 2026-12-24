@@ -4,41 +4,48 @@ level: 3
 type: Build Feature
 topic: Backend API & Middleware
 title: In-Memory TTL Cache with Expiration
+summary: Build a small in-memory cache in PHP where each value expires after a set number of milliseconds, and expired values are never returned.
 editableLanguage: php
 editableFiles: src/solution.php
 
 ---TASK---
-ACTION:
-BUILD
-
 GOAL:
-Implement a lightweight in-memory cache supporting set, get, and size operations with millisecond time-to-live (TTL) expiration.
+- Write set, get, and size on MemoryCache in src/solution.php. They keep a short-lived cache of values.
+- set saves a value with its expiry time. get returns it while it is fresh. size counts the fresh entries.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: The cache retains keys forever without checking TTL expiration.
-- Expected: get(key, nowMs) returns the value if not expired, or null if expired or missing. Expired entries are evicted when accessed.
+THE PROBLEM:
+- A web app keeps user names in memory, so it does not ask the database on every request.
+- Right now nothing is stored. get always returns null, so every request must ask the database.
 
-IF STUCK: LEARN THESE TOPICS & SYNTAX:
-- Concept: TTL caching and lazy eviction strategy (Search: "in memory ttl cache eviction php")
-- Syntax: PHP class properties, associative arrays, and unset (Search: "php in-memory cache class")
+EXAMPLE:
+- Input: $c->set("user:1", "Alice", 1000, 100), then $c->get("user:1", 500).
+- Now: null
+- Expected: "Alice"
+- Why: the entry lasts until time 1100, and time 500 is still fresh.
 
-PRACTICAL TIPS & WATCHOUTS:
-- Tip: Calculate expiresAtMs as nowMs + ttlMs.
-- Tip: In get(key, nowMs), if nowMs >= entry->expiresAtMs, unset the entry from the store and return null.
+RULES:
+- An entry set at nowMs with ttlMs expires at nowMs + ttlMs.
+- The exact expiry time counts as expired. At time 1200, get returns null.
+- get returns null for a missing or expired key. It removes an expired key.
+- size removes expired entries and counts only fresh ones.
 
-WHERE TO WORK:
-- Edit: src/solution.php (Target methods: set, get, size in MemoryCache)
+NEW IDEA:
+- Old way: check with isset before you read a key.
+- Its problem: isset returns false when the stored value is null, so a null value looks missing.
+- The idea: array_key_exists checks only whether the key is there.
+- How it works: it says yes for a key whose value is null.
+    $store = ["x" => null];
+    echo isset($store["x"]) ? "yes" : "no", " ", array_key_exists("x", $store) ? "yes" : "no"; // prints: no yes
 
-HOW TO APPROACH THIS:
-1. Store values with their calculated expiration timestamp (nowMs + ttlMs).
-2. In get(), check if the key exists and if nowMs >= expiresAtMs.
-3. If expired, clean up the key from internal storage and return null.
-4. In size(), count non-expired items while purging expired keys.
+WORDS:
+- TTL = time to live, how many milliseconds an entry stays fresh.
+- fresh = not expired yet at the given time.
+- expiry = the time when an entry stops being valid.
 
-EDGE CASES TO WATCH:
-- Exact boundary: nowMs === expiresAtMs is considered expired.
-- Non-existent key: returns null without error.
-
+HINTS:
+- Hint 1: Find set, get, and size in src/solution.php. They do nothing or return null or 0 right now.
+- Hint 2: Keep the expiry time with each stored value, so get and size can compare it with nowMs.
+- Hint 3: Work in this order: store the value with its expiry in set, check the expiry in get and remove the entry if needed, then count and clean in size.
 ---FILE: src/solution.php---
 <?php
 

@@ -9,95 +9,66 @@ editableLanguage: go
 editableFiles: import.go
 
 ---TASK---
-ACTION:
-FIX BUG
-
-REAL-LIFE STORY:
-- A school portal lets teachers upload a CSV file of new students at the start of term.
-- Teachers export files from different spreadsheets, so the columns come in different orders like "email,grade,name" instead of "name,email,grade".
-- Today the importer reads columns by fixed position and compares raw emails. It saves emails as names, crashes with an index out of range error when a column is missing, and lets "Abebe@Example.com" enroll twice when "abebe@example.com" is already in the system.
-- CSV = a plain text table where each line is a row and commas split the columns.
-- header = the first non-blank line of the CSV, which names each column.
-- field = one cell in a row, between commas.
-- normalize = trim spaces and make lowercase so two spellings of the same value match.
-- duplicate key = the normalized email used to spot a student who is already enrolled.
-
 GOAL:
-- Fix ImportStudents in import.go so it matches columns by header name, fails fast when a required column is missing, and catches duplicate emails regardless of spaces or letter case.
+- Fix ImportStudents in import.go.
+- Match columns by their header name, not by position.
+- Catch duplicate emails no matter the spaces or letter case.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: ImportStudents reads column 0 as name, column 1 as email, and column 2 as grade, crashes when fewer than 3 columns exist, and checks duplicates using the raw email string.
-- Expected: ImportStudents reads the header row to find where name, email, and grade sit, returns ErrMissingColumn if any is missing, and treats " Abebe@Example.com " as a duplicate of "abebe@example.com".
+THE PROBLEM:
+- Teachers export student lists from different spreadsheets, so the columns come in different orders.
+- Today the importer reads columns by position. It saves emails as names, and it lets "Abebe@Example.com" enroll twice when "abebe@example.com" already exists.
 
-LEARN FIRST:
-- header map = a map[string]int from column name to its slice index, built from the first CSV row.
-- csv.NewReader = Go's standard CSV reader. It skips blank lines, checks column counts against the header, and reports each row's 1-based line number via FieldPos(0).
+EXAMPLE:
+- Input: the existing emails list has "  Abebe@Example.COM ". The file has a row with "  ABEBE@Example.COM ".
+- Now: the row is imported, so the count goes up by one.
+- Expected: the row is skipped, and Duplicates goes up by one.
+- Why: the two emails differ only by spaces and capital letters, so they are the same student.
+
+RULES:
+- Columns are found by the header names name, email and grade, in any order. Spaces and letter case in the header do not matter.
+- Empty input returns ErrEmptyCSV.
+- If name, email or grade is missing from the header, return ErrMissingColumn for the whole file.
+- A row with the wrong number of columns, an empty name, an email without "@", or a grade outside 1 to 12 is failed. It is skipped and recorded with its line number and a reason.
+- Good rows still import when other rows fail.
+- Emails are compared without spaces and letter case. A duplicate from the existing list, or from earlier in the file, is counted in Duplicates and not imported again.
+- Blank lines are skipped, but each row keeps its real line number in the file, counting blank lines.
+
+NEW IDEA:
+- Old way: check each value exactly as it is typed.
+- Its problem: "ANA" and "ana" look different, so the same person passes the check twice.
+- The idea: turn each value into one standard form first, then check that form against a set of seen values.
+- How it works: a map with bool values works as a set. A key that is already true was seen before.
     package main
 
     import (
-        "encoding/csv"
         "fmt"
-        "io"
         "strings"
     )
 
     func main() {
-        raw := "score,player\n\n95,Hana\n80,Dawit\n"
-        r := csv.NewReader(strings.NewReader(raw))
-        head, _ := r.Read()
-        cols := map[string]int{}
-        for i, name := range head {
-            cols[strings.ToLower(strings.TrimSpace(name))] = i
-        }
-        for {
-            row, err := r.Read()
-            if err == io.EOF {
-                break
+        guests := []string{"Ana", "ben", "ANA"}
+        seen := map[string]bool{}
+        for _, g := range guests {
+            key := strings.ToLower(g)
+            if seen[key] {
+                fmt.Println("twice:", g)
             }
-            line, _ := r.FieldPos(0)
-            fmt.Printf("line %d: %s -> %s\n", line, row[cols["player"]], row[cols["score"]])
+            seen[key] = true
         }
     }
-    // prints: line 3: Hana -> 95
-    // prints: line 4: Dawit -> 80
+    // prints: twice: ANA
 
-BUSINESS LOGIC:
-- The first non-blank line is the header. Column names are matched by name (trimmed and lowercased), never by fixed position, because different schools export columns in different orders.
-- Required columns are name, email, and grade. If the file is empty or any required column is missing, stop and return an error for the whole file (ErrEmptyCSV or ErrMissingColumn) instead of importing broken records.
-- Each data row is checked on its own. A bad row adds an entry to Errors with its 1-based line number and reason, and increments Failed.
-- Good rows still import, so teachers only fix the bad lines. A row is bad if it has the wrong column count, an empty name, an email without "@", or a grade outside 1 to 12.
-- Duplicate emails are checked using a normalized key (spaces trimmed, all lowercase) against both existingEmails and emails already imported from the same file. A duplicate increments Duplicates and is not imported again, so two spellings of the same email never enroll one student twice.
-- Blank lines are skipped, and line numbers still match the original file so teachers can find the bad row in their spreadsheet.
-
-WHERE TO WORK:
-- Edit: import.go, function ImportStudents (and helper normalizeEmail if needed).
-- Reference: types.go holds Student, RowError, ImportResult, ErrEmptyCSV, and ErrMissingColumn. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Look at how the header row is currently read and ignored. Ask: what map do I need so any column order works?
-2. Check what happens when a required column is missing or the file has no header at all.
-3. Look at how seen and existingEmails are keyed. Ask: what two strings should count as the same email?
-4. Trace a file with a blank line and a bad row to confirm line numbers still match the file.
-
-EDGE CASES TO WATCH:
-- Empty input "" -> returns ErrEmptyCSV.
-- Header "name,email" (missing grade) -> returns ErrMissingColumn.
-- Header "email,grade,name" -> imports students with the right name, email, and grade.
-- Blank line between rows -> skipped, and the next row keeps its real file line number (for example line 4, not line 3).
-- Duplicate "  ABEBE@Example.COM " when "abebe@example.com" is in existingEmails or earlier in the file -> Duplicates increases by 1, not imported.
-- One bad row (grade "15" or wrong column count) -> Failed increases, Errors records the line number, and other valid rows still import.
-
-FINISH CHECKLIST:
-- ImportStudents(input, existingEmails) returns ErrEmptyCSV on empty input and ErrMissingColumn when any required column is missing (test 2).
-- Reordered columns like "email,grade,name" map to the right fields (test 1).
-- Duplicate emails differing only in spaces or case are counted in Duplicates (test 3).
-- Bad rows record their real 1-based line number in Errors while good rows still import (test 4).
+WORDS:
+- header = the first non-blank line of the CSV. It names each column.
+- field = one cell in a row, between commas.
+- normalize = trim spaces and make lowercase, so two spellings match.
+- duplicate key = the normalized email used to spot a student who is already enrolled.
+- set = a collection where each value is kept only once.
 
 HINTS:
-- Hint 1: Look at the header read near the top of ImportStudents and how row[0], row[1], and row[2] are used inside the loop.
-- Hint 2: Build a map[string]int from trimmed, lowercased header names, then verify all three required keys exist before reading data rows.
-- Hint 3: First build the header map and check all three required columns. Next normalize every email (trim spaces and lowercase) before checking or adding to the seen set.
-
+- Hint 1: Look at the header read near the top of ImportStudents. The header is read and then ignored, but the loop still uses fixed positions for the columns.
+- Hint 2: Build a map from each trimmed, lowercase header name to its column number. Then check that the three required names are all in the map before you read rows.
+- Hint 3: First read the header and check the three required columns. Then, for each email, make one standard form before you check it or add it to the seen set.
 ---FILE: types.go (readonly)---
 package main
 

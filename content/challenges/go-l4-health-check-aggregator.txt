@@ -9,109 +9,63 @@ editableLanguage: go
 editableFiles: health.go
 
 ---TASK---
-ACTION:
-FIX BUG
-
-REAL-LIFE STORY:
-- A mobile money app lets people send cash and pay bills from their phones.
-- Every few seconds, a monitor calls /health to ask if the service is OK. If /health fails or hangs, the load balancer pulls the server offline and users see errors.
-- Right now, when one slow part hangs, /health gets stuck. Worse, a bug in one check crashes the whole /health handler.
-- health check = a small test of one part of the system, like the database or SMS gateway.
-- monitor = an automated checker that calls /health every few seconds.
-- load balancer = the traffic router in front of servers that stops sending users to a broken server.
-- critical = a part the app cannot work without, like the payment ledger. Non-critical means the app can still limp along without it, like analytics.
-- degraded = working with minor issues, such as a non-critical part being down.
-- timeout = a time limit after which a slow check is stopped and marked failed.
-
 GOAL:
-- Fix RunHealthChecks and runOne so all checks run at the same time with their own timeouts, and a panicking check turns into a failed result instead of a crash.
+- Fix RunHealthChecks and runOne in health.go.
+- All checks must run at the same time, each with its own time limit, and a panic must become a failed check.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: checks run one after another in a loop, so one slow check blocks the others. Also, a panic inside a check crashes the whole program.
-- Expected: all checks start at the same time, each with its own timeout. A panic becomes a failed check with reason "panic", and results are sorted by name.
+THE PROBLEM:
+- A mobile money monitor calls /health every few seconds. If /health fails or hangs, the load balancer takes the server offline.
+- Right now one slow check blocks the others, and one buggy check crashes /health.
 
-LEARN FIRST:
-- goroutine = a lightweight Go worker that runs a function at the same time as other work.
-- sync.WaitGroup = a counter that waits until every goroutine in a group finishes.
-- Write each goroutine's result to its own slice slot (results[i]) so two goroutines never write to the same memory.
-    package main
+EXAMPLE:
+- Input: sms (not critical) panics with "nil config". ledger (critical) passes.
+- Now: the whole call panics, and no report comes back.
+- Expected: status "degraded" with httpStatus 200. sms has ok false and reason "panic". ledger has ok true.
+- Why: a broken non-critical check is a minor problem, so /health must still answer.
 
-    import (
-        "fmt"
-        "sync"
-    )
+RULES:
+- Every check starts at the same time. RunHealthChecks waits until every check has an answer.
+- Each check gets its own time limit, from its Timeout field.
+- A check that hits its time limit gets ok false and reason "timeout".
+- A check that panics gets ok false and reason "panic". The program keeps running.
+- A check that returns an error gets ok false, with the error text as reason.
+- Status is "healthy" with httpStatus 200 when all checks pass, or when there are no checks.
+- Status is "degraded" with httpStatus 200 when only non-critical checks fail.
+- Status is "down" with httpStatus 503 when any critical check fails.
+- Checks in the report are sorted by Name.
 
-    func main() {
-        nums := []int{2, 4, 6}
-        out := make([]int, len(nums))
-        var wg sync.WaitGroup
-        for i, n := range nums {
-            wg.Add(1)
-            go func(idx, val int) {
-                defer wg.Done()
-                out[idx] = val * val
-            }(i, n)
-        }
-        wg.Wait()
-        fmt.Println(out) // prints: [4 16 36]
-    }
-- context = a Go value that carries a deadline or cancel signal to a function.
-- panic = a sudden Go crash that stops the current function and can crash the whole program if not caught.
-- recover = a built-in function used inside defer to catch a panic so the server stays alive.
-    package main
-
-    import "fmt"
-
-    func safeRun(fn func()) (crashed bool) {
+NEW IDEA:
+- Old way: let a function crash, and hope the caller never sends bad input.
+- Its problem: one bad input stops the whole program.
+- The idea: a deferred function can call recover to catch a panic. With named return values, it can set the result.
+- How it works: recover returns the panic value, or nil when nothing went wrong. A type check reads it as text.
+    func check(n int) (out int, err error) {
         defer func() {
-            if r := recover(); r != nil {
-                crashed = true
+            if msg, ok := recover().(string); ok {
+                err = fmt.Errorf("caught: %s", msg)
             }
         }()
-        fn()
-        return false
+        if n < 0 {
+            panic("negative")
+        }
+        return n * 2, nil
     }
+    out, err := check(-1)
+    fmt.Println(out, err) // prints: 0 caught: negative
 
-    func main() {
-        fmt.Println(safeRun(func() { panic("oops") })) // prints: true
-    }
-
-BUSINESS LOGIC:
-- Run every check at the same time. If checks run one by one, one hung service delays all the others past their own timeouts.
-- Give each check its own timeout using context.WithTimeout and call defer cancel() right after. Without a limit per check, one hung part freezes /health and makes the load balancer drop a working server.
-- When a check hits its deadline, record reason "timeout". If a check finishes after its deadline, its result must not change.
-- Catch any panic inside runOne with defer and recover(). One broken check must return OK false with reason "panic", never crash /health.
-- Overall status is "healthy" (HTTP 200) when all checks pass or when zero checks are given.
-- Overall status is "degraded" (HTTP 200) when only non-critical checks fail. Returning 200 keeps the load balancer sending users to this server while the minor issue is fixed.
-- Overall status is "down" (HTTP 503) when any critical check fails. Returning 503 tells the load balancer to stop sending users to this broken server.
-- Sort the returned Checks slice by Name so monitors always see a stable order.
-
-WHERE TO WORK:
-- Edit: health.go, functions RunHealthChecks and runOne.
-- Reference: types.go has Check, CheckResult, Report, and the status constants. Do not change it.
-
-HOW TO APPROACH THIS:
-1. Read RunHealthChecks and spot why checks wait for each other instead of starting together.
-2. Plan how to collect one CheckResult per check without two goroutines writing to the same slot.
-3. Read runOne and ask what happens if c.Run panics before returning an error.
-4. Check the empty-slice case and make sure Checks is sorted by Name before returning.
-
-EDGE CASES TO WATCH:
-- Empty checks slice -> status "healthy", httpStatus 200, checks [].
-- Check exceeds its timeout -> OK false, reason "timeout".
-- Check panics -> OK false, reason "panic", program does not crash.
-- Non-critical check fails while critical checks pass -> status "degraded", httpStatus 200.
-- Any critical check fails -> status "down", httpStatus 503.
-
-FINISH CHECKLIST:
-- RunHealthChecks(ctx, checks) runs all checks concurrently and returns them sorted by Name (tests 1 and 4).
-- runOne(ctx, check) catches panics as reason "panic" and timeouts as reason "timeout" (tests 3 and 5).
-- Status and HTTPStatus follow the healthy/degraded/down rules (tests 1 to 3).
+WORDS:
+- health check = a small test of one part of the system, like the database or the SMS gateway.
+- load balancer = the traffic router that stops sending users to a server reporting down.
+- critical = a part the app cannot work without. A non-critical part can fail while the app still works.
+- degraded = working, with a minor problem.
+- timeout = a time limit. A check that runs past it is stopped and marked failed.
+- goroutine = a light Go worker that runs at the same time as other work.
+- panic = a sudden Go crash that stops the current function.
 
 HINTS:
-- Hint 1: Look at the loop in RunHealthChecks and the start of runOne. Ask why checks wait for each other, and what happens if c.Run crashes.
-- Hint 2: Each check needs its own goroutine and its own slot in the results slice. Also, runOne needs a deferred safety net before calling c.Run.
-- Hint 3: In RunHealthChecks, size the results slice upfront, launch one goroutine per check with a WaitGroup, and wait before sorting. In runOne, use a named return value so a deferred recovery function can set the failed result.
+- Hint 1: Look at the loop in RunHealthChecks. Ask why each check waits for the one before it, and what happens if c.Run crashes.
+- Hint 2: Each check needs its own goroutine and its own slot in the results. Also, runOne needs a deferred safety net before c.Run runs.
+- Hint 3: In RunHealthChecks, make the results slice first, start one goroutine per check with a WaitGroup, then wait and sort. In runOne, use named return values so the deferred function can set the failed result.
 
 ---FILE: types.go (readonly)---
 package main

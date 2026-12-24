@@ -9,76 +9,57 @@ editableLanguage: go
 editableFiles: webhook.go
 
 ---TASK---
-ACTION:
-FIX BUG
-
-REAL-LIFE STORY:
-- A school fees portal gets payment alerts from a mobile money provider. When a parent pays, the provider calls the school server URL to mark the invoice paid.
-- Right now, real payment alerts are rejected, and requests stamped hours in the future slip past the time check. Parents pay twice or wait days for their receipt.
-- webhook = an HTTP call a partner server sends to your server when an event happens.
-- shared secret = a private key string known only to your server and the payment partner.
-- HMAC-SHA256 = a keyed hash made from a shared secret and message bytes, proving the sender knows the secret.
-- hex = a text format that writes each byte as two characters from 0-9 and a-f.
-- replay attack = sending a captured valid request again later to trigger the same action twice.
-- constant-time compare = checking two byte slices in the same time no matter where they differ, so attackers cannot guess a signature byte by byte.
-
 GOAL:
-- Fix VerifyWebhook and withinTolerance in webhook.go.
-- The code answers one question: did our payment partner really send these exact bytes within the allowed time window?
+- Fix withinTolerance and VerifyWebhook in webhook.go.
+- The code answers one question: did the payment partner really send these exact bytes, within the allowed time?
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: VerifyWebhook hashes only the body bytes without the timestamp, so real alerts fail. Also, withinTolerance only rejects old timestamps and lets far-future timestamps pass.
-- Expected: withinTolerance rejects timestamps too far in the past or future. VerifyWebhook hashes "<timestamp>.<body>" and compares the tag bytes in constant time.
+THE PROBLEM:
+- A school fees portal gets payment alerts from a mobile money provider. Each alert marks an invoice paid.
+- Real alerts are rejected, and requests stamped hours in the future get through the time check.
 
-LEARN FIRST:
-- hmac.New and hmac.Equal = build an HMAC-SHA256 tag over bytes and compare two tags in constant time.
-    mac := hmac.New(sha256.New, []byte("test_key"))
-    mac.Write([]byte("100.hello"))
-    tag := mac.Sum(nil)
-    got, _ := hex.DecodeString(hex.EncodeToString(tag))
-    fmt.Println(hmac.Equal(got, tag)) // prints: true
-- Two-sided time window = now.Sub(t) is positive when t is in the past and negative when t is in the future.
-    now := time.Unix(1000, 0).UTC()
-    future := time.Unix(1500, 0).UTC()
-    diff := now.Sub(future)
-    fmt.Println(diff > 60*time.Second, diff < -60*time.Second) // prints: false true
+EXAMPLE:
+- Input: a valid webhook for invoice INV-101, signed with timestamp 1700000000. The check runs at 1700000060, with a 5 minute tolerance.
+- Now: ErrBadSignature.
+- Expected: nil, so the webhook is accepted.
+- Why: the signature must cover the timestamp, a dot and the body, and this request is only 60 seconds old.
 
-BUSINESS LOGIC:
-- Parse the signature header "t=<unix>,v1=<hex>" first. A missing or broken part returns ErrBadHeader, because you cannot trust a malformed header.
-- Check the timestamp against now in both directions. Any request older or newer than tolerance returns ErrExpiredTimestamp to stop replay attacks.
-- Recompute the HMAC-SHA256 over "<timestamp>." followed by the exact rawBody bytes. Signing the timestamp together with the body stops an attacker from reusing an old body signature with a new timestamp.
-- Compare the decoded v1 bytes and the computed tag bytes using hmac.Equal. A normal == check can leak how many leading bytes matched through tiny timing differences.
+RULES:
+- The header needs exactly one t= and one v1= with valid hex. Missing parts, a repeated t=, a timestamp that is not a number, or bad hex return ErrBadHeader.
+- Uppercase hex is accepted. The order of t= and v1= does not matter.
+- The timestamp may be up to the tolerance before now, and up to the tolerance after now. Exactly the tolerance is allowed.
+- One second past the tolerance returns ErrExpiredTimestamp, in either direction.
+- The signature covers the timestamp, a dot, and the exact raw body bytes.
+- A changed body returns ErrBadSignature. A signature made for another timestamp also returns ErrBadSignature.
+- An empty body with a valid timestamp is accepted.
+- Signatures are compared in constant time, so an attacker cannot guess them byte by byte.
 
-WHERE TO WORK:
-- Edit: webhook.go, functions withinTolerance and VerifyWebhook.
-- Reference: types.go has the sentinel errors and test helpers (at, signWebhook, errIs). Do not change it.
+NEW IDEA:
+- Old way: check the gap only from one side, such as gap <= limit.
+- Its problem: a negative gap always passes that check, so a time far in the future gets through.
+- The idea: check the gap from both sides. It must be at most the limit, and at least minus the limit.
+- How it works: a gap is in range only when both checks are true.
+    package main
 
-HOW TO APPROACH THIS:
-1. Read VerifyWebhook and parseSignatureHeader to see what values are already extracted from the header.
-2. Check withinTolerance first: ask what sign now.Sub(tsTime) has when tsTime is after now.
-3. Look at what bytes VerifyWebhook feeds into hmac.New, and compare that to the "<timestamp>.<body>" rule.
-4. Confirm the tag check uses hmac.Equal on the decoded byte slices.
+    import "fmt"
 
-EDGE CASES TO WATCH:
-- Timestamp equal to now minus tolerance or now plus tolerance -> allowed (returns nil).
-- Timestamp 1 second past tolerance in the past or future -> ErrExpiredTimestamp.
-- Valid signature for body A, sent with tampered body B -> ErrBadSignature.
-- Valid signature for timestamp A, sent with timestamp B -> ErrBadSignature.
-- Empty body signed with a valid timestamp -> allowed (returns nil).
-- Missing t= or v1=, duplicate t=, non-numeric t=, or invalid hex in v1= -> ErrBadHeader.
-- Uppercase hex in v1=, or v1= before t= -> still valid once parsed and decoded.
+    func main() {
+        gap := 17 - 20
+        fmt.Println(gap <= 2)  // prints: true
+        fmt.Println(gap >= -2) // prints: false
+    }
 
-FINISH CHECKLIST:
-- VerifyWebhook returns nil for a fresh, validly signed webhook (tests 1 and 3).
-- VerifyWebhook returns ErrBadSignature when the body or signature is tampered (test 2).
-- VerifyWebhook returns ErrExpiredTimestamp when the timestamp is outside tolerance in either direction (tests 3 and 4).
-- VerifyWebhook returns ErrBadHeader when the header is missing or malformed (test 5).
+WORDS:
+- shared secret = a private key known only to your server and the payment partner.
+- HMAC-SHA256 = a keyed fingerprint made from a secret and some message bytes.
+- hex = a text format that writes each byte as two characters.
+- replay attack = sending a captured valid request again later, to repeat its action.
+- tolerance = how far the timestamp may be from now, in either direction.
+- constant-time compare = a check that takes the same time, wherever the bytes differ.
 
 HINTS:
-- Hint 1: Look at withinTolerance first. Test in your head what now.Sub(tsTime) returns when tsTime is 10 minutes after now.
-- Hint 2: In VerifyWebhook, compare what is written to the HMAC against the rule that both the timestamp and body must be signed together.
-- Hint 3: Fix the two-sided time check in withinTolerance, then feed the timestamp, a dot, and the raw body into the HMAC in order before comparing tags.
-
+- Hint 1: Look at withinTolerance first. What does now.Sub(tsTime) give when tsTime is 10 minutes after now?
+- Hint 2: The signature must cover more than the body. Compare what is written into the HMAC with the rule about the timestamp.
+- Hint 3: Fix the two-sided time check first. Then write the timestamp, a dot and the raw body into the HMAC in that order, before you compare the tags.
 ---FILE: types.go (readonly)---
 package main
 

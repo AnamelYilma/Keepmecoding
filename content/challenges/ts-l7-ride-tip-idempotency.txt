@@ -9,91 +9,54 @@ editableLanguage: typescript
 editableFiles: src/tipStore.ts
 
 ---TASK---
-ACTION:
-BUILD
+GOAL:
+- Build fingerprint and payTip in src/tipStore.ts.
+- One tip must be charged once, even when the same request arrives twice.
 
-REAL-LIFE STORY:
-- A ride-hailing app lets riders tip their driver after a trip. In a tunnel or elevator, the phone retries the request before the first one finishes.
-- If the server runs both requests, the rider pays the tip twice. If the rider later reuses the same key for a different amount, the server must reject it.
-- idempotency key = a unique id sent by the phone so the server can recognize retries of the same payment.
-- fingerprint = a short text built from the request fields to check whether two payloads match.
-- in-flight = a payment request that has started charging the card and has not finished yet.
-- Promise = a JavaScript object that stands in for a result that will arrive later.
-- promise coalescing = letting two concurrent requests await the same in-flight Promise instead of starting a second charge.
-- TTL = time to live, how many milliseconds a finished receipt is kept before the key expires.
+THE PROBLEM:
+- A taxi rider taps "Add tip" on a weak signal.
+- The app sends the request twice, and the rider pays twice.
 
-OBJECTIVE & ARCHITECTURAL CONTEXT:
-- Build `fingerprint` and `createTipIdempotencyStore` in `src/tipStore.ts`.
-- The question `payTip` answers: should we start a new card charge, join one already running, replay a saved receipt, or reject this key?
+EXAMPLE:
+- Input: two payTip calls at once with key "k1" and the same ride, driver and amount 500.
+- Now: the card is charged twice.
+- Expected: one charge, and both calls get the same receipt.
+- Why: the second call is a repeat of the first.
 
-CURRENT VS EXPECTED BEHAVIOR:
-- Current: `fingerprint` returns `""` and `payTip` calls `charge` every time without checking or saving keys.
-- Expected: a fresh key runs `charge` once and stores the receipt. A concurrent call with the same key and body awaits the same in-flight promise. A repeat call after completion replays the receipt until TTL. A mismatched body returns 422 (`body_mismatch`). A failed charge removes the key so the rider can retry.
+RULES:
+- A key that is empty or only spaces gives { ok: false, status: 400, code: "missing_key" }.
+- Success is { ok: true, status: 200, replayed, receipt }. The first call has replayed false.
+- A repeat after success returns the saved receipt with replayed true, without charging.
+- The same key with another ride, driver or amount gives status 422, code "body_mismatch", during or after the charge.
+- A failed charge gives status 502, code "charge_failed", and forgets the key so a retry can work.
+- A saved receipt lasts ttlMs. At exactly ttlMs it is gone, and the call charges again.
+- fingerprint gives the same text for the same three values, and different text otherwise.
 
-LEARN FIRST:
-- Promise coalescing in a Map = store the Promise in a `Map` synchronously before the first `await`, so a second call arriving during the `await` finds and shares it.
-- If you wait until after `await` to set the `Map`, both concurrent calls miss the entry and run the work twice.
-    async function loadOnce(
-      cache: Map<string, Promise<string>>,
-      key: string,
-      fetchItem: () => Promise<string>
-    ): Promise<string> {
-      const pending = cache.get(key);
-      if (pending) return pending;
-      const job = fetchItem();
-      cache.set(key, job);
-      return job;
+NEW IDEA:
+- Old way: write down a job only after it is finished.
+- Its problem: a second request during the job sees nothing.
+- The idea: write down the job's promise before waiting for it.
+- How it works: later requests find it in the map and await the same one.
+    const orders = new Map<string, Promise<string>>();
+    function order(dish: string) {
+      if (!orders.has(dish)) {
+        orders.set(dish, Promise.resolve(dish + " #" + (orders.size + 1)));
+      }
+      return orders.get(dish)!;
     }
+    Promise.all([order("pho"), order("pho")]).then((r) => console.log(r.join(", ")));
+    // prints: pho #1, pho #1
 
-    (async () => {
-      let runs = 0;
-      const cache = new Map<string, Promise<string>>();
-      const work = async () => { runs += 1; return "ok"; };
-      const [a, b] = await Promise.all([loadOnce(cache, "x", work), loadOnce(cache, "x", work)]);
-      console.log(runs, a, b); // prints: 1 ok ok
-    })();
-
-BUSINESS LOGIC:
-- An empty or whitespace-only key returns `{ ok: false, status: 400, code: "missing_key" }`. A request without a key cannot be safely retried.
-- Build a fixed-format fingerprint from `rideId`, `driverId`, and `amountCents`. Identical requests must always produce the exact same string so we can spot mismatches.
-- If a key is currently pending with the same fingerprint, return the same in-flight promise. Both callers get the result of one charge instead of failing or double-charging on a slow network retry.
-- If a key is currently pending or active (not expired) with a different fingerprint, return `{ ok: false, status: 422, code: "body_mismatch" }`. Reusing a key for a different ride or tip amount is a client bug and must fail clearly instead of returning the wrong receipt.
-- If a finished entry is at or past its `expiresAt` (`now() >= entry.expiresAt`), delete it and run a fresh charge. Old keys must expire so memory does not grow forever.
-- If a finished entry is still valid and the fingerprint matches, return `{ ok: true, status: 200, replayed: true, receipt }` without calling `charge`.
-- If `charge(req)` rejects, delete the key from the map and return `{ ok: false, status: 502, code: "charge_failed" }`. A temporary gateway failure must not lock the key forever.
-
-TARGET BOUNDARY:
-- Edit: `src/tipStore.ts`, functions `fingerprint` and `createTipIdempotencyStore`.
-- Reference: `src/types.ts` has `TipRequest`, `TipReceipt`, `TipResult`, and `ChargeTipFn`. Do not change it.
-
-FAILURE MODES & SYSTEM INVARIANTS:
-- Two concurrent calls with the same key and body never call `charge` twice.
-- `payTip` never throws an unhandled error; gateway failures return `{ ok: false, status: 502, code: "charge_failed" }`.
-- A failed charge always removes the pending entry so a retry can succeed.
-- A key with a mismatched body never returns another trip's receipt.
-
-HOW TO APPROACH THIS:
-1. Write `fingerprint` first so two requests with identical fields always produce the exact same string.
-2. In `payTip`, validate the key, then check the `Map` before doing any `await`.
-3. Handle the three `Map` cases cleanly: expired done entry, active entry (pending or done) with mismatch vs match, and missing entry.
-4. For a new entry, create the pending promise and store it in the `Map` right away, before any `await`, and clean up the key inside `catch` if `charge` fails.
-
-EDGE CASES & CONSTRAINTS:
-- Key `""` or `"   "` -> `{ ok: false, status: 400, code: "missing_key" }`.
-- Two concurrent `Promise.all` calls with same key and body -> `charge` called once, both resolve `ok: true`.
-- Concurrent call with same key and different `amountCents` -> `{ ok: false, status: 422, code: "body_mismatch" }`.
-- Repeat call after completion before TTL -> `{ ok: true, status: 200, replayed: true, receipt }`.
-- Repeat call at exact `expiresAt` (`now() === ttlMs`) -> expired, `charge` called again, `replayed: false`.
-- First `charge` rejects, second call with same key -> `charge` called twice, second call succeeds.
-
-FINISH CHECKLIST:
-- `fingerprint(req)` returns a deterministic string for `TipRequest` (tests 1 to 6).
-- `payTip(key, req)` handles missing key, concurrent coalescing, replay, 422 mismatch, TTL expiry, and failed charge cleanup (tests 1 to 6).
+WORDS:
+- idempotency key = a unique id the client sends so the server can spot a repeat.
+- receipt = the proof that the charge happened.
+- TTL = how long a saved result is kept.
+- in-flight = started and not finished yet.
 
 HINTS:
-- Hint 1: Store a discriminated union in `Map<string, Entry>`: either `{ status: "pending", fingerprint, promise }` or `{ status: "done", fingerprint, receipt, expiresAt }`.
-- Hint 2: Put the `Map.set` for the `"pending"` entry right after creating the async IIFE promise, with no `await` in between.
-- Hint 3: Validate the key first, then look it up in the map. Evict an expired done entry and fall through. For an active entry, reject a fingerprint mismatch with 422, otherwise share the pending promise or replay the saved receipt.
+- Hint 1: Read the Entry type. It shows the two states a key can be in.
+- Hint 2: The entry must exist before the first await.
+- Hint 3: Check the key, then an old entry (expired, different, pending, done), then charge and save.
 
 ---FILE: src/types.ts (readonly)---
 export interface TipRequest {
