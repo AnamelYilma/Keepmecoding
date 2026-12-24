@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { FileCode, BookOpen, Layers, Loader2 } from 'lucide-react';
 import { Challenge, ChallengeFile, JudgeResult } from '@/lib/types/challenge';
-import { LocalRunReport } from '@/lib/runner/local-runner';
+import { getRunEngine, LocalRunReport } from '@/lib/runner/local-runner';
 import { WorkspaceHeader } from './WorkspaceHeader';
 import { FileList } from './FileList';
 import { SymbolOutline } from './SymbolOutline';
@@ -156,6 +156,7 @@ export function WorkspaceLayout({
   const handleRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
+  const runEngine = getRunEngine(challenge.metadata.editableLanguage || 'code', files);
   const primaryEditablePath = files.find((f) => f.isEditable && !f.isAnswerFile)?.path ?? files[0]?.path;
 
   const handleWidth = () => handleRef.current?.offsetWidth ?? 0;
@@ -378,10 +379,14 @@ export function WorkspaceLayout({
         backLabel={backLabel}
         onBack={onBack}
         onResetAll={onResetAll}
-        onRunTests={() => {
-          setMobileTab('editor');
-          onRunTests();
-        }}
+        onRunTests={
+          runEngine
+            ? () => {
+                setMobileTab('editor');
+                onRunTests();
+              }
+            : undefined
+        }
         onGiveUp={onGiveUp}
         onSubmit={onSubmit}
         onShare={onShare}
@@ -536,14 +541,17 @@ export function WorkspaceLayout({
               lineFeedback={judgeResult?.lineFeedback}
               isPrimaryEditable={activeFile.path === primaryEditablePath}
             />
-            <ConsolePanel
-              report={localReport}
-              isRunning={isRunningLocal}
-              isOpen={isConsoleOpen}
-              onToggleOpen={onToggleConsole}
-              onRunTests={onRunTests}
-              onJumpToLine={handleJumpToLine}
-            />
+            {runEngine && (
+              <ConsolePanel
+                engine={runEngine}
+                report={localReport}
+                isRunning={isRunningLocal}
+                isOpen={isConsoleOpen}
+                onToggleOpen={onToggleConsole}
+                onRunTests={onRunTests}
+                onJumpToLine={handleJumpToLine}
+              />
+            )}
           </div>
 
           <div
