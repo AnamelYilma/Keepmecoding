@@ -1,5 +1,5 @@
 // Shared DOM and styling for completion info, hover and signature tooltips.
-import { acceptCompletion, closeCompletion, completionStatus } from '@codemirror/autocomplete';
+import { acceptCompletion, closeCompletion, completionStatus, selectedCompletion } from '@codemirror/autocomplete';
 import { Prec, type Extension } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 
@@ -99,6 +99,18 @@ const guideTheme = EditorView.theme(
   { dark: true }
 );
 
+/** When the word is already typed in full, Enter should start a new line instead of accepting the same word. */
+function closeIfTyped(event: KeyboardEvent, view: EditorView): boolean {
+  if (event.key !== 'Enter') return false;
+  const picked = selectedCompletion(view.state);
+  if (picked && (picked.apply ?? picked.label) === picked.label) {
+    const { head } = view.state.selection.main;
+    const word = view.state.sliceDoc(view.state.doc.lineAt(head).from, head).match(/[\w$]+$/)?.[0];
+    if (word === picked.label) closeCompletion(view);
+  }
+  return false;
+}
+
 /** Theme plus keyboard and scroll behaviour shared by every language. */
 export function guideBase(): Extension {
   return [
@@ -106,6 +118,8 @@ export function guideBase(): Extension {
     Prec.highest(guideTheme),
     // Tab accepts like Enter; when no list is open it falls through to indent.
     Prec.highest(keymap.of([{ key: 'Tab', run: acceptCompletion }])),
+    // A DOM handler, because CodeMirror's own Enter binding would run before a key binding added here.
+    Prec.highest(EditorView.domEventHandlers({ keydown: closeIfTyped })),
     // A list scrolled out of view stays open and silently eats Enter, so close it on user scroll.
     EditorView.domEventHandlers({
       wheel(event, view) {
