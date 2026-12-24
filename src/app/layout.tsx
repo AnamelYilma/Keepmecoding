@@ -1,5 +1,7 @@
 import type { Metadata } from 'next';
 import { Geist, Geist_Mono, Handjet, Schibsted_Grotesk } from 'next/font/google';
+import { Suspense } from 'react';
+import VisitTracker from '@/components/common/VisitTracker';
 import './globals.css';
 
 const geistSans = Geist({
@@ -44,6 +46,9 @@ export default function RootLayout({
         className={`${geistSans.variable} ${geistMono.variable} ${handjet.variable} ${schibsted.variable} min-h-dvh bg-canvas text-foreground antialiased font-sans flex flex-col`}
       >
         {children}
+        <Suspense fallback={null}>
+          <VisitTracker />
+        </Suspense>
       </body>
     </html>
   );
