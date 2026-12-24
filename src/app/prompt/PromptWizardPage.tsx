@@ -4,11 +4,12 @@ import { useState, useSyncExternalStore } from 'react';
 import BrandMark from '@/components/ui/BrandMark';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, ArrowRight, BookOpen, History } from 'lucide-react';
+import { ArrowLeft, ArrowRight, BookOpen, ExternalLink, History } from 'lucide-react';
 import { MasterPromptCard } from '@/components/home/MasterPromptCard';
 import { PasteChallengeBox } from '@/components/home/PasteChallengeBox';
 import { HistoryDrawer } from '@/components/home/HistoryDrawer';
 import { HowItWorksModal } from '@/components/home/HowItWorksModal';
+import { EXTERNAL_AI_CHATS } from '@/components/common/PromptCopiedDialog';
 import { getHistory } from '@/lib/storage/history';
 import { Challenge } from '@/lib/types/challenge';
 
@@ -198,6 +199,7 @@ export function PromptWizardPage() {
               selectedType={promptOptions.type}
               selectedLanguage={promptOptions.language}
               onOptionsChange={setPromptOptions}
+              onCopiedContinue={() => setActiveStep(3)}
             />
             <div className="flex justify-end">
               <button
@@ -221,9 +223,24 @@ export function PromptWizardPage() {
               </p>
             </div>
 
+            <div className="flex flex-wrap gap-2">
+              {EXTERNAL_AI_CHATS.map((ai) => (
+                <a
+                  key={ai.id}
+                  href={ai.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex min-h-11 items-center gap-2 border border-control bg-canvas px-4 text-sm font-semibold text-foreground hover:border-brand-primary hover:bg-surface-hover"
+                >
+                  <span>Open {ai.name}</span>
+                  <ExternalLink size={14} className="text-secondary" aria-hidden="true" />
+                </a>
+              ))}
+            </div>
+
             <ol className="list-decimal space-y-3 pl-5 text-sm leading-relaxed text-foreground marker:text-secondary">
-              <li>Open a new chat in your AI tool.</li>
-              <li>Paste the prompt you copied and send it.</li>
+              <li>Open ChatGPT, Gemini, or Claude above and start a new chat.</li>
+              <li>Paste the prompt you copied and tell the AI what you want to practice.</li>
               <li>
                 Copy the whole reply, including the{' '}
                 <code className="font-mono text-brand-primary">---METADATA---</code>,{' '}
