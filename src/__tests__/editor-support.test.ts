@@ -51,14 +51,7 @@ function run() {
   }
   assert.ok(builtInFileCount >= 60, `Verified ${builtInFileCount} built-in challenge files have highlighting`);
 
-  // M1: Stdlib member completions & hover docs across TS/JS, Python, Go, Rust, PHP
-  const goStrings = resolveCompletionsForContext('go', '  parts := strings.Sp', []);
-  assert.ok(goStrings && goStrings.entries.some((e) => e.label === 'Split'), 'Go strings.Sp suggests Split');
-  assert.equal(goStrings?.fromOffset, '  parts := strings.'.length);
-
-  const goHover = lookupHoverEntry('go', '  parts := strings.Split(s, ",")', 20, []);
-  assert.ok(goHover && goHover.entry.signature.includes('strings.Split'), 'Go hover returns signature + doc');
-
+  // M1: Stdlib member completions & hover docs across TS/JS, Python, Rust, PHP (Go: go-guide.test.ts)
   const pyJson = resolveCompletionsForContext('python', 'data = json.lo', []);
   assert.ok(pyJson && pyJson.entries.some((e) => e.label === 'loads'), 'Python json.lo suggests loads');
 
