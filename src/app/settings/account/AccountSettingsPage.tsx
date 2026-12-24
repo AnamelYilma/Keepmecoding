@@ -19,8 +19,10 @@ interface AccountProfile {
 
 export default function AccountSettingsPage({
   initialUser = null,
+  returnTo = null,
 }: {
   initialUser?: { id: string; email?: string; name: string } | null;
+  returnTo?: string | null;
 }) {
   const router = useRouter();
   const [navUser, setNavUser] = useState(initialUser);
@@ -421,6 +423,7 @@ export default function AccountSettingsPage({
         {showForms && profile && (
           <AiKeySection
             userId={profile.id}
+            returnTo={returnTo}
             inputClass={inputClass}
             labelClass={labelClass}
             primaryButton={primaryButton}
