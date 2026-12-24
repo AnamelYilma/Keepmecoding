@@ -3,9 +3,8 @@ import { revalidatePath } from 'next/cache';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { createSupabaseServerClient, isSupabaseConfigured } from '@/lib/supabase/server';
 import { apiErrorPayload } from '@/lib/errors';
-import { normalizeSources } from '@/lib/challenges/library';
 import { patchChallengeSchema, uuidSchema } from '@/lib/challenges/schemas';
-import { validateRawChallenge } from '@/lib/parser/challenge-validator';
+import { buildChallengeUpdates } from '@/lib/challenges/updates';
 
 const solverColumns =
   'id,owner_id,owner_name,title,summary,topic,language,track,level,challenge_type,visibility,challenge,reason,learning_goal,created_at,updated_at,hidden_at';
@@ -161,10 +160,9 @@ export async function PATCH(
       );
     }
 
-    const input = parsed.data;
-    const normalizedSources = input.sources !== undefined ? normalizeSources(input.sources) : undefined;
-    if (input.sources !== undefined && !normalizedSources) {
-      return NextResponse.json({ error: 'Provide valid HTTP or HTTPS source links.' }, { status: 400 });
+    const updates = buildChallengeUpdates(parsed.data);
+    if (!updates.ok) {
+      return NextResponse.json({ error: updates.error, validationErrors: updates.validationErrors }, { status: 400 });
     }
 
     const { data: existing, error: fetchError } = await supabase
@@ -184,40 +182,9 @@ export async function PATCH(
       return NextResponse.json({ error: 'Only the challenge author can edit this challenge.' }, { status: 403 });
     }
 
-    const challengeUpdates: Record<string, unknown> = {
-      updated_at: new Date().toISOString(),
-    };
-    if (input.title !== undefined) challengeUpdates.title = input.title;
-    if (input.summary !== undefined) challengeUpdates.summary = input.summary;
-    if (input.topic !== undefined) challengeUpdates.topic = input.topic;
-    if (input.reason !== undefined) challengeUpdates.reason = input.reason;
-    if (input.learningGoal !== undefined) challengeUpdates.learning_goal = input.learningGoal;
-    if (input.visibility !== undefined) challengeUpdates.visibility = input.visibility;
-
-    let updatedReference: string | undefined;
-    if (input.rawText !== undefined) {
-      const validation = validateRawChallenge(input.rawText);
-      if (!validation.valid || !validation.challenge) {
-        return NextResponse.json(
-          { error: 'The challenge format needs correction.', validationErrors: validation.errors },
-          { status: 400 }
-        );
-      }
-      const { reference, ...solverChallenge } = validation.challenge;
-      if (!reference.trim() || !validation.challenge.metadata.editableLanguage?.trim()) {
-        return NextResponse.json({ error: 'Challenge is missing a language or reference solution.' }, { status: 400 });
-      }
-      challengeUpdates.language = validation.challenge.metadata.editableLanguage.trim();
-      challengeUpdates.track = validation.challenge.metadata.track;
-      challengeUpdates.level = validation.challenge.metadata.level;
-      challengeUpdates.challenge_type = validation.challenge.metadata.type;
-      challengeUpdates.challenge = solverChallenge;
-      updatedReference = reference;
-    }
-
     const { data: updated, error: updateError } = await supabase
       .from('challenges')
-      .update(challengeUpdates)
+      .update({ ...updates.challenge, updated_at: new Date().toISOString() })
       .eq('id', id)
       .eq('owner_id', user.id)
       .select(publicMetadataColumns)
@@ -231,15 +198,10 @@ export async function PATCH(
       return NextResponse.json({ error: 'Challenge not found.' }, { status: 404 });
     }
 
-    const solutionUpdates: Record<string, unknown> = {};
-    if (input.explanation !== undefined) solutionUpdates.author_explanation = input.explanation;
-    if (normalizedSources !== undefined) solutionUpdates.source_urls = normalizedSources;
-    if (updatedReference !== undefined) solutionUpdates.reference_solution = updatedReference;
-
-    if (Object.keys(solutionUpdates).length > 0) {
+    if (Object.keys(updates.solution).length > 0) {
       const { error: solError } = await supabase
         .from('challenge_solutions')
-        .update(solutionUpdates)
+        .update(updates.solution)
         .eq('challenge_id', id);
 
       if (solError) {
