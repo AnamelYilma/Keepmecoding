@@ -4,7 +4,7 @@ import styles from './landing.module.css';
 
 const PROMISES = [
   { title: 'Make', href: '/challenges/create', text: 'Name the topic, the difficulty and the language, or write your own idea. Any AI chat can write the challenge.' },
-  { title: 'Connect', href: '/mcp', text: 'Give Claude Code, Cursor or Codex a personal MCP key and it saves private challenges in your account.' },
+  { title: 'Connect', href: '/mcp', text: 'Give Claude Code, Antigravity, Cursor or Codex a personal MCP key and it saves private challenges in your account.' },
   { title: 'Share', href: '/challenges?tab=mine', text: 'Keep it private, publish it to everyone, or invite people with a link that can expire.' },
   { title: 'Return', href: '/history', text: 'Your history keeps your results, and hard challenges come back for another try.' },
 ];
