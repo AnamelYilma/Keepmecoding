@@ -8,7 +8,7 @@ import { getSiteUrl } from '@/lib/env';
 export const metadata: Metadata = {
   title: 'MCP | Keep Me Coding',
   description:
-    'Connect Claude Code, Cursor, Codex, or another MCP client to create private coding challenges in your Keep Me Coding account.',
+    'Connect Claude Code, Antigravity, Cursor, Codex, or another MCP client to create private coding challenges in your Keep Me Coding account.',
 };
 
 async function McpContent() {
