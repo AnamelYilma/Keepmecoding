@@ -327,15 +327,8 @@ export default function ChallengeCreatorPage({
       if (controller.signal.aborted) return;
 
       if (!res.ok) {
-        const rawFallback = typeof body?.rawText === 'string' ? body.rawText : '';
-        // A broken draft never replaces a challenge that works.
-        const keepCurrent = Boolean(validation?.valid);
-        if (rawFallback && !keepCurrent) {
-          applyGeneratedOrPastedText(rawFallback);
-        }
         const message = responseErrorMessage(body, res.status, 'Could not build this challenge right now.');
-        const draftNote = !rawFallback ? '' : keepCurrent ? ' Your earlier challenge is still in Step 2.' : ' The unfinished reply is in Step 2.';
-        setGenerateError(message + draftNote);
+        setGenerateError(validation?.valid ? `${message} Your earlier challenge is still here.` : message);
         const code = typeof body?.code === 'string' ? body.code : '';
         if (code === 'missing_key' || code === 'invalid_key') {
           setGenerateErrorNeedsKey(true);
@@ -352,7 +345,7 @@ export default function ChallengeCreatorPage({
       applyGeneratedOrPastedText(generatedRaw, true);
       const count = validateRawChallenge(generatedRaw).challenge?.files.filter((file) => !file.isAnswerFile).length ?? 0;
       setGenerateMessage(
-        `Challenge ready with ${count} ${count === 1 ? 'file' : 'files'}. Review it in Step 2 or choose how to use it in Step 3.`
+        `Challenge ready with ${count} ${count === 1 ? 'file' : 'files'}. Choose how to use it in Step 2.`
       );
       window.setTimeout(() => scrollAndFocus('use-challenge'), 150);
     } catch (cause) {
@@ -378,7 +371,7 @@ export default function ChallengeCreatorPage({
     setError('');
     setSaved(false);
     if (!validation?.valid || !validation.challenge) {
-      setError('Add a valid tagged challenge in Step 2 first before proceeding.');
+      setError('Add a valid challenge first.');
       return;
     }
 
@@ -435,7 +428,6 @@ export default function ChallengeCreatorPage({
     method === 'ai'
       ? [
           { id: 'get-prompt', title: 'Describe it', hint: 'We build it with AI', done: Boolean(generateMessage) || Boolean(validation?.valid) },
-          { id: 'paste-challenge', title: 'Review the reply', hint: 'Check or edit it', done: Boolean(validation?.valid) },
           { id: 'use-challenge', title: 'Solve or share it', hint: 'You choose who sees it', done: saved },
         ]
       : [
@@ -561,7 +553,7 @@ export default function ChallengeCreatorPage({
                     </span>
                   </div>
                   <p className="text-sm leading-relaxed text-[#1b2a23]">
-                    Use Claude Code, Cursor, or Codex? Your agent builds and saves private challenges directly to your account.
+                    Use Claude Code, Antigravity, Cursor, or Codex? Your agent builds and saves private challenges directly to your account.
                   </p>
                 </div>
                 <span className="inline-flex items-center gap-1.5 text-sm font-semibold underline underline-offset-4">
@@ -572,7 +564,7 @@ export default function ChallengeCreatorPage({
             </div>
 
             <nav aria-label="Steps" className="mt-8">
-              <ol className="grid gap-x-8 md:grid-cols-3">
+              <ol className={`grid gap-x-8 ${method === 'ai' ? 'md:grid-cols-2' : 'md:grid-cols-3'}`}>
                 {steps.map((step, index) => (
                   <li key={step.id}>
                     <a href={`#${step.id}`} className="flex min-h-16 items-center gap-4 border-t-2 border-[#09090b] py-3 hover:bg-[#09090b]/10">
@@ -754,7 +746,7 @@ export default function ChallengeCreatorPage({
                 )}
 
                 <p className="mt-6 border-t border-border-subtle pt-4 text-sm text-secondary">
-                  Use Claude Code, Cursor, or Codex?{' '}
+                  Use Claude Code, Antigravity, Cursor, or Codex?{' '}
                   <Link href="/mcp" className="font-medium text-foreground underline underline-offset-4 hover:decoration-2">
                     Try MCP
                   </Link>
@@ -863,65 +855,67 @@ export default function ChallengeCreatorPage({
         )}
 
         <form onSubmit={saveChallenge}>
+          {method === 'manual' && (
+            <Step
+              id="paste-challenge"
+              number={2}
+              title="Paste the reply"
+              text="Copy everything the AI answered and paste it here. You do not need to change it."
+              light
+            >
+              <label className="block">
+                <span className="sr-only">Reply from your AI</span>
+                <textarea
+                  id="paste-challenge-textarea"
+                  className="min-h-72 w-full border-2 border-[#09090b] bg-white p-4 font-mono text-sm leading-6 text-[#09090b] outline-none placeholder:text-[#52525b] focus-visible:outline-4 focus-visible:outline-offset-0 focus-visible:outline-[#88bda4]"
+                  required
+                  value={rawText}
+                  onChange={(event) => applyGeneratedOrPastedText(event.target.value)}
+                  placeholder="Paste the whole reply here"
+                />
+              </label>
+
+              <p className="mt-5 font-semibold">We look for these five parts</p>
+              <ul className="mt-2 flex flex-wrap gap-2">
+                {REPLY_PARTS.map((part) => {
+                  const found = Boolean(validation?.valid) || part.tag.test(rawText);
+                  return (
+                    <li key={part.label} className={`inline-flex min-h-10 items-center gap-2 border border-[#09090b] px-3 ${found ? 'bg-[#88bda4] font-semibold' : ''}`}>
+                      {found && <Check size={18} aria-hidden="true" />}
+                      {part.label}
+                      {found && <span className="sr-only"> found</span>}
+                    </li>
+                  );
+                })}
+              </ul>
+
+              <div role="status">
+                {validation?.valid && (
+                  <p className="mt-6 flex items-center gap-3 text-lg font-semibold">
+                    <Check size={24} aria-hidden="true" />
+                    {`Ready to use, with ${fileCount} ${fileCount === 1 ? 'file' : 'files'}. Go to step 3.`}
+                  </p>
+                )}
+                {validation && !validation.valid && (
+                  <div className="mt-6 border-l-4 border-[#ee4b10] pl-4">
+                    <p className="font-semibold">Something is missing. Ask the AI to fix this, then paste again:</p>
+                    <ul className="mt-2 list-disc space-y-1 pl-5">
+                      {validation.errors.slice(0, 5).map((message) => (
+                        <li key={message} className="break-words">{message}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            </Step>
+          )}
+
           <Step
-            id="paste-challenge"
-            number={2}
-            title={method === 'ai' ? 'Review the reply' : 'Paste the reply'}
-            text={
-              method === 'ai'
-                ? 'Your generated challenge appears here. You do not need to change it unless you want to edit something.'
-                : 'Copy everything the AI answered and paste it here. You do not need to change it.'
-            }
-            light
+            id="use-challenge"
+            number={method === 'ai' ? 2 : 3}
+            title="Solve or share it"
+            text={method === 'ai' && validation?.valid && title ? `"${title}" is ready. Choose what happens with it.` : 'Choose what happens with this challenge.'}
           >
-            <label className="block">
-              <span className="sr-only">Reply from your AI</span>
-              <textarea
-                id="paste-challenge-textarea"
-                className="min-h-72 w-full border-2 border-[#09090b] bg-white p-4 font-mono text-sm leading-6 text-[#09090b] outline-none placeholder:text-[#52525b] focus-visible:outline-4 focus-visible:outline-offset-0 focus-visible:outline-[#88bda4]"
-                required
-                readOnly={generating}
-                value={rawText}
-                onChange={(event) => applyGeneratedOrPastedText(event.target.value)}
-                placeholder="Paste the whole reply here"
-              />
-            </label>
-
-            <p className="mt-5 font-semibold">We look for these five parts</p>
-            <ul className="mt-2 flex flex-wrap gap-2">
-              {REPLY_PARTS.map((part) => {
-                const found = Boolean(validation?.valid) || part.tag.test(rawText);
-                return (
-                  <li key={part.label} className={`inline-flex min-h-10 items-center gap-2 border border-[#09090b] px-3 ${found ? 'bg-[#88bda4] font-semibold' : ''}`}>
-                    {found && <Check size={18} aria-hidden="true" />}
-                    {part.label}
-                    {found && <span className="sr-only"> found</span>}
-                  </li>
-                );
-              })}
-            </ul>
-
-            <div role="status">
-              {validation?.valid && (
-                <p className="mt-6 flex items-center gap-3 text-lg font-semibold">
-                  <Check size={24} aria-hidden="true" />
-                  {`Ready to use, with ${fileCount} ${fileCount === 1 ? 'file' : 'files'}. Go to step 3.`}
-                </p>
-              )}
-              {validation && !validation.valid && (
-                <div className="mt-6 border-l-4 border-[#ee4b10] pl-4">
-                  <p className="font-semibold">Something is missing. Ask the AI to fix this, then paste again:</p>
-                  <ul className="mt-2 list-disc space-y-1 pl-5">
-                    {validation.errors.slice(0, 5).map((message) => (
-                      <li key={message} className="break-words">{message}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
-          </Step>
-
-          <Step id="use-challenge" number={3} title="Solve or share it" text="Choose what happens with this challenge.">
             <div role="group" aria-label="Who can see it" className="grid gap-3 xl:grid-cols-3">
               <Choice selected={visibility === 'temporary'} onClick={() => setVisibility('temporary')} title="Solve it once" text="Nothing is saved. It is gone when you close the tab." />
               <Choice selected={visibility === 'private'} onClick={() => setVisibility('private')} title="Keep it private" text="Saved for you and the people you invite." />
@@ -994,7 +988,7 @@ export default function ChallengeCreatorPage({
                 {visibility === 'temporary' ? <ArrowRight size={20} aria-hidden="true" /> : <Save size={20} aria-hidden="true" />}
                 {saving ? 'Saving…' : visibility === 'temporary' ? 'Open in editor' : isPublic ? 'Publish to the library' : 'Save as private'}
               </button>
-              {!validation?.valid && <p className="text-secondary">Finish step 2 to turn this on.</p>}
+              {!validation?.valid && <p className="text-secondary">{method === 'ai' ? 'Build a challenge in step 1 first.' : 'Finish step 2 to turn this on.'}</p>}
             </div>
 
             {error && (
@@ -1013,7 +1007,7 @@ export default function ChallengeCreatorPage({
       <ConfirmDialog
         isOpen={replaceOpen}
         title="Replace your current challenge?"
-        description="Step 2 already has text in it. If the new challenge is ready to use, it takes its place. To keep the current one, save it in Step 3 first."
+        description="This page already has a challenge. If the new one is ready to use, it takes its place. To keep the current one, save it first."
         confirmLabel="Build a new one"
         cancelLabel="Keep current"
         destructive={false}
