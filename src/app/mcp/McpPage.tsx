@@ -28,10 +28,11 @@ interface AgentKey {
   revoked_at: string | null;
 }
 
-type ClientId = 'claude' | 'cursor' | 'codex' | 'vscode' | 'other';
+type ClientId = 'claude' | 'antigravity' | 'cursor' | 'codex' | 'vscode' | 'other';
 
 const CLIENTS: { id: ClientId; label: string }[] = [
   { id: 'claude', label: 'Claude Code' },
+  { id: 'antigravity', label: 'Antigravity' },
   { id: 'cursor', label: 'Cursor' },
   { id: 'codex', label: 'Codex' },
   { id: 'vscode', label: 'VS Code' },
@@ -87,6 +88,15 @@ function setupSnippet(client: ClientId, endpoint: string): string {
     case 'claude':
       return `# User scope keeps the key in your home config, out of project files
 claude mcp add --transport http --scope user keepcoding ${endpoint} --header "Authorization: Bearer <your key>"`;
+    case 'antigravity':
+      return `{
+  "mcpServers": {
+    "keepcoding": {
+      "serverUrl": "${endpoint}",
+      "headers": { "Authorization": "Bearer <your key>" }
+    }
+  }
+}`;
     case 'cursor':
       return `// ~/.cursor/mcp.json (set KEEPCODING_KEY in your shell profile)
 {
@@ -130,6 +140,8 @@ function clientNote(client: ClientId): string {
   switch (client) {
     case 'claude':
       return 'Run this once in your terminal. It saves the server in your user config instead of your repository.';
+    case 'antigravity':
+      return 'In Antigravity, open the agent panel menu (…), then MCP Servers, Manage MCP Servers, View raw config. The file is ~/.gemini/config/mcp_config.json. If it already lists servers, add only the keepcoding part. Replace <your key> with your key, and keep this file private.';
     case 'cursor':
       return 'Set KEEPCODING_KEY in your shell profile (or in Windows Environment Variables), then restart Cursor.';
     case 'codex':
