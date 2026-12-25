@@ -15,10 +15,11 @@ interface AgentKey {
   revoked_at: string | null;
 }
 
-type ClientId = 'claude' | 'cursor' | 'codex' | 'other';
+type ClientId = 'claude' | 'antigravity' | 'cursor' | 'codex' | 'other';
 
 const CLIENTS: { id: ClientId; label: string }[] = [
   { id: 'claude', label: 'Claude Code' },
+  { id: 'antigravity', label: 'Antigravity' },
   { id: 'cursor', label: 'Cursor' },
   { id: 'codex', label: 'Codex' },
   { id: 'other', label: 'Other' },
@@ -28,6 +29,8 @@ function setupSnippet(client: ClientId, endpoint: string): string {
   switch (client) {
     case 'claude':
       return `# User scope keeps the key in your home config, out of project files\nclaude mcp add --transport http --scope user keepcoding ${endpoint} --header "Authorization: Bearer <your key>"`;
+    case 'antigravity':
+      return `// ~/.gemini/config/mcp_config.json (remove this line)\n{\n  "mcpServers": {\n    "keepcoding": {\n      "serverUrl": "${endpoint}",\n      "headers": { "Authorization": "Bearer <your key>" }\n    }\n  }\n}`;
     case 'cursor':
       return `// ~/.cursor/mcp.json (set KEEPCODING_KEY in your shell profile)\n{\n  "mcpServers": {\n    "keepcoding": {\n      "url": "${endpoint}",\n      "headers": { "Authorization": "Bearer \${env:KEEPCODING_KEY}" }\n    }\n  }\n}`;
     case 'codex':
