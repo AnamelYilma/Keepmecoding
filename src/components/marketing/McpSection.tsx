@@ -41,7 +41,7 @@ export default function McpSection() {
       <div className={styles.wrap}>
         <h2 id="mcp-heading">Ask your AI. Solve it here.</h2>
         <p className={styles.mcpLead}>
-          Connect Claude Code, Cursor, Codex, or VS Code with MCP. Your agent saves private challenges straight to your account.
+          Connect Claude Code, Antigravity, Cursor, Codex, or VS Code with MCP. Your agent saves private challenges straight to your account.
         </p>
 
         <div className={styles.mcpPromptLine}>
